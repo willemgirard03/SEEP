@@ -40,6 +40,10 @@
 //    simplified to a smooth curve through a few control points (fewer, the smoother it is set). Where it
 //    crosses a zone's side it makes a door (a wall between rooms) or a window (outside), which belong to
 //    the path (src/model/airpath.js). The tool stays on for more paths.
+//  - Draw zone (an imported model): in a plan, click the zone's corners (snapping to the model's corners
+//    and walls on that level; Shift holds 45° steps); click the first again, or Enter, to make it, from
+//    that level up to the next, its walls meeting the model's split and shared. Backspace takes the last
+//    corner back; Esc stops.
 //  - Push/pull: over a face, the face outlined; dragged, it moves square to itself by 50 mm steps
 //    (100 mm with Shift), stepping out from a seam to make an L or in to make a notch, its neighbours
 //    stretching where it meets a corner; a click types how far. The tool stays on.
@@ -64,8 +68,8 @@ export class ModelTools {
   // wallProps() -> { asm, base, top, line, chain } for Draw wall.
   // wallThickness(asm) -> the assembly's thickness (m), for the wall drawn.
   // onWallLevels(base, top): a wall begun in a plan takes its level; the Place wall tab shows it.
-  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5 }) {
-    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth });
+  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {} }) {
+    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone });
     this.picked = [];
     this.tool = null;
     this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -104,6 +108,7 @@ export class ModelTools {
     this.dir = 0;
     this.picked = [];
     this.wall = tool === 'wall' ? { start: null, chain: [], side: 1 } : null;
+    this.room = tool === 'room' ? { pts: [], level: null } : null;
     this.first = null; // Corner, Extend: the wall picked first
     document.body.classList.add(dragged ? 'placedrag' : 'placing');
     const el = this.view.renderer.domElement;
@@ -139,6 +144,12 @@ export class ModelTools {
       }
       if (e.key === 'Escape' && this.tool === 'wall' && this.wall?.typed) { e.stopImmediatePropagation(); this.wall.typed = ''; if (this.last) this.preview(this.last); return; }
       if (e.key === 'Enter' && this.tool === 'wall' && this.wall?.typed && this.last) { e.preventDefault(); e.stopImmediatePropagation(); this.wallClick(this.last); return; }
+      if (this.tool === 'room' && (e.key === 'Enter' || e.key === 'Backspace' || (e.key === 'Escape' && this.room.pts.length))) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (e.key === 'Enter') this.roomDone(); else if (e.key === 'Backspace') this.room.pts.pop(); else this.room.pts = [];
+        if (this.last) this.preview(this.last);
+        return;
+      }
       if (e.key === 'Escape' && this.tool === 'align' && this.alignRef) { e.stopImmediatePropagation(); this.alignRef = null; if (this.last) this.preview(this.last); return; }
       if (e.key === 'Escape') { e.stopImmediatePropagation(); this.stop(); }
       if (e.key === 'Enter' && (this.tool === 'merge' || this.tool === 'mergefaces')) { e.preventDefault(); e.stopImmediatePropagation(); this.mergePicked(); }
@@ -169,6 +180,7 @@ export class ModelTools {
     if (this.tool === 'corner' || this.tool === 'extend') { this.trimClick(e); return; }
     if (this.tool === 'align') { this.alignClick(e); return; }
     if (this.tool === 'path') { this.sketchStart(e); return; }
+    if (this.tool === 'room') { this.roomClick(e); return; }
     if (this.tool === 'push') { this.pressPush(e); return; }
     if (this.tool === 'merge' || this.tool === 'mergefaces') { this.pick(e); return; }
     this.commit(e);
@@ -191,6 +203,7 @@ export class ModelTools {
     if (this.tool === 'corner' || this.tool === 'extend') return this.trimAt(e);
     if (this.tool === 'align') return this.alignAt(e);
     if (this.tool === 'path') return this.sketchAt(e);
+    if (this.tool === 'room') return this.roomAt(e);
     const m = this.massing(), t = m && this.tgt(e);
     if (!t) return null;
     if (this.tool === 'add') return this.addAt(m, t);
@@ -378,6 +391,59 @@ export class ModelTools {
     if (this.tool === 'corner') this.onChange((x) => cornerWalls(x, f.w.id, h.w.id, f.t, h.t), 'walls joined at a corner');
     else this.onChange((x) => extendWall(x, f.w.id, h.w.id, h.t), 'wall extended');
     this.preview(e);
+  }
+
+  // ---------- Draw zone (an imported model) ----------
+  // the corner the pointer gives: a model corner on this level (within 10 px), else on a wall's line
+  // there (8 px), else 45° steps from the last corner with Shift, else where it is
+  roomPoint(e) {
+    const q = this.ctx?.pointAt(e), L = this.ctx?.level?.();
+    if (!q || !Number.isInteger(L)) return null;
+    const [x, y] = this.px(e), { pts, segs } = this.roomSnaps(L), P = (p) => this.P([p[0], p[1], 0]);
+    let best = null;
+    for (const p of pts) { const s = P(p), d = Math.hypot(s[0] - x, s[1] - y); if (d < 10 && (!best || d < best.d)) best = { p, d, kind: 'end' }; }
+    if (!best) for (const [a, b] of segs) {
+      const A = P(a), B = P(b), dx = B[0] - A[0], dy = B[1] - A[1], l2 = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((x - A[0]) * dx + (y - A[1]) * dy) / l2)), d = Math.hypot(A[0] + dx * t - x, A[1] + dy * t - y);
+      if (d < 8 && (!best || d < best.d)) best = { p: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], d, kind: 'on' };
+    }
+    const last = this.room.pts[this.room.pts.length - 1];
+    if (!best && e.shiftKey && last) {
+      const ang = Math.round(Math.atan2(q[1] - last[1], q[0] - last[0]) / (Math.PI / 4)) * (Math.PI / 4), r = Math.hypot(q[0] - last[0], q[1] - last[1]);
+      best = { p: [last[0] + Math.cos(ang) * r, last[1] + Math.sin(ang) * r], kind: 'angle' };
+    }
+    return best || { p: q, kind: null };
+  }
+  roomClick(e) {
+    const L = this.ctx?.level?.();
+    if (!Number.isInteger(L)) { this.onMessage('Draw zones in a plan view: the zone stands on its level.'); return; }
+    const r = this.roomPoint(e), pts = this.room.pts;
+    if (!r) return;
+    if (this.room.level !== null && this.room.level !== L) { pts.length = 0; }
+    this.room.level = L;
+    // the first corner clicked again: the zone made
+    if (pts.length >= 3) { const a = this.P([...pts[0], 0]), b = this.P([...r.p, 0]); if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 10) { this.roomDone(); this.preview(e); return; } }
+    pts.push(r.p);
+    this.preview(e);
+  }
+  roomDone() {
+    const { pts, level } = this.room;
+    if (pts.length >= 3) this.onDrawZone(pts.map((p) => [...p]), level);
+    this.room = { pts: [], level: null };
+  }
+  roomAt(e) {
+    const r = this.roomPoint(e), pts = this.room.pts;
+    return {
+      what: '', mutate: null,
+      draw: () => {
+        if (!r) return e ? this.noteAt(e, 'draw zones in a plan view') : '';
+        const all = [...pts, r.p].map((p) => this.P([p[0], p[1], 0]));
+        let g = all.length > 2 ? poly(all, { fill: 'var(--glass)', op: 0.1 }) : '';
+        for (let i = 0; i + 1 < all.length; i++) g += line(all[i][0], all[i][1], all[i + 1][0], all[i + 1][1], { stroke: 'var(--glass)', w: i + 2 === all.length ? 1.2 : 2, dash: i + 2 === all.length ? '5 3' : undefined });
+        if (all.length > 2) g += line(all[all.length - 1][0], all[all.length - 1][1], all[0][0], all[0][1], { stroke: 'var(--glass)', w: 1, dash: '2 3' });
+        const at = all[all.length - 1];
+        return g + this.snapMark(at, r.kind === 'angle' ? 'align' : r.kind) + (e ? this.noteAt(e, pts.length < 3 ? 'click the corners of the zone' : 'click the first corner, or Enter, to make it') : '');
+      },
+    };
   }
 
   // ---------- Airflow path ----------

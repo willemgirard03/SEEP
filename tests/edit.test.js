@@ -161,3 +161,37 @@ test('an .idf reads into epJSON as EnergyPlus reads it, and writes back the same
   assert.equal(epjson.Timestep['Timestep 1'].number_of_timesteps_per_hour, 6);
   assert.deepEqual(parseIDF(writeIDF(epjson, idd), idd).epjson, epjson);
 });
+
+test('an imported model: levels found, a wall pushed with the zones sharing it, a zone drawn against it', async () => {
+  const M = await import('../src/model/massing.js');
+  const G = await import('../src/model/editgeo.js');
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { enclosedVolume } = await import('../src/model/geometry.js');
+  const ms = M.massingBlank();
+  for (const [a, b] of [[[0, 0], [10, 0]], [[10, 0], [10, 6]], [[10, 6], [0, 6]], [[0, 6], [0, 0]], [[5, 0], [5, 6]]]) M.addWall(ms, { a, b, base: 0, top: 1 });
+  let model = importEpJSON(M.massingEpJSON(ms));
+  assert.deepEqual(model.levels.map((l) => l.z), [0, ms.levels[1].z]);
+  const vol = (m, z) => enclosedVolume(m.zones[z].surfaces.map((n) => m.surfaces[n].vertices));
+  // matching a model already matched changes nothing
+  let n = -1;
+  edit(model.epjson, (tx) => { n = G.rematch(tx); });
+  assert.equal(n, 0);
+  // the wall between the two rooms pushed 1 m into the second: one grows as the other shrinks
+  const [A, B] = Object.keys(model.zones), shared = Object.values(model.surfaces).find((s) => s.zone === A && s.boundary === 'Surface' && s.surfaceType === 'Wall');
+  const vA = vol(model, A), vB = vol(model, B), h = ms.levels[1].z;
+  edit(model.epjson, (tx) => G.pushSurface(tx, model, shared.name, 1));
+  model = importEpJSON(model.epjson);
+  assert.ok(Math.abs(vol(model, A) - (vA + 6 * h)) < 1e-6, 'its own zone grows');
+  assert.ok(Math.abs(vol(model, B) - (vB - 6 * h)) < 1e-6, 'the one sharing it shrinks');
+  // a zone against the south of the first room: the wall split, its middle shared
+  const south = Object.values(model.surfaces).find((s) => s.zone === A && s.surfaceType === 'Wall' && s.boundary === 'Outdoors' && Math.abs(s.azimuth - 180) < 1);
+  const xs = south.vertices.map((p) => p[0]), y = south.vertices[0][1], x0 = Math.min(...xs) + 1;
+  let Z;
+  edit(model.epjson, (tx) => { Z = G.addZoneTo(tx, model, [[x0, y], [x0 + 2, y], [x0 + 2, y - 3], [x0, y - 3]], 0, h, { template: A }); });
+  model = importEpJSON(model.epjson);
+  assert.ok(Math.abs(vol(model, Z) - 6 * h) < 1e-6);
+  const paired = model.zones[Z].surfaces.map((s) => model.surfaces[s]).filter((s) => s.boundary === 'Surface');
+  assert.equal(paired.length, 1);
+  assert.equal(model.surfaces[paired[0].adjacentSurface].zone, A);
+  assert.equal(model.checks.filter((c) => c.level === 'error').length, 0);
+});

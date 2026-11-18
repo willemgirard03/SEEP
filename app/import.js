@@ -22,6 +22,7 @@ import { dateOf, hourIndex, outdoorAt, parseEPW } from '../src/model/weather.js'
 import { addWindow, openingProblem, wallExtent } from '../src/model/edit.js';
 import { addDoor, deleteDoor, addOpening, deleteOpening, massingOpening, setOpening, faceAxes as doorFaceAxes, massingGeometry as doorGeometry } from '../src/model/massing.js';
 import { removeUnit, removedOf, putBackUnits, explodeArray } from '../src/model/massing.js';
+import { pushSurface, addZoneTo } from '../src/model/editgeo.js';
 import { pathOf, pathCurve, pathOpenings, setPathSmooth, deletePath, applyPath, releasePathOpening, isPathOpening } from '../src/model/airpath.js';
 import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, resultsTiming } from '../src/model/results.js';
 import { SASH_TYPES, sashAngle, freeFraction } from '../src/model/sash.js';
@@ -235,6 +236,38 @@ let levelMarks = null, wallEnds = null; // the levels' markers and a free wall's
 view.beforeRender = () => { fadeLayers(); winEdit.beforeRender(); massEdit.beforeRender(); sky.beforeRender(); tools.beforeRender(); levelMarks?.draw(); wallEnds?.draw(); };
 // The modelling tools (app/modeltools.js): Add zone and Split zone, in the view's bar for a massing.
 const tools = new ModelTools(view, {
+  // an imported model's own corners and walls on a level, for Draw zone to snap to
+  roomSnaps: (L) => {
+    const z = levelsNow()?.[L]?.z, pts = new Map(), segs = [];
+    if (!model || !Number.isFinite(z)) return { pts: [], segs };
+    for (const s of Object.values(model.surfaces)) {
+      if (!s.zone) continue;
+      s.vertices.forEach((p, i) => {
+        const q = s.vertices[(i + 1) % s.vertices.length];
+        if (Math.abs(p[2] - z) < 0.05) pts.set(`${p[0].toFixed(3)},${p[1].toFixed(3)}`, [p[0], p[1]]);
+        if (s.surfaceType === 'Wall' && Math.abs(p[2] - z) < 0.05 && Math.abs(q[2] - z) < 0.05) segs.push([[p[0], p[1]], [q[0], q[1]]]);
+      });
+    }
+    return { pts: [...pts.values()], segs };
+  },
+  // a zone drawn on an imported model: from its level up to the first at least 2 m above (else 3 m up),
+  // its settings the zone nearest it on that level's
+  onDrawZone: (plate, L) => {
+    const lv = levelsNow(), z0 = lv[L].z, z1 = lv.find((x) => x.z >= z0 + 2)?.z ?? z0 + 3;
+    const c = [plate.reduce((t, p) => t + p[0], 0) / plate.length, plate.reduce((t, p) => t + p[1], 0) / plate.length];
+    let template = null, best = Infinity;
+    for (const z of Object.values(model.zones)) {
+      for (const n of z.surfaces) {
+        const s = model.surfaces[n];
+        if (s.surfaceType !== 'Floor' || Math.abs(Math.min(...s.vertices.map((p) => p[2])) - z0) > 0.05) continue;
+        const m = [s.vertices.reduce((t, p) => t + p[0], 0) / s.vertices.length, s.vertices.reduce((t, p) => t + p[1], 0) / s.vertices.length], d = Math.hypot(m[0] - c[0], m[1] - c[1]);
+        if (d < best) { best = d; template = z.name; }
+      }
+    }
+    let made = null;
+    applyEdit((tx, m) => { made = addZoneTo(tx, m, plate, z0, z1, { template: template || Object.keys(m.zones)[0] }); }, `zone drawn, ${(z1 - z0).toFixed(2)} m high`, { geometry: true });
+    if (made) popMessage(`${made}: from ${lv[L].name} up ${(z1 - z0).toFixed(2)} m, its settings ${template ? `${template}'s` : "the first zone's"}`);
+  },
   massing: () => massing,
   // the massing's zone and face under the pointer (a window counts as its face), and the point hit in
   // the plan's own coordinates
@@ -261,6 +294,7 @@ const tools = new ModelTools(view, {
     for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === tool);
     $('keep-seams-l').hidden = tool !== 'merge';
     $('align-multi-l').hidden = tool !== 'align';
+    $('draw-zone').setAttribute('aria-pressed', String(tool === 'room'));
     $('path-smooth-l').hidden = tool !== 'path';
     wallTab(tool === 'wall');
     if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[tool]); }
@@ -1240,7 +1274,7 @@ const load = (file) => loadText(file.name, () => file.text());
 
 async function loadText(name, read) {
   $('status').textContent = `Reading ${name}…`;
-  massing = null; $('massing').hidden = true; $('mass-open').hidden = false; massEdit.stop(); tools.stop(); $('model-tools').hidden = true;
+  massing = null; $('massing').hidden = true; $('mass-open').hidden = false; massEdit.stop(); tools.stop(); $('model-tools').hidden = true; $('draw-zone').hidden = false;
   try {
     const text = await read();
     let epjson;
@@ -2848,6 +2882,7 @@ function showOffer(o) {
 }
 $('place-window').addEventListener('click', () => setPlacing(placing === 'window' ? null : 'window'));
 $('place-door').addEventListener('click', () => setPlacing(placing === 'door' ? null : 'door'));
+$('draw-zone').addEventListener('click', () => { if (!model || massing) return; if (tools.tool === 'room') tools.stop(); else { setPlacing(null); tools.start('room'); } });
 view.renderer.domElement.addEventListener('pointermove', (e) => {
   if (!placing || e.buttons) return;
   const h = view.hitAt(e), o = view.origin, s = h && (h.kind === 'surface' ? h.item : h.kind === 'window' ? model.surfaces[h.item.parent] : null);
@@ -2971,7 +3006,7 @@ function wallBetween(found) {
 
 // ---------- the command line (cmdline.js) ----------
 // the command each tool is (a tool begun from its button is the last command, for Enter to repeat)
-const TOOL_COMMAND = { wall: 'Draw wall', add: 'Add zone', split: 'Split zone', face: 'Split wall', push: 'Push pull', corner: 'Corner', extend: 'Extend', align: 'Align', path: 'Airflow path', merge: 'Merge zones', mergefaces: 'Merge walls', seam: 'Remove seam', window: 'Window', door: 'Door' };
+const TOOL_COMMAND = { wall: 'Draw wall', add: 'Add zone', split: 'Split zone', face: 'Split wall', push: 'Push pull', corner: 'Corner', extend: 'Extend', align: 'Align', path: 'Airflow path', room: 'Draw zone', merge: 'Merge zones', mergefaces: 'Merge walls', seam: 'Remove seam', window: 'Window', door: 'Door' };
 let cmdLine = null;
 // Each command does what its button or key does; a massing's tools need a massing.
 {
@@ -2984,6 +3019,7 @@ let cmdLine = null;
     { name: 'Draw wall', also: ['Wall'], run: tool('wall'), title: 'Draw walls in a plan or in 3D' },
     { name: 'Window', also: ['Add window'], run: () => setPlacing('window'), title: 'Put windows on walls' },
     { name: 'Door', also: ['Add door'], run: () => setPlacing('door'), title: 'Put doors in walls' },
+    { name: 'Draw zone', also: ['Zone draw', 'Room'], run: () => (massing ? tools.start('add') : model && (setPlacing(null), tools.start('room'))), title: 'Draw a new zone (an imported model)' },
     { name: 'Add zone', also: ['Zone'], run: tool('add') },
     { name: 'Split zone', run: tool('split') },
     { name: 'Split wall', run: tool('face') },
@@ -3393,7 +3429,7 @@ const planeById = (id) => (id === null || id === undefined ? null : view.section
 const ws = workspace({
   host: document.querySelector('main#results > .views'), view3dEl: $('view3d'), view,
   views: namedViews,
-  levels: () => massing?.levels || null,
+  levels: () => levelsNow(),
   planeOf: (id) => planeById(namedViews().find((v) => v.id === id)?.plane),
   onCut3d: cut3d,
   // a view's Air: the clipping plane linked to it (made, if it has none), its settings in the pop-up;
@@ -3425,6 +3461,9 @@ const ws = workspace({
     placeOffer: (o) => placeOffer(o),
     massingTarget: (name) => { const f = view.find(name); return f && massing ? massingTarget(f) : null; },
     change: massingChange,
+    // an imported model's walls (no massing): pushed and pulled in plan, with the zones sharing them
+    pushable: (name) => { const s = !massing && model?.surfaces[name]; return !!s && !!s.zone && s.surfaceType === 'Wall' && Math.abs(s.tilt - 90) < 1; },
+    pushImported: (name, d) => applyEdit((tx, m) => pushSurface(tx, m, name, d), `${name} ${d > 0 ? 'pushed out' : 'pulled in'} ${Math.round(Math.abs(d) * 1000)} mm`, { geometry: true }),
     // whether a window lays as one of an array (not broken out of it): its width changes about its middle
     windowInArray: (name) => { const at = massing && massingWindow(massing, name); return !!at && !massing.zones[at.zone].faces[at.face]?.broken?.[at.index]; },
     // a window on its own made w wide (m) from its jamb at `fixed` (view coordinates), the other moving
@@ -3483,7 +3522,7 @@ ws.setLevels(levelEdits);
 $('show-levels').addEventListener('change', () => { levelMarks.on = $('show-levels').checked; levelMarks.draw(); });
 // the View tab: Plan at level, and the views made
 const vbar = viewsBar($('view-make'), {
-  views: namedViews, levels: () => massing?.levels || null, changeViews: viewsChange, onOpen: (id) => ws.open(id),
+  views: namedViews, levels: () => levelsNow(), changeViews: viewsChange, onOpen: (id) => ws.open(id),
   planes: () => view.sections.planes.filter((p) => !p.forChecks).map((p) => ({ id: p.id, kind: p.kind, name: p.name })),
   fromPlane: (id) => { const p = planeById(id); if (p) viewFromPlane(p, planeViewName(p)); },
   onCreated: (id) => ws.swapIn(id),
@@ -3567,7 +3606,9 @@ function viewsChanged() {
   vbar.render();
 }
 // a plan's cut as a model elevation
-const planZ = (v) => (Number.isInteger(v.level) && massing?.levels[v.level] ? massing.levels[v.level].z + v.cut : v.elev);
+// the levels plans are cut above: a massing's own, else those found in an imported model's geometry
+function levelsNow() { return massing?.levels || model?.levels || null; }
+const planZ = (v) => (Number.isInteger(v.level) && levelsNow()?.[v.level] ? levelsNow()[v.level].z + v.cut : v.elev);
 // The clipping planes moved: the views linked to them follow (their cut, not an edit of their own).
 function planesMoved() {
   const o3 = view.origin || [0, 0, 0];
@@ -3577,7 +3618,7 @@ function planesMoved() {
     if (!p) continue;
     if (v.kind === 'plan') {
       let z = p.o.z + o3[2];
-      const lv = massing?.levels, L = v.level;
+      const lv = levelsNow(), L = v.level;
       if (Number.isInteger(L) && lv?.[L]) {
         // a plan at a level cuts within its storey: its plane stops at the level and at the top of the storey
         const top = lv[L + 1] ? lv[L + 1].z - 0.01 : Infinity, zz = Math.min(Math.max(z, lv[L].z), top);
@@ -3617,7 +3658,7 @@ function planeViewName(p) {
   let base;
   if (p.kind === 'plan') {
     const z = p.o.z + (view.origin?.[2] || 0), L = levelUnder(z);
-    base = L === null ? `Plan at ${fmt(z, 2)} m` : `${massing.levels[L].name} plan`;
+    base = L === null ? `Plan at ${fmt(z, 2)} m` : `${levelsNow()[L].name} plan`;
   } else base = 'Section';
   let k = p.kind === 'plan' ? 1 : namedViews().filter((v) => v.kind === 'section').length + 1, name = p.kind === 'plan' ? base : `${base} ${k}`;
   while (taken.has(name)) name = `${base} ${++k}`;
@@ -3625,7 +3666,7 @@ function planeViewName(p) {
 }
 // the massing's level whose storey holds height z (the top level not), or null
 function levelUnder(z) {
-  const lv = massing?.levels;
+  const lv = levelsNow();
   if (!lv) return null;
   for (let L = lv.length - 2; L >= 0; L--) if (z >= lv[L].z - 1e-6) return z < lv[L + 1].z + 1e-6 ? L : null;
   return null;
@@ -3639,7 +3680,7 @@ function viewFromPlane(p, name) {
     const z = p.o.z + o3[2], L = p.kind === 'plan' ? levelUnder(z) : null;
     made = p.kind !== 'plan' ? { id, kind: 'section', name, frame: frameRecord(p), plane: p.id }
       : L === null ? { id, kind: 'plan', name, level: null, elev: +z.toFixed(4), cut: 0, plane: p.id }
-      : { id, kind: 'plan', name, level: L, cut: +(z - massing.levels[L].z).toFixed(4), plane: p.id };
+      : { id, kind: 'plan', name, level: L, cut: +(z - levelsNow()[L].z).toFixed(4), plane: p.id };
     x.views.push(made);
   }, `${p.kind} view ${name} created`);
   void host;
@@ -3748,6 +3789,7 @@ function newMassing(m) {
   render(model);
   $('mass-open').hidden = false;
   $('model-tools').hidden = false;
+  $('draw-zone').hidden = true; // a massing draws its zones with its own tools
   $('massing').hidden = true;
   massingUI.reset(); massingUI.render();
   vbar.render();

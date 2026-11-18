@@ -5,6 +5,7 @@
 // constructions, ventilation and internal gains. Each setting read from the file is an
 // "inherited" value that records the object and field it came from (see PLAN.md, Data model).
 
+import { detectLevels } from './editgeo.js';
 import { area, areaVector, azimuth, bounds, distanceFromPlane, dot, enclosedVolume, length, tilt, toBuilding, unitNormal, verticesOf } from './geometry.js';
 import { constructionProperties } from './constructions.js';
 import { hourlyValues, scheduleType, SUPPORTED_SCHEDULE_TYPES } from './schedules.js';
@@ -310,7 +311,7 @@ export function importEpJSON(epjson, { fileName = null } = {}) {
 
   const version = Object.values(epjson.Version || {})[0]?.version_identifier || null;
   const timestep = Object.values(epjson.Timestep || {})[0]?.number_of_timesteps_per_hour ?? null;
-  return {
+  const out = {
     modelVersion: MODEL_VERSION,
     source: { format: 'epJSON', fileName, energyPlusVersion: version },
     site: { terrain: building.terrain || 'Suburbs', northAxis, timestepsPerHour: timestep },
@@ -323,4 +324,7 @@ export function importEpJSON(epjson, { fileName = null } = {}) {
     checks,
     epjson,
   };
+  // its levels: the heights its zones' corners stand at (floors, ceilings, the foot and head of slopes)
+  out.levels = detectLevels(out);
+  return out;
 }

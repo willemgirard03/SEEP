@@ -578,6 +578,11 @@ export class PlanEdit {
       return line(A[0], A[1], B[0], B[1], { stroke: 'var(--glass)', w: 2.4 }) + label((A[0] + B[0]) / 2, (A[1] + B[1]) / 2 - 12, `${Math.round(Math.hypot(...r.dv) * 1000)} mm`, { size: 9, fill: 'var(--glass)' });
     }
     if (r.path !== undefined) return '';
+    if (r.imported) {
+      const [a, b] = r.seg.map((p) => this.d.toPx(p[0] + r.n[0] * r.d, p[1] + r.n[1] * r.d)), [a0, b0] = r.seg.map((p) => this.d.toPx(...p));
+      return line(a0[0], a0[1], b0[0], b0[1], { stroke: 'var(--glass)', w: 1, dash: '4 3' }) + line(a[0], a[1], b[0], b[1], { stroke: 'var(--glass)', w: 3 })
+        + label((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 12, `${r.d > 0 ? '+' : ''}${Math.round(r.d * 1000)} mm`, { size: 9, fill: 'var(--glass)' });
+    }
     if (r.end) {
       const w = m.walls?.find((x) => x.id === r.wall);
       if (!w) return '';
@@ -690,6 +695,14 @@ export class PlanEdit {
       this.d.host.setPointerCapture?.(e.pointerId);
       return;
     }
+    // an imported model's wall (no massing): dragged square to itself it is pushed or pulled (the zones
+    // sharing it with it); let go where pressed, it is picked; clicked again, its distance typed
+    if (!m && h?.kind === 'surface' && h.item.seg && this.api.pushable?.(h.name)) {
+      const a = this.d.toPx(...h.item.seg[0]), q = [h.item.seg[0][0] + h.item.n[0], h.item.seg[0][1] + h.item.n[1]], b = this.d.toPx(...q);
+      this.drag = { imported: h.name, seg: h.item.seg, n: h.item.n, dir: [b[0] - a[0], b[1] - a[1]], press: h.name, x0: e.clientX, y0: e.clientY, d: 0, moved: false };
+      this.d.host.setPointerCapture?.(e.pointerId);
+      return;
+    }
     if (h?.kind === 'wall') {
       this.drag = { free: h.item.id, press: h.name, q0: this.toMassing(e), dv: [0, 0], x0: e.clientX, y0: e.clientY, moved: false };
       this.d.host.setPointerCapture?.(e.pointerId);
@@ -703,6 +716,7 @@ export class PlanEdit {
       this.drag = null;
       this.d.host.releasePointerCapture?.(e.pointerId);
       // pressed and let go where it was: picked
+      if (r.press && !r.moved && r.imported && this.api.selected() === r.press) { askNumber(this.d.host, e, 'push out (+) or in (−), mm', (x) => this.api.pushImported(r.imported, x / 1000), true); return; }
       if (r.press && !r.moved) { this.api.selectNames(this.chain?.includes(r.press) ? this.chain : [r.press], e.shiftKey); this.chain = null; this.paint(); return; }
       if (r.win) {
         const set = (w) => (r.alone && this.api.windowEdge ? this.api.windowEdge(r.win, r.fixed, w) : this.api.windowWidth(r.win, w));
@@ -735,6 +749,11 @@ export class PlanEdit {
           const [a, b] = bayExtents(g0, faceLength(m0, i, f));
           askNumber(this.d.host, e, `array length mm, now ${Math.round((b - a) * 1000)}`, (x) => this.api.change((m) => { setArraySpan(m, i, f, r.span ? a : b - x / 1000, r.span ? a + x / 1000 : b); spreadSide(m, i, f); }, 'window array length set'));
         }
+        this.paint();
+        return;
+      }
+      if (r.imported) {
+        if (r.moved && r.d) this.api.pushImported(r.imported, r.d);
         this.paint();
         return;
       }
