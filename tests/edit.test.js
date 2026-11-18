@@ -195,3 +195,61 @@ test('an imported model: levels found, a wall pushed with the zones sharing it, 
   assert.equal(model.surfaces[paired[0].adjacentSurface].zone, A);
   assert.equal(model.checks.filter((c) => c.level === 'error').length, 0);
 });
+
+test('an imported model: a zone cut by a drawn wall, a corner moved, a level moved; every zone stays closed', async () => {
+  const M = await import('../src/model/massing.js');
+  const G = await import('../src/model/editgeo.js');
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { enclosedVolume } = await import('../src/model/geometry.js');
+  const ms = M.massingBlank();
+  for (const [a, b] of [[[0, 0], [10, 0]], [[10, 0], [10, 6]], [[10, 6], [0, 6]], [[0, 6], [0, 0]], [[5, 0], [5, 6]]]) M.addWall(ms, { a, b, base: 0, top: 1 });
+  let model = importEpJSON(M.massingEpJSON(ms));
+  const h = ms.levels[1].z;
+  const vol = (m, z) => enclosedVolume(m.zones[z].surfaces.map((n) => m.surfaces[n].vertices));
+  const total = (m) => Object.keys(m.zones).reduce((t, z) => t + vol(m, z), 0);
+  // closed: each edge (split where another corner lies on it) used by exactly two of the zone's surfaces
+  const closed = (m) => Object.values(m.zones).every((z) => {
+    const polys = z.surfaces.map((n) => m.surfaces[n].vertices), pts = polys.flat(), key = (p) => p.map((x) => x.toFixed(3)).join(','), edges = new Map();
+    for (const P of polys) P.forEach((a, i) => {
+      const b = P[(i + 1) % P.length], d = [0, 1, 2].map((k) => b[k] - a[k]), L2 = d.reduce((t, x) => t + x * x, 0);
+      const on = pts.map((p) => { const t = [0, 1, 2].reduce((s, k) => s + (p[k] - a[k]) * d[k], 0) / L2; return { p, t, off: Math.hypot(...[0, 1, 2].map((k) => a[k] + d[k] * t - p[k])) }; }).filter((x) => x.t > 1e-6 && x.t < 1 - 1e-6 && x.off < 0.005).sort((x, y) => x.t - y.t);
+      const chain = [a, ...on.map((x) => x.p), b];
+      for (let k = 0; k + 1 < chain.length; k++) { const e = [key(chain[k]), key(chain[k + 1])].sort().join('|'); edges.set(e, (edges.get(e) || 0) + 1); }
+    });
+    return [...edges].every(([e, n]) => e.split('|')[0] === e.split('|')[1] || n === 2);
+  });
+  const vent = (m, zs) => zs.reduce((t, z) => t + Object.values(m.epjson['ZoneVentilation:WindandStackOpenArea'] || {}).filter((v) => v.zone_or_space_name === z && v.discharge_coefficient_for_opening === 0).reduce((s, v) => s + v.opening_area, 0), 0);
+  const [A] = Object.keys(model.zones).filter((z) => Object.values(model.surfaces).some((s) => s.zone === z && s.surfaceType === 'Floor' && s.vertices.every((p) => p[0] <= 5 + 1e-6)));
+  // a wall drawn across the first room, at x = 2 (from the south outside to the north outside)
+  const crossed = G.zonesCrossed(model, [2, -1], [2, 7], 0.1);
+  assert.deepEqual(crossed.map((x) => x.zone), [A]);
+  const v0 = total(model), open0 = vent(model, [A]);
+  let Z;
+  edit(model.epjson, (tx) => { Z = G.splitZone(tx, model, A, [2, -1], [2, 7]); });
+  model = importEpJSON(model.epjson);
+  assert.ok(Math.abs(total(model) - v0) < 1e-6, 'the volume is shared out');
+  assert.ok(Math.abs(vol(model, Z) - 3 * 6 * h) < 1e-6, 'the new zone: right of the line as drawn (it runs north: east of it, x 2 to 5)');
+  assert.ok(closed(model), 'every zone closed after the cut');
+  assert.equal(model.surfaces[`${A} cut`].adjacentSurface, `${Z} cut`);
+  if (open0 > 0) assert.ok(Math.abs(vent(model, [A, Z]) - open0) < 1e-3, 'the opening area shared out with the glazing');
+  // the cut pushed 1 m: the two trade 6 h m3
+  const vZ = vol(model, Z);
+  edit(model.epjson, (tx) => G.pushSurface(tx, model, `${Z} cut`, 1));
+  model = importEpJSON(model.epjson);
+  assert.ok(Math.abs(vol(model, Z) - (vZ + 6 * h)) < 1e-6);
+  assert.ok(closed(model), 'every zone closed after the push');
+  // the building's south-west corner moved 1 m west: the zone there grows by half of 1 x 6 m
+  const v1 = total(model);
+  edit(model.epjson, (tx) => G.moveCorner(tx, model, [0, 0], [-1, 0], 0.1));
+  model = importEpJSON(model.epjson);
+  assert.ok(Math.abs(total(model) - (v1 + 3 * h)) < 1e-6);
+  assert.ok(closed(model), 'every zone closed after the corner moved');
+  // the top level up 0.5 m: every zone 0.5 m taller
+  const v2 = total(model), area = Object.values(model.surfaces).filter((s) => s.zone && s.surfaceType === 'Floor').reduce((t, s) => t + s.area, 0);
+  edit(model.epjson, (tx) => G.moveLevels(tx, model, [{ z: h, to: h + 0.5 }]));
+  model = importEpJSON(model.epjson);
+  assert.ok(Math.abs(total(model) - (v2 + area * 0.5)) < 1e-6);
+  assert.ok(closed(model));
+  assert.throws(() => edit(model.epjson, (tx) => G.moveLevels(tx, model, [{ z: h + 0.5, to: -1 }])), /may not pass/);
+  assert.equal(model.checks.filter((c) => c.level === 'error').length, 0);
+});

@@ -44,6 +44,7 @@ export class PlanEdit {
       targetAt: (e) => this.targetAt(e),
       pointAt: (e) => this.toMassing(e),
       // the level this plan is cut above (walls drawn here stand on it)
+      pickAt: (e) => this.pickAt(e),
       level: () => { const v = this.d.item; return v?.kind === 'plan' && Number.isInteger(v.level) ? v.level : null; },
     };
     this.unregister = api.tools.register(this.ctx);
@@ -500,6 +501,7 @@ export class PlanEdit {
       return g;
     }
     this.winFig = null;
+    if (!m && sel && this.api.pushable) return this.importedGrips(sel);
     // a free wall: its two ends, where the cut passes through it
     if (m && String(sel || '').startsWith('wall:')) {
       const w = m.walls?.find((x) => x.id === Number(sel.slice(5)));
@@ -532,6 +534,33 @@ export class PlanEdit {
     }
     return g;
   }
+  // An imported model's (no massing) wall selected: a grip on it, pushing it (and the zones sharing it)
+  // square to itself. Its zone selected: a grip 14 px inside each of its walls, and one on each of its
+  // corners (where its outline turns), dragged in plan to move the corner at every height.
+  importedGrips(sel) {
+    const c = this.picks();
+    if (!c) return '';
+    let g = '';
+    const wallGrip = (w, inset) => {
+      const a = this.d.toPx(...w.seg[0]), b = this.d.toPx(...w.seg[1]), mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const m0 = [(w.seg[0][0] + w.seg[1][0]) / 2, (w.seg[0][1] + w.seg[1][1]) / 2], q = this.d.toPx(m0[0] + w.n[0], m0[1] + w.n[1]);
+      const dir = [q[0] - mid[0], q[1] - mid[1]], L = Math.hypot(...dir) || 1, p = [mid[0] - (dir[0] / L) * inset, mid[1] - (dir[1] / L) * inset];
+      this.grips.push({ p, dir, imported: w.name, seg: w.seg, n: w.n });
+      if (inset) g += line(mid[0], mid[1], p[0], p[1], { stroke: 'var(--glass)', w: 1 });
+      g += gripMark(p[0], p[1], 5);
+    };
+    const wall = c.walls.find((w) => w.name === sel);
+    if (wall) { if (this.api.pushable(sel)) wallGrip(wall, 0); return g; }
+    const zone = c.zones.find((z) => z.name === sel);
+    if (!zone) return '';
+    for (const w of c.walls) if (w.zone === sel && this.api.pushable(w.name)) wallGrip(w, 14);
+    for (const k of cornersOf(zone.polys)) {
+      const P = this.d.toPx(k.p[0], k.p[1]);
+      this.grips.push({ p: P, dir: [1, 0], corner: k.p, nb: k.nb });
+      g += `<circle cx="${P[0]}" cy="${P[1]}" r="4.5" fill="var(--panel)" stroke="var(--glass)" stroke-width="1.6"/>`;
+    }
+    return g;
+  }
   gripAt(e) { const [x, y] = this.px(e); return (this.grips || []).find((g) => Math.hypot(g.p[0] - x, g.p[1] - y) < 9) || null; }
   // the array's number or spacing under the pointer: { key, el } (or a window's width)
   figAt(e) {
@@ -555,7 +584,7 @@ export class PlanEdit {
   // the zones as they will be, while a grip is dragged
   dragDraw() {
     const r = this.drag, m = this.api.massing();
-    if (!r || (!m && !r.win)) return '';
+    if (!r || (!m && !r.win && !r.imported && !r.corner)) return '';
     if (r.win) {
       // the window as wide as it is being dragged: about its middle (in an array), or from its other jamb
       const c = [(r.A[0] + r.B[0]) / 2, (r.A[1] + r.B[1]) / 2], u = [(r.B[0] - r.A[0]) / 2, (r.B[1] - r.A[1]) / 2], k = (r.w ?? r.W) / (r.W || 1);
@@ -578,6 +607,13 @@ export class PlanEdit {
       return line(A[0], A[1], B[0], B[1], { stroke: 'var(--glass)', w: 2.4 }) + label((A[0] + B[0]) / 2, (A[1] + B[1]) / 2 - 12, `${Math.round(Math.hypot(...r.dv) * 1000)} mm`, { size: 9, fill: 'var(--glass)' });
     }
     if (r.path !== undefined) return '';
+    if (r.corner) {
+      const at = [r.corner[0] + (r.dv?.[0] || 0), r.corner[1] + (r.dv?.[1] || 0)], A = this.d.toPx(...at);
+      let g = '';
+      for (const q of r.nb) { const B = this.d.toPx(...q); g += line(A[0], A[1], B[0], B[1], { stroke: 'var(--glass)', w: 2.4 }); }
+      return g + `<circle cx="${A[0]}" cy="${A[1]}" r="4.5" fill="var(--panel)" stroke="var(--glass)" stroke-width="1.6"/>`
+        + label(A[0], A[1] - 12, `${Math.round(Math.hypot(...(r.dv || [0, 0])) * 1000)} mm`, { size: 9, fill: 'var(--glass)' });
+    }
     if (r.imported) {
       const [a, b] = r.seg.map((p) => this.d.toPx(p[0] + r.n[0] * r.d, p[1] + r.n[1] * r.d)), [a0, b0] = r.seg.map((p) => this.d.toPx(...p));
       return line(a0[0], a0[1], b0[0], b0[1], { stroke: 'var(--glass)', w: 1, dash: '4 3' }) + line(a[0], a[1], b[0], b[1], { stroke: 'var(--glass)', w: 3 })
@@ -613,6 +649,7 @@ export class PlanEdit {
       const r = this.drag, dx = e.clientX - r.x0, dy = e.clientY - r.y0;
       if (!r.moved && Math.hypot(dx, dy) < CLICK_PX) return;
       r.moved = true;
+      if (r.corner) { const [x, y] = this.px(e), q = this.d.fromPx(x, y), [x0, y0] = this.px({ clientX: r.x0, clientY: r.y0 }), q0 = this.d.fromPx(x0, y0), step = e.shiftKey ? 0.1 : STEP; r.dv = [q[0] - q0[0], q[1] - q0[1]].map((v) => Math.round(v / step) * step); this.paint(); return; }
       if (r.free !== undefined) { const q = this.toMassing(e), step = e.shiftKey ? 0.1 : STEP; r.dv = [q[0] - r.q0[0], q[1] - r.q0[1]].map((v) => Math.round(v / step) * step); this.paint(); return; }
       if (r.win) { const run = (dx * r.dir[0] + dy * r.dir[1]) / r.pxm; r.w = Math.max(0.3, Math.round((r.W + (r.alone ? 1 : 2) * run) / 0.005) * 0.005); this.paint(); return; }
       if (r.fig) { const along = dx * this.figs.ud[0] + dy * this.figs.ud[1]; r.steps = Math.round(along / 12); this.paint(); return; }
@@ -646,7 +683,7 @@ export class PlanEdit {
     const g = this.gripAt(e), h = g ? null : this.pickAt(e);
     const fg = !g && this.figAt(e);
     if (fg) { this.d.host.style.cursor = 'ew-resize'; return; }
-    this.d.host.style.cursor = g ? (g.end || g.span !== undefined ? 'move' : Math.abs(g.dir[0]) > Math.abs(g.dir[1]) ? 'ew-resize' : 'ns-resize') : h ? 'pointer' : '';
+    this.d.host.style.cursor = g ? (g.end || g.corner || g.span !== undefined ? 'move' : Math.abs(g.dir[0]) > Math.abs(g.dir[1]) ? 'ew-resize' : 'ns-resize') : h ? 'pointer' : '';
     if ((h?.name || null) !== (this.hover?.name || null)) { this.hover = h; if (!this.chain?.includes(h?.name)) this.chain = null; this.paint(); }
   }
   leave() { this.over = false; if (this.hover || this.chain) { this.hover = null; this.chain = null; this.paint(); } }
@@ -752,7 +789,14 @@ export class PlanEdit {
         this.paint();
         return;
       }
+      if (r.corner) {
+        const o3 = this.api.view.origin || [0, 0, 0];
+        if (r.moved && r.dv && (r.dv[0] || r.dv[1])) this.api.moveImportedCorner?.([r.corner[0] + o3[0], r.corner[1] + o3[1]], [r.corner[0] + r.dv[0] + o3[0], r.corner[1] + r.dv[1] + o3[1]], this.zc + o3[2]);
+        this.paint();
+        return;
+      }
       if (r.imported) {
+        if (!r.moved) { askNumber(this.d.host, e, 'push out (+) or in (−), mm', (x) => this.api.pushImported(r.imported, x / 1000), true); return; }
         if (r.moved && r.d) this.api.pushImported(r.imported, r.d);
         this.paint();
         return;
@@ -779,6 +823,17 @@ export class PlanEdit {
 
 // The edges of polygons (plan points) that no other of them shares: their outline as one. Each edge is
 // split where another's corner lies along it, so pieces meeting at a T-junction match up.
+// The corners of a zone's outline (its floor's pieces as one) where it turns: { p, nb (the corners it
+// runs to either side) }.
+function cornersOf(polys) {
+  const key = (p) => `${p[0].toFixed(3)},${p[1].toFixed(3)}`, at = new Map();
+  for (const [a, b] of outerEdges(polys)) for (const [p, q] of [[a, b], [b, a]]) { if (!at.has(key(p))) at.set(key(p), { p, nb: [] }); at.get(key(p)).nb.push(q); }
+  return [...at.values()].filter(({ p, nb }) => {
+    if (nb.length !== 2) return true;
+    const u = [nb[0][0] - p[0], nb[0][1] - p[1]], v = [nb[1][0] - p[0], nb[1][1] - p[1]];
+    return Math.abs(u[0] * v[1] - u[1] * v[0]) > 0.02 * Math.hypot(...u) * Math.hypot(...v);
+  });
+}
 function outerEdges(polys) {
   const key = (p) => `${p[0].toFixed(3)},${p[1].toFixed(3)}`, corners = [...new Map(polys.flat().map((p) => [key(p), p])).values()], count = new Map();
   for (const P of polys) P.forEach((a, i) => {

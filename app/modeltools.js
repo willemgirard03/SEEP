@@ -68,8 +68,8 @@ export class ModelTools {
   // wallProps() -> { asm, base, top, line, chain } for Draw wall.
   // wallThickness(asm) -> the assembly's thickness (m), for the wall drawn.
   // onWallLevels(base, top): a wall begun in a plan takes its level; the Place wall tab shows it.
-  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {} }) {
-    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone });
+  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {}, imported = null }) {
+    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone, imported });
     this.picked = [];
     this.tool = null;
     this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -103,18 +103,24 @@ export class ModelTools {
 
   start(tool, dragged = false) {
     this.stop();
+    // an imported model: Add zone is Draw zone; Draw wall and Split zone cut its rooms with a line
+    const imp = this.imported?.isOn();
+    this.asked = tool; // the tool's button (an imported model's tools stand in for some)
+    if (imp && tool === 'add') { tool = 'room'; dragged = false; }
+    if (imp && (tool === 'wall' || tool === 'split')) tool = 'cut';
+    if (imp && !['room', 'cut', 'push', 'path'].includes(tool)) { this.onMessage('That tool works on a massing. On an imported model: Draw zone, Draw wall or Split zone (a line across rooms), and Push/pull.'); return; }
     this.tool = tool;
     this.dragged = dragged;
     this.dir = 0;
     this.picked = [];
     this.wall = tool === 'wall' ? { start: null, chain: [], side: 1 } : null;
-    this.room = tool === 'room' ? { pts: [], level: null } : null;
+    this.room = tool === 'room' || tool === 'cut' ? { pts: [], level: null } : null;
     this.first = null; // Corner, Extend: the wall picked first
     document.body.classList.add(dragged ? 'placedrag' : 'placing');
     const el = this.view.renderer.domElement;
     const move = (e) => {
       this.last = e;
-      if (this.pushing) { this.dragPush(e); return; }
+      if (this.pushing) { if (this.pushing.imported) this.dragPushImported(e); else this.dragPush(e); return; }
       if (this.sketch) { this.sketchTo(e); return; }
       const c = this.ctxAt(e);
       if (c !== this.ctx) { this.out.innerHTML = ''; this.ctx = c; }
@@ -126,7 +132,7 @@ export class ModelTools {
       this.press(e);
     };
     const up = (e) => {
-      if (this.pushing) { this.releasePush(e); return; }
+      if (this.pushing) { if (this.pushing.imported) this.releasePushImported(e); else this.releasePush(e); return; }
       if (this.sketch) { this.sketchDone(e); return; }
       if (this.dragged) { this.commit(e); this.stop(); }
     };
@@ -144,6 +150,7 @@ export class ModelTools {
       }
       if (e.key === 'Escape' && this.tool === 'wall' && this.wall?.typed) { e.stopImmediatePropagation(); this.wall.typed = ''; if (this.last) this.preview(this.last); return; }
       if (e.key === 'Enter' && this.tool === 'wall' && this.wall?.typed && this.last) { e.preventDefault(); e.stopImmediatePropagation(); this.wallClick(this.last); return; }
+      if (this.tool === 'cut' && e.key === 'Escape' && this.room.pts.length) { e.stopImmediatePropagation(); this.room.pts = []; if (this.last) this.preview(this.last); return; }
       if (this.tool === 'room' && (e.key === 'Enter' || e.key === 'Backspace' || (e.key === 'Escape' && this.room.pts.length))) {
         e.preventDefault(); e.stopImmediatePropagation();
         if (e.key === 'Enter') this.roomDone(); else if (e.key === 'Backspace') this.room.pts.pop(); else this.room.pts = [];
@@ -181,6 +188,8 @@ export class ModelTools {
     if (this.tool === 'align') { this.alignClick(e); return; }
     if (this.tool === 'path') { this.sketchStart(e); return; }
     if (this.tool === 'room') { this.roomClick(e); return; }
+    if (this.tool === 'cut') { this.cutClick(e); return; }
+    if (this.tool === 'push' && this.imported?.isOn()) { this.pressPushImported(e); return; }
     if (this.tool === 'push') { this.pressPush(e); return; }
     if (this.tool === 'merge' || this.tool === 'mergefaces') { this.pick(e); return; }
     this.commit(e);
@@ -204,6 +213,8 @@ export class ModelTools {
     if (this.tool === 'align') return this.alignAt(e);
     if (this.tool === 'path') return this.sketchAt(e);
     if (this.tool === 'room') return this.roomAt(e);
+    if (this.tool === 'cut') return this.cutAt(e);
+    if (this.tool === 'push' && this.imported?.isOn()) return this.pushImportedAt(e);
     const m = this.massing(), t = m && this.tgt(e);
     if (!t) return null;
     if (this.tool === 'add') return this.addAt(m, t);
@@ -444,6 +455,83 @@ export class ModelTools {
         return g + this.snapMark(at, r.kind === 'angle' ? 'align' : r.kind) + (e ? this.noteAt(e, pts.length < 3 ? 'click the corners of the zone' : 'click the first corner, or Enter, to make it') : '');
       },
     };
+  }
+
+  // ---------- Cut rooms with a line (an imported model: Draw wall, Split zone) ----------
+  // in a plan, the wall's start and end clicked (snapping as Draw zone does); each room on the plan's
+  // level the line runs right across is cut in two there
+  cutClick(e) {
+    const L = this.ctx?.level?.();
+    if (!Number.isInteger(L)) { this.onMessage('Draw the wall in a plan view: it cuts the rooms on that level.'); return; }
+    const r = this.roomPoint(e), pts = this.room.pts;
+    if (!r) return;
+    if (this.room.level !== null && this.room.level !== L) pts.length = 0;
+    this.room.level = L;
+    if (!pts.length) { pts.push(r.p); this.preview(e); return; }
+    const a = pts[0], b = r.p;
+    this.room = { pts: [], level: null };
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 0.05) this.imported.cut(a, b, L);
+    this.preview(e);
+  }
+  cutAt(e) {
+    const r = this.roomPoint(e), pts = this.room.pts;
+    return {
+      what: '', mutate: null,
+      draw: () => {
+        if (!r) return e ? this.noteAt(e, 'draw the wall in a plan view') : '';
+        const at = this.P([r.p[0], r.p[1], 0]);
+        let g = '';
+        if (pts.length) {
+          const a = this.P([pts[0][0], pts[0][1], 0]);
+          for (const P of this.imported.cutPreview?.(pts[0], r.p, this.room.level) || []) g += poly(P.map((p) => this.P([p[0], p[1], 0])), { fill: 'var(--glass)', op: 0.12 });
+          g += line(a[0], a[1], at[0], at[1], { stroke: 'var(--glass)', w: 2.4 });
+          g += label((a[0] + at[0]) / 2, (a[1] + at[1]) / 2 - 10, `${Math.round(Math.hypot(r.p[0] - pts[0][0], r.p[1] - pts[0][1]) * 1000)} mm`, { size: 9, fill: 'var(--glass)' });
+        }
+        return g + this.snapMark(at, r.kind === 'angle' ? 'align' : r.kind) + (e ? this.noteAt(e, pts.length ? "click the wall's end, across the rooms to cut" : "click the wall's start") : '');
+      },
+    };
+  }
+
+  // ---------- Push/pull on an imported model's wall ----------
+  // the wall under the pointer: { name, poly (its corners, building coordinates), n (outward, in plan) }
+  pushImportedAt(e) {
+    const w = this.imported.wallAt(e, this.ctx);
+    if (!w) return null;
+    return { what: '', mutate: null, wall: w, draw: () => this.importedWall(w.poly, 0, w.n) };
+  }
+  // the wall drawn d (m) out along n: in a plan its foot as a thick line, in 3D the face
+  importedWall(P, d, n, quiet = false) {
+    const at = (p) => this.P([p[0] + n[0] * d, p[1] + n[1] * d, p[2]]);
+    if (this.ctx) {
+      const lo = Math.min(...P.map((p) => p[2])), base = P.filter((p) => p[2] - lo < 0.01).map(at);
+      const [a, b] = base.length >= 2 ? [base[0], base[base.length - 1]] : [at(P[0]), at(P[1])];
+      return line(a[0], a[1], b[0], b[1], { stroke: 'var(--glass)', w: quiet ? 1.2 : 4, dash: quiet ? '4 3' : undefined });
+    }
+    const pts = P.map(at);
+    return (quiet ? '' : poly(pts, { fill: 'var(--glass)', op: 0.18 })) + poly(pts, { stroke: 'var(--glass)', w: quiet ? 1.2 : 2, dash: quiet ? '4 3' : undefined });
+  }
+  pressPushImported(e) {
+    const plan = this.planAt(e), w = plan?.wall;
+    if (!w) return;
+    const c = [0, 1, 2].map((k) => w.poly.reduce((t, p) => t + p[k], 0) / w.poly.length), a = this.P(c), b = this.P([c[0] + w.n[0], c[1] + w.n[1], c[2]]);
+    this.pushing = { imported: w, x0: e.clientX, y0: e.clientY, dir: [b[0] - a[0], b[1] - a[1]], d: 0, moved: false, at: c, el: this.ctx?.el || this.view.renderer.domElement };
+    this.pushing.el.setPointerCapture?.(e.pointerId);
+  }
+  dragPushImported(e) {
+    const p = this.pushing, dx = e.clientX - p.x0, dy = e.clientY - p.y0;
+    if (!p.moved && Math.hypot(dx, dy) < 3) return;
+    p.moved = true;
+    const l2 = p.dir[0] ** 2 + p.dir[1] ** 2 || 1, step = e.shiftKey ? 0.1 : SNAP, w = p.imported;
+    p.d = Math.round(((dx * p.dir[0] + dy * p.dir[1]) / l2) / step) * step;
+    this.out.innerHTML = this.importedWall(w.poly, 0, w.n, true) + this.importedWall(w.poly, p.d, w.n) + this.note([p.at[0] + w.n[0] * p.d, p.at[1] + w.n[1] * p.d], p.at[2], `${p.d > 0 ? '+' : ''}${Math.round(p.d * 1000)} mm`);
+  }
+  releasePushImported(e) {
+    const p = this.pushing;
+    this.pushing = null;
+    p.el.releasePointerCapture?.(e.pointerId);
+    if (!p.moved) { askNumber(this.ctx?.el || this.view.container, e, 'push out (+) or in (−), mm', (x) => this.imported.push(p.imported.name, x / 1000), true); return; }
+    if (p.d) this.imported.push(p.imported.name, p.d);
+    if (this.last) this.preview(this.last);
   }
 
   // ---------- Airflow path ----------

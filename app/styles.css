@@ -307,7 +307,7 @@ svg.asm .side{font:500 9px var(--mono); fill:var(--ink3)}
 .massing .mbroken{display:inline-flex; gap:2px; align-items:center; font-family:var(--mono); font-size:11px}
 
 /* a massing's handles over the 3D view (app/massedit.js, in the edit-handles skill's style) */
-.mhandles{position:absolute; left:0; top:0; pointer-events:none; overflow:visible; z-index:4}
+.mhandles{position:absolute; left:0; top:0; pointer-events:none; overflow:visible; z-index:5} /* over the level markers: a grip on a floor corner wins over the level line under it */
 .mhandles .editable{pointer-events:auto; cursor:text}
 
 /* ---------- the page fills the window: the 3D view takes what the bars leave, Model details a bar along
@@ -526,3 +526,5 @@ body.bartucked .calcbar>.ribbon{display:none}
 .draw2d svg.planlayers{position:absolute; left:0; top:0; pointer-events:none; z-index:3}
 .vlayers .ddmenu{min-width:190px; padding:6px 8px}
 .vlayers .layrow{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px}
+/* an imported model: the modelling tools that work on its own surfaces (import.js toolMode) */
+body.imp .mtools [data-tool]:not([data-tool=wall]):not([data-tool=split]):not([data-tool=add]):not([data-tool=push]){display:none}

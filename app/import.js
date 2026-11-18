@@ -22,7 +22,8 @@ import { dateOf, hourIndex, outdoorAt, parseEPW } from '../src/model/weather.js'
 import { addWindow, openingProblem, wallExtent } from '../src/model/edit.js';
 import { addDoor, deleteDoor, addOpening, deleteOpening, massingOpening, setOpening, faceAxes as doorFaceAxes, massingGeometry as doorGeometry } from '../src/model/massing.js';
 import { removeUnit, removedOf, putBackUnits, explodeArray } from '../src/model/massing.js';
-import { pushSurface, addZoneTo } from '../src/model/editgeo.js';
+import { pushSurface, addZoneTo, splitZone, moveCorner, moveLevels, zonesCrossed } from '../src/model/editgeo.js';
+import { ImportedHandles3D } from './impedit.js';
 import { pathOf, pathCurve, pathOpenings, setPathSmooth, deletePath, applyPath, releasePathOpening, isPathOpening } from '../src/model/airpath.js';
 import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, resultsTiming } from '../src/model/results.js';
 import { SASH_TYPES, sashAngle, freeFraction } from '../src/model/sash.js';
@@ -232,8 +233,8 @@ const sky = new SkyDome(view, {
     if (!applyEdit((tx) => { tx.get('Building', name).north_axis = deg; }, `north axis set to ${deg}°`, { geometry: true })) updateSky();
   },
 });
-let levelMarks = null, wallEnds = null; // the levels' markers and a free wall's ends in 3D, made with the views below
-view.beforeRender = () => { fadeLayers(); winEdit.beforeRender(); massEdit.beforeRender(); sky.beforeRender(); tools.beforeRender(); levelMarks?.draw(); wallEnds?.draw(); };
+let levelMarks = null, wallEnds = null, impEdit = null; // the levels' markers, a free wall's ends and an imported model's grips in 3D, made with the views below
+view.beforeRender = () => { fadeLayers(); winEdit.beforeRender(); massEdit.beforeRender(); sky.beforeRender(); tools.beforeRender(); levelMarks?.draw(); wallEnds?.draw(); impEdit?.draw(); };
 // The modelling tools (app/modeltools.js): Add zone and Split zone, in the view's bar for a massing.
 const tools = new ModelTools(view, {
   // an imported model's own corners and walls on a level, for Draw zone to snap to
@@ -268,6 +269,26 @@ const tools = new ModelTools(view, {
     applyEdit((tx, m) => { made = addZoneTo(tx, m, plate, z0, z1, { template: template || Object.keys(m.zones)[0] }); }, `zone drawn, ${(z1 - z0).toFixed(2)} m high`, { geometry: true });
     if (made) popMessage(`${made}: from ${lv[L].name} up ${(z1 - z0).toFixed(2)} m, its settings ${template ? `${template}'s` : "the first zone's"}`);
   },
+  // an imported model (no massing): Draw wall and Split zone cut its rooms with a line, Push/pull moves
+  // its walls (the zones sharing them with them)
+  imported: {
+    isOn: () => !massing && !!model,
+    wallAt: (e, ctx) => {
+      let name = null;
+      if (ctx) { const h = ctx.pickAt?.(e); name = h?.kind === 'surface' ? h.name : null; }
+      else { const h = view.hitAt(e); name = h?.kind === 'surface' ? h.item.name : null; }
+      return name && importedWall(name);
+    },
+    push: (name, d) => pushImportedWall(name, d),
+    cutPreview: (a, b, L) => { const z = levelsNow()?.[L]?.z; return Number.isFinite(z) ? zonesCrossed(model, a, b, z + 0.1).flatMap((x) => x.part) : []; },
+    cut: (a, b, L) => {
+      const z = levelsNow()?.[L]?.z, crossed = Number.isFinite(z) ? zonesCrossed(model, a, b, z + 0.1) : [];
+      if (!crossed.length) { popMessage('The wall runs right across no room on this level: draw it from one side of a room to the other.'); return; }
+      const made = [];
+      applyEdit((tx, m) => { for (const x of crossed) made.push(splitZone(tx, m, x.zone, a, b)); }, `${crossed.map((x) => x.zone).join(', ')} split by a wall`, { geometry: true });
+      if (made.length) popMessage(`${crossed.map((x, i) => `${x.zone} → ${x.zone} and ${made[i]}`).join('; ')}`);
+    },
+  },
   massing: () => massing,
   // the massing's zone and face under the pointer (a window counts as its face), and the point hit in
   // the plan's own coordinates
@@ -291,13 +312,14 @@ const tools = new ModelTools(view, {
   onWallLevels: (b, t) => { if (Number($('wall-base').value) === b && Number($('wall-top').value) === t) return; $('wall-base').value = String(b); fillTop(); $('wall-top').value = String(t); },
   wallProps: () => ({ asm: $('wall-asm').value, base: Number($('wall-base').value), top: Number($('wall-top').value), line: $('wall-line').value, chain: $('wall-chain').checked }),
   onTool: (tool) => {
-    for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === tool);
+    const asked = tool && (tools.asked || tool);
+    for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', String(!!asked && b.dataset.tool === asked));
     $('keep-seams-l').hidden = tool !== 'merge';
     $('align-multi-l').hidden = tool !== 'align';
     $('draw-zone').setAttribute('aria-pressed', String(tool === 'room'));
     $('path-smooth-l').hidden = tool !== 'path';
     wallTab(tool === 'wall');
-    if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[tool]); }
+    if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[asked] || TOOL_COMMAND[tool]); }
   },
 });
 for (const b of document.querySelectorAll('#model-tools [data-tool]')) {
@@ -316,8 +338,8 @@ for (const b of document.querySelectorAll('#model-tools [data-tool]')) {
   });
   b.addEventListener('click', () => {
     if (b.dataset.dragged) { delete b.dataset.dragged; return; }
-    if (!massing) return;
-    if (tools.tool === b.dataset.tool) tools.stop(); else tools.start(b.dataset.tool);
+    if (!massing && !model) return;
+    if (tools.tool === b.dataset.tool) tools.stop(); else { setPlacing(null); tools.start(b.dataset.tool); }
   });
 }
 // The model's outdoor limits for opening windows (its natural ventilation's), for the sky's weather
@@ -1274,7 +1296,7 @@ const load = (file) => loadText(file.name, () => file.text());
 
 async function loadText(name, read) {
   $('status').textContent = `Reading ${name}…`;
-  massing = null; $('massing').hidden = true; $('mass-open').hidden = false; massEdit.stop(); tools.stop(); $('model-tools').hidden = true; $('draw-zone').hidden = false;
+  massing = null; $('massing').hidden = true; $('mass-open').hidden = false; massEdit.stop(); tools.stop(); toolMode(true);
   try {
     const text = await read();
     let epjson;
@@ -1344,7 +1366,7 @@ function showInfo(found) {
   const mt = massing && massingTarget(found);
   if (mt) massEdit.start(mt); else massEdit.stop();
   if (found?.kind !== 'plane' && found?.kind !== 'viewair') selected = found?.item?.name ?? null;
-  queueMicrotask(() => ws.selection());
+  queueMicrotask(() => { ws.selection(); impEdit?.draw(); });
   if (winEdit.active && !(found?.kind === 'window' && found.item.name === winEdit.name)) winEdit.stop();
   if (!found) { box.hidden = true; box.dataset.kind = ''; popKey = null; popShut = null; view.clicked = false; return; }
   const { kind, item } = found, key = `${kind}:${item.name}`;
@@ -3011,7 +3033,7 @@ let cmdLine = null;
 // Each command does what its button or key does; a massing's tools need a massing.
 {
   const click = (id) => () => $(id)?.click();
-  const tool = (t) => () => { if (!massing) { popMessage('The modelling tools work on a massing: File ▸ New massing.'); return; } setPlacing(null); tools.start(t); };
+  const tool = (t) => () => { if (!massing && !model) return; setPlacing(null); tools.start(t); };
   const key = (k, o = {}) => () => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...o }));
   const look = (d) => () => view.lookFrom(new THREE.Vector3(...d));
   const proj = (p) => () => $('projection').querySelector(`[data-proj="${p}"]`)?.click();
@@ -3463,7 +3485,8 @@ const ws = workspace({
     change: massingChange,
     // an imported model's walls (no massing): pushed and pulled in plan, with the zones sharing them
     pushable: (name) => { const s = !massing && model?.surfaces[name]; return !!s && !!s.zone && s.surfaceType === 'Wall' && Math.abs(s.tilt - 90) < 1; },
-    pushImported: (name, d) => applyEdit((tx, m) => pushSurface(tx, m, name, d), `${name} ${d > 0 ? 'pushed out' : 'pulled in'} ${Math.round(Math.abs(d) * 1000)} mm`, { geometry: true }),
+    pushImported: (name, d) => pushImportedWall(name, d),
+    moveImportedCorner: (from, to, z) => moveImportedCorner(from, to, z),
     // whether a window lays as one of an array (not broken out of it): its width changes about its middle
     windowInArray: (name) => { const at = massing && massingWindow(massing, name); return !!at && !massing.zones[at.zone].faces[at.face]?.broken?.[at.index]; },
     // a window on its own made w wide (m) from its jamb at `fixed` (view coordinates), the other moving
@@ -3490,7 +3513,7 @@ const ws = workspace({
       return true;
     },
   })),
-  hasTools: () => !!massing,
+  hasTools: () => !!massing || !!model,
   onTake: (rec) => {
     undoStack.push({ undo: () => ws.put(rec), redo: () => ws.take(rec.el), what: 'view removed', view: true });
     if (undoStack.length > 100) undoStack.shift();
@@ -3500,13 +3523,15 @@ const ws = workspace({
 // the building drawn again (a new model, an edit, walls drawn otherwise): the plans and sections cut again
 ws.setTools(tools);
 // Levels in the views (levels.js): markers in 3D and in sections, a pop-up for the level picked.
+const levelHost = () => massing || (model?.levels ? { levels: model.levels, imported: true } : null);
 const levelEdits = new LevelEdits({
-  massing: () => massing, change: massingChange,
+  massing: levelHost, change: massingChange,
+  moveImported: (moves, what) => applyEdit((tx, m) => moveLevels(tx, m, moves), what, { geometry: true }),
   planOf: (L) => namedViews().find((v) => v.kind === 'plan' && v.level === L)?.id ?? null,
   openPlan: (L) => {
     let id = namedViews().find((v) => v.kind === 'plan' && v.level === L)?.id;
     if (id === undefined) {
-      const taken = new Set(namedViews().map((v) => v.name)), base = `${massing.levels[L].name} plan`;
+      const taken = new Set(namedViews().map((v) => v.name)), base = `${levelsNow()[L].name} plan`;
       let name = base;
       for (let k = 2; taken.has(name); k++) name = `${base} ${k}`;
       viewsChange((x) => { x.views ||= []; id = Math.max(0, ...x.views.map((v) => v.id + 1)); x.views.push({ id, kind: 'plan', name, level: L, cut: 1.2 }); }, `plan view ${name} created`);
@@ -3515,7 +3540,9 @@ const levelEdits = new LevelEdits({
   },
   onSelect: (L) => { if (L !== null && (selected || view.sections.selected)) { view.sections.select(null); view.select(null); } levelMarks.draw(); ws.redraw(); },
 });
-levelMarks = new LevelMarks3D(view, levelEdits, () => massing);
+levelMarks = new LevelMarks3D(view, levelEdits, levelHost);
+// an imported model's wall or zone selected in 3D: its push grips and corners (impedit.js)
+impEdit = new ImportedHandles3D(view, { on: () => !massing && !!model, model: () => model, selected: () => selected, tools, pushable: (n) => !!importedWall(n), push: (n, d) => pushImportedWall(n, d), moveCorner: (a, b, z) => moveImportedCorner(a, b, z) });
 // a free wall's ends, dragged in 3D (wallends.js)
 wallEnds = new WallEnds3D(view, { massing: () => massing, selected: () => selected, change: massingChange, tools });
 ws.setLevels(levelEdits);
@@ -3531,7 +3558,7 @@ vbar.render();
 // the modelling tools' buttons on a plan view's bar: as the 3D view's
 document.addEventListener('click', (e) => {
   const b = e.target.closest('.vtools [data-tool]');
-  if (!b || !massing) return;
+  if (!b || (!massing && !model)) return;
   if (tools.tool === b.dataset.tool) tools.stop(); else tools.start(b.dataset.tool);
 });
 // the building drawn again (a new model, an edit, walls drawn otherwise): each drawn wall's location
@@ -3608,6 +3635,33 @@ function viewsChanged() {
 // a plan's cut as a model elevation
 // the levels plans are cut above: a massing's own, else those found in an imported model's geometry
 function levelsNow() { return massing?.levels || model?.levels || null; }
+// An imported model's wall that can be pushed: { name, poly (its corners), n (outward, in plan) }, or null.
+function importedWall(name) {
+  const s = !massing && model?.surfaces[name];
+  if (!s || !s.zone || s.surfaceType !== 'Wall' || Math.abs(s.tilt - 90) > 1) return null;
+  // its outward normal in plan (Newell's: the corners run anticlockwise seen from outside)
+  const P = s.vertices, nx = P.reduce((t, p, i) => { const q = P[(i + 1) % P.length]; return t + (p[1] - q[1]) * (p[2] + q[2]); }, 0), ny = P.reduce((t, p, i) => { const q = P[(i + 1) % P.length]; return t + (p[2] - q[2]) * (p[0] + q[0]); }, 0), l = Math.hypot(nx, ny);
+  return l > 1e-9 ? { name, poly: P, n: [nx / l, ny / l] } : null;
+}
+function pushImportedWall(name, d) { return applyEdit((tx, m) => pushSurface(tx, m, name, d), `${name} ${d > 0 ? 'pushed out' : 'pulled in'} ${Math.round(Math.abs(d) * 1000)} mm`, { geometry: true }); }
+function moveImportedCorner(from, to, z = null) { return applyEdit((tx, m) => moveCorner(tx, m, from, to, z), `corner moved ${Math.round(Math.hypot(to[0] - from[0], to[1] - from[1]) * 1000)} mm`, { geometry: true }); }
+// The modelling tools a model has: a massing all of them; an imported model (imported true) Draw wall
+// and Split zone (a line cutting its rooms), Add zone (drawn corner by corner) and Push/pull.
+const IMPORTED_TITLES = {
+  wall: 'Draw wall: in a plan view, click its start and its end, right across the rooms it divides (snapping to the model\'s corners and walls on that level; Shift holds 45°). Each room it crosses is cut in two up its whole height, the new part taking the room\'s settings and its share of the openings.',
+  split: 'Split zone: in a plan view, click a line\'s start and end right across a room: it is cut in two there, up its whole height, the new part taking its settings and its share of the openings.',
+  add: 'Add zone: in a plan view, click the new zone\'s corners (they snap to the model\'s corners and walls on that level; Shift holds 45°), then the first again or Enter. It stands from that level up to the next at least 2 m above, takes its settings from the zone nearest it, and the walls it meets are split and shared with it. Backspace takes back a corner; Esc stops.',
+  push: 'Push or pull a wall square to itself, in 3D or in a plan: drag it out or in (50 mm steps, 100 mm with Shift), or click it to type how far. The rooms sharing it move with it; a sloping roof over it keeps its eave and ridge heights.',
+};
+function toolMode(imported) {
+  document.body.classList.toggle('imp', imported);
+  $('model-tools').hidden = false;
+  $('draw-zone').hidden = true; // Add zone draws an imported model's zones
+  for (const b of document.querySelectorAll('.mtools [data-tool]')) {
+    if (!b.dataset.title) b.dataset.title = b.title;
+    b.title = imported && IMPORTED_TITLES[b.dataset.tool] ? IMPORTED_TITLES[b.dataset.tool] : b.dataset.title;
+  }
+}
 const planZ = (v) => (Number.isInteger(v.level) && levelsNow()?.[v.level] ? levelsNow()[v.level].z + v.cut : v.elev);
 // The clipping planes moved: the views linked to them follow (their cut, not an edit of their own).
 function planesMoved() {
@@ -3788,8 +3842,7 @@ function newMassing(m) {
   $('export-idf').disabled = false;
   render(model);
   $('mass-open').hidden = false;
-  $('model-tools').hidden = false;
-  $('draw-zone').hidden = true; // a massing draws its zones with its own tools
+  toolMode(false);
   $('massing').hidden = true;
   massingUI.reset(); massingUI.render();
   vbar.render();

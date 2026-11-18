@@ -12,7 +12,8 @@
 // interior.
 //
 // detectLevels(model) -> [{ name, z }] ; pushSurface(tx, model, name, d) ; addZoneTo(tx, model, plate,
-// z0, z1, opts) ; rematch(tx)
+// z0, z1, opts) ; zonesCrossed(model, a, b, z) ; splitZone(tx, model, zone, a, b) ; moveCorner(tx, model,
+// from, to) ; moveLevels(tx, model, moves) ; rematch(tx)
 
 import pc from 'polygon-clipping';
 import { toBuilding, fromBuilding, verticesOf, unitNormal } from './geometry.js';
@@ -108,18 +109,23 @@ function allSurfaces(ep) {
     return { name, o, zone: o.zone_name, pts, n, d: dot(n, pts[0]) };
   });
 }
-// The surfaces grouped by plane (either way it faces): [[s, ...], ...]
+// The surfaces grouped by plane (either way it faces): [[s, ...], ...]. Normals within about 0.6° are
+// one direction (a hair's tilt from corners a millimetre apart is not another plane), offsets within
+// TOL one plane.
 function byPlane(list) {
-  const key = (n) => { const s = Math.sign(n[2]) || Math.sign(n[1]) || Math.sign(n[0]); return n.map((x) => Math.round(x * s * 1000)).join(','); };
-  const groups = new Map();
+  const dirs = [];
   for (const s of list) {
-    const k = key(s.n), sg = Math.sign(s.n[2]) || Math.sign(s.n[1]) || Math.sign(s.n[0]);
-    s.canon = s.n.map((x) => x * sg); s.off = s.d * sg; s.facing = sg;
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(s);
+    const sg = Math.sign(s.n[2]) || Math.sign(s.n[1]) || Math.sign(s.n[0]), c = s.n.map((x) => x * sg);
+    let g = dirs.find((x) => dot(x.n, c) > 1 - 5e-5);
+    // a direction near the sign's turning point (a wall facing along x) may be met flipped
+    if (!g) { const f = dirs.find((x) => dot(x.n, c) < -1 + 5e-5); if (f) { s.canon = f.n; s.off = -s.d * sg; s.facing = -sg; f.list.push(s); continue; } }
+    if (!g) { g = { n: c, list: [] }; dirs.push(g); }
+    s.canon = g.n; s.off = dot(g.n, s.pts[0]); s.facing = dot(s.n, g.n) > 0 ? 1 : -1;
+    g.list.push(s);
   }
   const out = [];
-  for (const g of groups.values()) {
+  for (const { list: g } of dirs) {
+    for (const s of g) s.off = dot(s.canon, s.pts[0]);
     g.sort((a, b) => a.off - b.off);
     let cur = [];
     for (const s of g) { if (cur.length && s.off - cur[cur.length - 1].off > TOL) { out.push(cur); cur = []; } cur.push(s); }
@@ -132,6 +138,21 @@ function usual(ep, type, boundary, fallback) {
   const n = new Map();
   for (const [, o] of surfacesIn(ep)) if (o.surface_type === type && o.outside_boundary_condition === boundary) n.set(o.construction_name, (n.get(o.construction_name) || 0) + 1);
   return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] || fallback;
+}
+
+// A piece's plan corners (in the plane's axes A) back in 3D for surface s: a corner standing where
+// one of the surface's own corners (or else another of the plane's) stands, within 5 mm, is that very
+// corner, so the zone's other surfaces still meet it exactly; any other on the surface's own plane.
+// Corners that become one are left out.
+function lift(R, s, group, A) {
+  const near = (q, pts) => pts.find((p) => { const t = to2(A, p); return Math.hypot(t[0] - q[0], t[1] - q[1]) < 0.005; });
+  const others = group.filter((t) => t !== s).flatMap((t) => t.pts);
+  const nu = dot(s.n, A.n);
+  const out = R.map((q) => near(q, s.pts) || near(q, others) || (() => {
+    const flat = to3(A, 0, q);
+    return to3(A, (s.d - dot(s.n, flat)) / nu, q);
+  })());
+  return out.filter((p, i) => { const r = out[(i + 1) % out.length]; return Math.hypot(...sub(p, r)) > 1e-6; }).map((p) => [...p]);
 }
 
 // The zones' surfaces matched again (see the head of this file). Returns how many surfaces it changed.
@@ -188,7 +209,7 @@ export function rematch(tx) {
         // corners anticlockwise seen from outside: as the plane's axes run, or turned the other way
         let R = openRing(p.P[0]);
         if ((ringArea(R) > 0) !== (s.facing > 0)) R = R.reverse();
-        writePts(ep, o, R.map((q) => to3(A, D, q)), s.zone);
+        writePts(ep, o, lift(R, s, group, A), s.zone);
         const up = s.n[2] > 0.7, down = s.n[2] < -0.7;
         if (p.with) {
           const mate = named.get(p.with)?.find((q) => q.with === s && pc.intersection([p.P], [q.P]).length) || null;
@@ -217,6 +238,60 @@ export function rematch(tx) {
   return changed;
 }
 
+// ---------- openings with the glazing ----------
+
+// Each zone's glazing area (m2, building coordinates).
+function glazingByZone(ep) {
+  const out = {};
+  for (const w of Object.values(ep['FenestrationSurface:Detailed'] || {})) {
+    const host = ep['BuildingSurface:Detailed']?.[w.building_surface_name];
+    if (!host) continue;
+    const P = ptsOf(ep, w, host.zone_name), A = axesOf(unitNormal(P));
+    out[host.zone_name] = (out[host.zone_name] || 0) + Math.abs(ringArea(P.map((p) => to2(A, p)))) * (w.multiplier || 1);
+  }
+  return out;
+}
+// Before an edit: each zone's glazing, and every surface's corners as they were.
+function begin(ep) {
+  return { glazing: glazingByZone(ep), verts: new Map(surfacesIn(ep).map(([n, o]) => [n, JSON.stringify(o.vertices)])) };
+}
+// The corners of the surfaces an edit made or moved, put exactly on the corners near them (within
+// 3 mm: one corner reached two ways, a hair apart): first those of the surfaces it left alone, then
+// one another's - so the zones' edges meet exactly.
+function weld(tx, was) {
+  const ep = tx.epjson, list = allSurfaces(ep), touched = list.filter((t) => was.get(t.name) !== JSON.stringify(t.o.vertices));
+  if (!touched.length) return;
+  const fixed = list.filter((t) => !touched.includes(t)).flatMap((t) => t.pts), taken = [];
+  const near = (p, pts) => pts.find((q) => q !== p && Math.abs(q[0] - p[0]) < 0.003 && Math.abs(q[1] - p[1]) < 0.003 && Math.abs(q[2] - p[2]) < 0.003 && Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) < 0.003);
+  for (const t of touched) {
+    let moved = false;
+    const P = t.pts.map((p) => {
+      const q = near(p, fixed) || near(p, taken);
+      if (q && (q[0] !== p[0] || q[1] !== p[1] || q[2] !== p[2])) { moved = true; return [...q]; }
+      taken.push(p);
+      return p;
+    });
+    const out = P.filter((p, i) => { const r = P[(i + 1) % P.length]; return Math.hypot(p[0] - r[0], p[1] - r[1], p[2] - r[2]) > 1e-9; });
+    if (moved && out.length >= 3) writePts(ep, tx.get('BuildingSurface:Detailed', t.name), out, t.zone);
+  }
+}
+// After an edit: the corners welded, the zones matched again, and each zone's natural-ventilation
+// opening areas scaled with its glazing (a new zone's from the zone it copies, `from` { new: source });
+// those of a zone left with no glazing removed.
+function finish(tx, before, from = {}) {
+  weld(tx, before.verts);
+  rematch(tx);
+  weld(tx, before.verts);
+  const ep = tx.epjson, T = 'ZoneVentilation:WindandStackOpenArea', after = glazingByZone(ep);
+  for (const [name, v] of Object.entries(ep[T] || {})) {
+    const z = v.zone_or_space_name, was = before.glazing[from[z] ?? z];
+    if (!(was > 0) || typeof v.opening_area !== 'number') continue;
+    const now = after[z] || 0;
+    if (Math.abs(now - was) < 1e-6) continue;
+    if (now <= 0) tx.remove(T, name); else tx.get(T, name).opening_area = +(v.opening_area * now / was).toFixed(4);
+  }
+}
+
 // ---------- push and pull ----------
 
 // The wall `name` pushed: its plane, and the zones moving with it - its own, and every zone sharing a
@@ -225,7 +300,7 @@ export function rematch(tx) {
 function faceOf(list, name) {
   const s = list.find((x) => x.name === name);
   if (!s || Math.abs(s.n[2]) > 0.05) return null;
-  const inPlane = (t) => Math.abs(Math.abs(dot(t.n, s.n)) - 1) < 1e-3 && Math.abs(dot(t.n, s.n) * t.d - s.d) < TOL;
+  const inPlane = (t) => Math.abs(Math.abs(dot(t.n, s.n)) - 1) < 1e-3 && t.pts.every((p) => Math.abs(dot(s.n, p) - s.d) < TOL);
   const planar = list.filter(inPlane), zones = new Set([s.zone]);
   for (let grew = true; grew;) {
     grew = false;
@@ -238,17 +313,32 @@ function faceOf(list, name) {
   return { s, zones, moving: planar.filter((t) => zones.has(t.zone)) };
 }
 // Wall `name` of an imported model moved d m along its outward normal (out of its zone): every corner
-// of the zones moving with it (faceOf) that lies on its plane moved in plan, each at its own height -
-// so their floors, ceilings, the walls meeting it and a roof sloping from it follow; then matched
-// again. Throws when a surface would fold over (moved too far).
+// of the zones moving with it (faceOf) that lies on its plane moved in plan, each at its own height and
+// along the wall meeting it there (a wall meeting it askew keeps its line) - so their floors, ceilings,
+// the walls meeting it and a roof sloping from it follow; then matched again. Throws when a surface would fold over (moved too far).
 export function pushSurface(tx, model, name, d) {
-  const ep = tx.epjson, list = allSurfaces(ep), f = faceOf(list, name);
+  const glazed = begin(tx.epjson);
+  const ep = tx.epjson;
+  let list = allSurfaces(ep), f = faceOf(list, name);
   if (!f) throw new Error('Only walls are pushed and pulled; floors and roofs move with their level.');
   if (Math.abs(d) < 1e-6) return false;
   const n = f.s.n, mv = [n[0] * d, n[1] * d, 0], onPlane = (p) => Math.abs(dot(n, p) - f.s.d) < TOL;
+  // the walls meeting it whole again (pieces of one wall, split where other zones meet it, made one),
+  // so it may pass where they were split; matching splits them again after
+  if (mergeMeeting(tx, list, f.zones, n, onPlane)) { list = allSurfaces(ep); f = faceOf(list, name); }
+  // where each corner on the plane goes: along the wall meeting the plane there (so a wall meeting it
+  // askew stays in its own plane, as its partner's), else straight out
+  const key = (p) => `${Math.round(p[0] * 200)},${Math.round(p[1] * 200)}`, along = new Map();
+  for (const t of list) {
+    if (!f.zones.has(t.zone) || Math.abs(t.n[2]) > 0.05 || Math.abs(Math.abs(dot(t.n, n)) - 1) < 1e-3) continue;
+    const u = [-t.n[1], t.n[0], 0], c = dot(n, u);
+    if (Math.abs(c) < 0.05) continue; // running with the plane: not one it meets
+    for (const p of t.pts) if (onPlane(p) && !along.has(key(p))) along.set(key(p), [u[0] * d / c, u[1] * d / c, 0]);
+  }
+  const shift = (p) => along.get(key(p)) || mv;
   for (const t of list) {
     if (!f.zones.has(t.zone)) continue;
-    const moved = t.pts.map((p) => (onPlane(p) ? [p[0] + mv[0], p[1] + mv[1], p[2]] : p));
+    const moved = t.pts.map((p) => (onPlane(p) ? [p[0] + shift(p)[0], p[1] + shift(p)[1], p[2]] : p));
     if (moved.every((p, i) => p === t.pts[i])) continue;
     // a surface folded over or shrunk to nothing: too far
     const n2 = unitNormal(moved);
@@ -261,8 +351,35 @@ export function pushSurface(tx, model, name, d) {
     if (host) writePts(ep, tx.get('FenestrationSurface:Detailed', wn), ptsOf(ep, w, host.zone).map((p) => [p[0] + mv[0], p[1] + mv[1], p[2]]), host.zone);
   }
   fixZoneFigures(tx, f.zones);
-  rematch(tx);
+  finish(tx, glazed);
   return true;
+}
+// Each wall of the zones given that meets the plane (normal n) askew, made one surface with the other
+// pieces of the zone lying in its plane: their outline joined, the largest piece's name and settings
+// kept, the others' windows moved onto it. Returns whether any were joined.
+function mergeMeeting(tx, list, zones, n, onPlane) {
+  const ep = tx.epjson, done = new Set();
+  let any = false;
+  for (const t of list) {
+    if (done.has(t.name) || !zones.has(t.zone) || Math.abs(t.n[2]) > 0.05 || Math.abs(Math.abs(dot(t.n, n)) - 1) < 1e-3 || !t.pts.some(onPlane)) continue;
+    const group = list.filter((x) => x.zone === t.zone && x.o.surface_type === t.o.surface_type && dot(x.n, t.n) > 1 - 1e-3 && x.pts.every((p) => Math.abs(dot(t.n, p) - t.d) < TOL));
+    group.forEach((x) => done.add(x.name));
+    if (group.length < 2) continue;
+    const A = axesOf(t.n), shapes = group.map((x) => [x.pts.map((p) => to2(A, p)).concat([to2(A, x.pts[0])])]);
+    const u = noHoles(pc.union(...shapes));
+    if (u.length !== 1) continue; // pieces not touching: left as they are
+    const keep = [...group].sort((a, b) => Math.abs(ringArea(b.pts.map((p) => to2(A, p)))) - Math.abs(ringArea(a.pts.map((p) => to2(A, p)))))[0];
+    let R = openRing(u[0][0]);
+    if (ringArea(R) < 0) R = R.reverse();
+    writePts(ep, tx.get('BuildingSurface:Detailed', keep.name), lift(R, keep, group, A), keep.zone);
+    for (const x of group) {
+      if (x === keep) continue;
+      for (const [wn, w] of Object.entries(ep['FenestrationSurface:Detailed'] || {})) if (w.building_surface_name === x.name) tx.get('FenestrationSurface:Detailed', wn).building_surface_name = keep.name;
+      tx.remove('BuildingSurface:Detailed', x.name);
+    }
+    any = true;
+  }
+  return any;
 }
 // a zone's floor area and volume, where the file gives them, worked out again (else EnergyPlus's own)
 function fixZoneFigures(tx, zones) {
@@ -276,17 +393,35 @@ function fixZoneFigures(tx, zones) {
 
 // ---------- a new zone ----------
 
-// The zone settings a new zone takes from another (its loads, outdoor air, infiltration, openings): the
-// objects naming that zone in a zone field, but its own equipment's (nodes and systems, which name it
-// in several places) left out.
+// The zone settings a new zone takes from another: the objects naming that zone in a zone field, and
+// those named after it (its schedules, thermostat, outdoor air, ideal loads and their nodes), copied
+// with the zone's name changed for the new one's wherever it appears. Its equipment is left out (the
+// loads and openings only) when the equipment's nodes are not named after the zone, since copies of
+// them would share the nodes.
 const COPY_TYPES = ['People', 'Lights', 'ElectricEquipment', 'ZoneInfiltration:DesignFlowRate', 'ZoneVentilation:WindandStackOpenArea', 'ZoneVentilation:DesignFlowRate'];
+const NOT_SETTINGS = ['Zone', 'BuildingSurface:Detailed', 'FenestrationSurface:Detailed', 'Space', 'ZoneList'];
 const zoneField = (o) => o && (o.zone_or_zonelist_or_space_or_spacelist_name ?? o.zone_or_space_name ?? o.zone_or_zonelist_name ?? o.zone_name);
+function copyZoneSettings(tx, from, to) {
+  const ep = tx.epjson, longer = Object.keys(ep.Zone || {}).filter((z) => z !== from && z.includes(from));
+  const mentions = (x) => typeof x === 'string' && x.includes(from) && !longer.some((z) => x.includes(z));
+  const conn = Object.values(ep['ZoneHVAC:EquipmentConnections'] || {}).find((o) => o.zone_name === from);
+  const nodesOwn = !conn || ['zone_air_node_name', 'zone_return_air_node_or_nodelist_name', 'zone_air_inlet_node_or_nodelist_name', 'zone_air_exhaust_node_or_nodelist_name'].every((k) => !conn[k] || mentions(conn[k]));
+  const swap = (x) => (typeof x === 'string' ? (mentions(x) ? x.split(from).join(to) : x) : Array.isArray(x) ? x.map(swap) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, swap(v)])) : x);
+  const types = nodesOwn ? Object.keys(ep).filter((t) => !NOT_SETTINGS.includes(t)) : COPY_TYPES;
+  for (const type of types) for (const [n, o] of Object.entries(ep[type] || {})) {
+    if (!o || typeof o !== 'object' || !(zoneField(o) === from || mentions(n))) continue;
+    let nm = mentions(n) ? n.split(from).join(to) : `${n} ${to}`, i = 2;
+    while (ep[type][nm]) nm = `${mentions(n) ? n.split(from).join(to) : `${n} ${to}`} ${i++}`;
+    Object.assign(tx.get(type, nm, true), swap(structuredClone(o)));
+  }
+}
 
 // A zone drawn on an imported model: plate (plan corners, building coordinates, anticlockwise from
 // above) from height z0 to z1, its walls, floor and roof the model's usual assemblies, its settings a
 // copy of `template`'s; then the zones matched again, so the walls it stands against are split and
 // shared. Returns its name.
 export function addZoneTo(tx, model, plate, z0, z1, { name = null, template = null } = {}) {
+  const glazed = begin(tx.epjson);
   const ep = tx.epjson;
   if (ringArea(plate) < 0) plate = [...plate].reverse();
   const Z = freeName(ep, name || `Zone ${Object.keys(ep.Zone || {}).length + 1}`);
@@ -305,14 +440,212 @@ export function addZoneTo(tx, model, plate, z0, z1, { name = null, template = nu
   put('Roof', 'Roof', plate.map(([x, y]) => [x, y, z1]), 'Outdoors');
   plate.forEach((a, k) => { const b = plate[(k + 1) % plate.length]; put(`Wall ${k + 1}`, 'Wall', [[a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], z1], [a[0], a[1], z1]], 'Outdoors'); });
   // its settings, from the zone it copies
-  if (t) {
-    for (const type of COPY_TYPES) for (const [n, o] of Object.entries(ep[type] || {})) {
-      if (zoneField(o) !== template) continue;
-      const copy = structuredClone(o);
-      for (const k of Object.keys(copy)) if (copy[k] === template) copy[k] = Z;
-      Object.assign(tx.get(type, freeName(ep, n.includes(template) ? n.replace(template, Z) : `${n} ${Z}`), true), copy);
+  if (t) copyZoneSettings(tx, template, Z);
+  finish(tx, glazed, template ? { [Z]: template } : {});
+  return Z;
+}
+
+// ---------- a zone split by a wall ----------
+
+// A planar polygon (3D corners) cut by the plane n·p = c: the part on each side ([] where none) and
+// the segment it leaves on the plane (two points, or null).
+function clipBy(P, n, c) {
+  const side = P.map((p) => dot(n, p) - c), lo = [], hi = [], on = [];
+  P.forEach((p, i) => {
+    const q = P[(i + 1) % P.length], a = side[i], b = side[(i + 1) % P.length];
+    if (a <= 1e-9) lo.push(p);
+    if (a >= -1e-9) hi.push(p);
+    if ((a < -1e-9 && b > 1e-9) || (a > 1e-9 && b < -1e-9)) {
+      const t = a / (a - b), x = [0, 1, 2].map((k) => p[k] + (q[k] - p[k]) * t);
+      lo.push(x); hi.push(x); on.push(x);
+    } else if (Math.abs(a) <= 1e-9) on.push(p);
+  });
+  const N = unitNormal(P), big = (Q) => Q.length >= 3 && Math.abs(ringArea(Q.map((p) => to2(axesOf(N), p)))) > MIN_AREA;
+  return { lo: big(lo) ? lo : [], hi: big(hi) ? hi : [], seg: on.length >= 2 ? [on[0], on[on.length - 1]] : null };
+}
+// segments joined end to end into closed loops (ends within 5 mm are one: a floor's edge and the wall
+// over it may meet the cut a hair apart)
+function loopsOf(segs) {
+  const reps = [], key = (p) => { let i = reps.findIndex((q) => Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) < 0.005); if (i < 0) { reps.push(p); i = reps.length - 1; } return String(i); };
+  const next = new Map(), loops = [];
+  const link = (a, b) => { if (!next.has(key(a))) next.set(key(a), []); next.get(key(a)).push(b); };
+  for (const [a, b] of segs) { if (key(a) === key(b)) continue; link(a, b); link(b, a); }
+  const used = new Set(), ekey = (a, b) => [key(a), key(b)].sort().join('|');
+  for (const [a, b] of segs) {
+    if (key(a) === key(b) || used.has(ekey(a, b))) continue;
+    const loop = [a];
+    let prev = a, cur = b;
+    used.add(ekey(a, b));
+    for (let guard = 0; guard < 1000 && key(cur) !== key(a); guard++) {
+      loop.push(cur);
+      const nb = (next.get(key(cur)) || []).find((x) => !used.has(ekey(cur, x)) && key(x) !== key(prev));
+      if (!nb) break;
+      used.add(ekey(cur, nb)); prev = cur; cur = nb;
+    }
+    if (loop.length >= 3 && key(cur) === key(a)) loops.push(loop);
+  }
+  return loops;
+}
+// The zones a wall drawn in plan from a to b (building coordinates) at height z cuts in two: those
+// standing at z (from their floor to their top) whose footprint the line runs right across - from
+// outside it (or on its edge, within 50 mm) to outside it again. [{ zone, part }]: part, the plan
+// outline(s) of what goes to the new zone (right of a to b).
+export function zonesCrossed(model, a, b, z) {
+  const u = [b[0] - a[0], b[1] - a[1]], len = Math.hypot(...u);
+  if (len < 0.05) return [];
+  const d = [u[0] / len, u[1] / len], n = [d[1], -d[0]], tol = 0.05, out = [];
+  for (const zn of Object.values(model.zones)) {
+    const all = zn.surfaces.map((x) => model.surfaces[x]).filter(Boolean), hs = all.flatMap((s) => s.vertices.map((p) => p[2]));
+    if (!(Math.min(...hs) <= z + 1e-6 && Math.max(...hs) > z + 1e-6)) continue;
+    const floors = all.filter((s) => s.surfaceType === 'Floor').map((s) => [s.vertices.map((p) => [p[0], p[1]]).concat([[s.vertices[0][0], s.vertices[0][1]]])]);
+    if (!floors.length) continue;
+    const foot = pc.union(...floors);
+    // where the line meets the footprint's edges, as distances along it from a
+    const ts = [];
+    for (const P of foot) for (const R of P) for (let i = 0; i + 1 < R.length; i++) {
+      const p = R[i], q = R[i + 1], e = [q[0] - p[0], q[1] - p[1]], den = d[0] * e[1] - d[1] * e[0];
+      if (Math.abs(den) < 1e-12) continue;
+      const w = [p[0] - a[0], p[1] - a[1]], t = (w[0] * e[1] - w[1] * e[0]) / den, s2 = (w[0] * d[1] - w[1] * d[0]) / den;
+      if (s2 >= -1e-9 && s2 <= 1 + 1e-9) ts.push(t);
+    }
+    if (ts.length < 2) continue;
+    const t0 = Math.min(...ts), t1 = Math.max(...ts);
+    if (t0 < -tol || t1 > len + tol || t1 - t0 < 0.1) continue;
+    // the part right of the line, within the chord's reach
+    const far = 1e3, half = [[[a[0] - d[0] * far, a[1] - d[1] * far], [b[0] + d[0] * far, b[1] + d[1] * far], [b[0] + d[0] * far + n[0] * far, b[1] + d[1] * far + n[1] * far], [a[0] - d[0] * far + n[0] * far, a[1] - d[1] * far + n[1] * far], [a[0] - d[0] * far, a[1] - d[1] * far]]];
+    const part = pc.intersection(foot, half), rest = pc.difference(foot, half), area = (G) => G.reduce((t, P) => t + Math.abs(ringArea(P[0])), 0);
+    if (area(part) < MIN_AREA * 10 || area(rest) < MIN_AREA * 10) continue;
+    out.push({ zone: zn.name, part: part.map((P) => P[0].slice(0, -1)) });
+  }
+  return out;
+}
+
+// Zone `zone` of an imported model cut in two by the upright plane through plan points a and b: each
+// of its surfaces (and windows) cut there, the part to the right of the line (from a to b) a new zone
+// with the zone's settings, the cut a wall between them; then matched again. Returns the new zone's
+// name. Throws when the line does not cross the zone.
+export function splitZone(tx, model, zone, a, b) {
+  const glazed = begin(tx.epjson);
+  const ep = tx.epjson, u = norm([b[0] - a[0], b[1] - a[1], 0]), n = [u[1], -u[0], 0], c = dot(n, [a[0], a[1], 0]);
+  const mine = allSurfaces(ep).filter((s) => s.zone === zone);
+  const cut = mine.map((s) => ({ s, ...clipBy(s.pts, n, c) }));
+  if (!cut.some((x) => x.lo.length) || !cut.some((x) => x.hi.length)) throw new Error(`The line does not cross ${zone}.`);
+  const loops = loopsOf(cut.map((x) => x.seg).filter(Boolean));
+  if (!loops.length) throw new Error(`The cut through ${zone} does not close: draw it right across the zone.`);
+  const Z = freeName(ep, `${zone} 2`);
+  Object.assign(tx.get('Zone', Z, true), structuredClone(ep.Zone[zone]));
+  for (const { s, lo, hi } of cut) {
+    const was = structuredClone(ep['BuildingSurface:Detailed'][s.name]);
+    let hiName = null;
+    if (hi.length) {
+      hiName = freeName(ep, `${s.name} b`);
+      const h = tx.get('BuildingSurface:Detailed', hiName, true);
+      Object.assign(h, structuredClone(was), { zone_name: Z });
+      writePts(ep, h, hi, Z);
+    }
+    if (lo.length) writePts(ep, tx.get('BuildingSurface:Detailed', s.name), lo, zone); else tx.remove('BuildingSurface:Detailed', s.name);
+    // its windows: cut too, each part on the part of the wall it lies on
+    for (const [wn, w] of Object.entries(ep['FenestrationSurface:Detailed'] || {})) {
+      if (w.building_surface_name !== s.name) continue;
+      const wasW = structuredClone(w), wc = clipBy(ptsOf(ep, w, zone), n, c);
+      if (wc.lo.length && lo.length) writePts(ep, tx.get('FenestrationSurface:Detailed', wn), wc.lo, zone); else tx.remove('FenestrationSurface:Detailed', wn);
+      if (wc.hi.length && hiName) {
+        const w2 = tx.get('FenestrationSurface:Detailed', freeName(ep, `${wn} b`), true);
+        Object.assign(w2, wasW, { building_surface_name: hiName });
+        writePts(ep, w2, wc.hi, Z);
+      }
     }
   }
-  rematch(tx);
+  // the cut: a wall between the two, one face for each
+  const wallAsm = usual(ep, 'Wall', 'Surface', usual(ep, 'Wall', 'Outdoors', 'Generic Interior Wall'));
+  loops.forEach((L, i) => {
+    const A = axesOf(n), up = ringArea(L.map((p) => to2(A, p))) > 0 ? L : [...L].reverse();
+    const nA = freeName(ep, `${zone} cut${i ? ` ${i + 1}` : ''}`), nB = freeName(ep, `${Z} cut${i ? ` ${i + 1}` : ''}`);
+    const make = (name, z, pts, other) => {
+      const o = tx.get('BuildingSurface:Detailed', name, true);
+      Object.assign(o, { surface_type: 'Wall', construction_name: wallAsm, zone_name: z, outside_boundary_condition: 'Surface', outside_boundary_condition_object: other, sun_exposure: 'NoSun', wind_exposure: 'NoWind', view_factor_to_ground: 0, number_of_vertices: pts.length, vertices: [] });
+      writePts(ep, o, pts, z);
+    };
+    make(nA, zone, up, nB); // the zone's side faces the new zone (along +n)
+    make(nB, Z, [...up].reverse(), nA);
+  });
+  // the new zone's settings, as the zone's
+  copyZoneSettings(tx, zone, Z);
+  fixZoneFigures(tx, [zone, Z]);
+  finish(tx, glazed, { [Z]: zone });
   return Z;
+}
+
+// ---------- a corner moved ----------
+
+// how far a polygon's corners stand off its own plane (m)
+function bend(P) { const n = unitNormal(P), d = dot(n, P[0]); return Math.max(...P.map((p) => Math.abs(dot(n, p) - d))); }
+// The corner of the zones at plan point `from` moved to `to`: every corner there of the zones whose
+// walls meet there (with z given, those standing at that height alone: a plan's storey), at every
+// height, moved in plan (heights kept); the zones above and below are matched to them again, so a
+// floor left over the edge becomes exterior. The windows on the walls turned with it keep their
+// distance from the wall's other end. Throws when a surface would bend (a sloping surface's corner
+// moved off its plane) or fold away.
+export function moveCorner(tx, model, from, to, z = null) {
+  const glazed = begin(tx.epjson);
+  const ep = tx.epjson, list = allSurfaces(ep), at = (p) => Math.hypot(p[0] - from[0], p[1] - from[1]) < TOL;
+  const span = new Map();
+  for (const t of list) { const e = span.get(t.zone) || [Infinity, -Infinity]; span.set(t.zone, [Math.min(e[0], ...t.pts.map((p) => p[2])), Math.max(e[1], ...t.pts.map((p) => p[2]))]); }
+  const standing = (zn) => z === null || (span.get(zn)[0] <= z + 1e-6 && span.get(zn)[1] > z + 1e-6);
+  const own = new Set(list.filter((t) => Math.abs(t.n[2]) < 0.95 && t.pts.filter(at).length >= 2 && standing(t.zone)).map((t) => t.zone));
+  if (z !== null && !own.size) return false;
+  const zones = new Set();
+  for (const t of list) {
+    if (!t.pts.some(at) || (own.size && !own.has(t.zone))) continue;
+    const moved = t.pts.map((p) => (at(p) ? [to[0], to[1], p[2]] : p));
+    if (bend(moved) > 0.01) throw new Error(`${t.name} would bend out of its plane: a sloping surface's corner cannot move that way.`);
+    if (Math.abs(ringArea(moved.map((p) => to2(axesOf(unitNormal(moved)), p)))) < MIN_AREA) throw new Error(`${t.name} would fold away.`);
+    // windows on a wall turned: kept at their distance from the wall's other (fixed) end
+    if (Math.abs(t.n[2]) < 0.05) {
+      const fixed = t.pts.find((p) => !at(p)), A = [fixed[0], fixed[1]];
+      const u0 = norm([from[0] - A[0], from[1] - A[1], 0]), u1 = norm([to[0] - A[0], to[1] - A[1], 0]), L1 = Math.hypot(to[0] - A[0], to[1] - A[1]);
+      for (const [wn, w] of Object.entries(ep['FenestrationSurface:Detailed'] || {})) {
+        if (w.building_surface_name !== t.name) continue;
+        const wp = ptsOf(ep, w, t.zone).map((p) => { const s = (p[0] - A[0]) * u0[0] + (p[1] - A[1]) * u0[1]; return [A[0] + u1[0] * s, A[1] + u1[1] * s, p[2], s]; });
+        if (wp.some((p) => p[3] < 0.02 || p[3] > L1 - 0.02)) { tx.remove('FenestrationSurface:Detailed', wn); continue; }
+        writePts(ep, tx.get('FenestrationSurface:Detailed', wn), wp.map((p) => p.slice(0, 3)), t.zone);
+      }
+    }
+    writePts(ep, tx.get('BuildingSurface:Detailed', t.name), moved, t.zone);
+    zones.add(t.zone);
+  }
+  if (!zones.size) return false;
+  fixZoneFigures(tx, zones);
+  finish(tx, glazed);
+  return true;
+}
+
+// ---------- levels moved ----------
+
+// Levels moved up or down: moves [{ z (the level's height now), to }]. Every corner at a moved level
+// goes with it; a window keeps its height above the foot of its wall, held under its head. Throws when
+// a level would pass the next; then matched again.
+export function moveLevels(tx, model, moves) {
+  const glazed = begin(tx.epjson);
+  const ep = tx.epjson, levels = (model.levels || detectLevels(model)).map((l) => l.z);
+  const to = (z) => { const m = moves.find((x) => Math.abs(x.z - z) < LEVEL_TOL); return m ? m.to : z; };
+  const after = levels.map(to);
+  if (after.some((z, i) => i && z <= after[i - 1] + 0.05)) throw new Error('A level may not pass the level next to it.');
+  const zones = new Set();
+  for (const t of allSurfaces(ep)) {
+    const moved = t.pts.map((p) => [p[0], p[1], to(p[2])]);
+    if (moved.every((p, i) => p[2] === t.pts[i][2])) continue;
+    const foot0 = Math.min(...t.pts.map((p) => p[2])), foot1 = Math.min(...moved.map((p) => p[2])), head1 = Math.max(...moved.map((p) => p[2]));
+    for (const [wn, w] of Object.entries(ep['FenestrationSurface:Detailed'] || {})) {
+      if (w.building_surface_name !== t.name) continue;
+      const wp = ptsOf(ep, w, t.zone).map((p) => [p[0], p[1], Math.min(p[2] - foot0 + foot1, head1 - 0.02)]);
+      if (Math.max(...wp.map((p) => p[2])) - Math.min(...wp.map((p) => p[2])) < 0.2) { tx.remove('FenestrationSurface:Detailed', wn); continue; }
+      writePts(ep, tx.get('FenestrationSurface:Detailed', wn), wp, t.zone);
+    }
+    writePts(ep, tx.get('BuildingSurface:Detailed', t.name), moved, t.zone);
+    zones.add(t.zone);
+  }
+  fixZoneFigures(tx, zones);
+  finish(tx, glazed);
+  return true;
 }
