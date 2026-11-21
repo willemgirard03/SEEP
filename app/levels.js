@@ -173,15 +173,6 @@ export class LevelMarks3D {
     this.svg.setAttribute('class', 'lvmarks');
     view.container.appendChild(this.svg);
     this.svg.addEventListener('pointerdown', (e) => this.down(e));
-    // a level double-clicked (its diamond or line): its plan view shown, made first where there is none
-    this.svg.addEventListener('dblclick', (e) => {
-      const mark = e.target.closest('[data-lv]');
-      if (!mark || e.target.closest('[data-fig]')) return;
-      e.stopPropagation(); e.preventDefault();
-      const L = Number(mark.dataset.lv);
-      this.edits.select(null);
-      this.edits.openPlan(L);
-    });
   }
   // where the markers run: the building's bottom edge nearest the eye, carried past its left end
   frame() {
@@ -255,7 +246,15 @@ export class LevelMarks3D {
       const d = this.drag;
       this.drag = null;
       if (moved && d) this.edits.move(L, d.dz);
-      else this.edits.select(L, [ev.clientX, ev.clientY]);
+      else if (this.lastClick && this.lastClick.L === L && performance.now() - this.lastClick.t < 450) {
+        // a second click on the same level, quickly: its plan opened (the markers are drawn again
+        // every frame, so the browser's own double-click, which wants one element, never comes)
+        this.lastClick = null;
+        this.edits.select(null);
+        this.edits.openPlan(L);
+        return;
+      } else this.edits.select(L, [ev.clientX, ev.clientY]);
+      this.lastClick = moved ? null : { L, t: performance.now() };
       this.draw();
     };
     addEventListener('pointermove', move); addEventListener('pointerup', up);

@@ -541,3 +541,8 @@ body.imp .mtools [data-tool]:not([data-tool=wall]):not([data-tool=split]):not([d
 .askconfirm .pbtn.primary{background:var(--glass); color:#fff; border-color:var(--glass)}
 .planask .pbtn{width:100%; text-align:left}
 #view-make.vmake{display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap}
+/* the zone pop-up's tabs (import.js ZONE_TABS) */
+.ztabs{display:flex; gap:0; margin:6px 0 2px; border-bottom:1px solid var(--rule)}
+.ztabs button{font:inherit; font-size:11px; padding:3px 8px; border:0; border-bottom:2px solid transparent; background:none; color:var(--ink3); cursor:pointer; margin-bottom:-1px}
+.ztabs button[aria-selected="true"]{color:var(--ink); border-bottom-color:var(--glass); font-weight:600}
+.ztabs button:hover{color:var(--glass)}

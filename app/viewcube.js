@@ -1,8 +1,10 @@
 // A view cube in the 3D view's top right corner, as in Revit: it turns with the camera, and a click on
 // one of its faces, edges or corners turns the camera to look from that side (6 faces, 12 edges,
-// 8 corners). The faces are named after the model's axes (front looks north, along +y); a ring
-// under the cube marks true north, which can differ from the model's y axis. Dragged sideways, the ring
-// turns the view about the upright through what it looks at.
+// 8 corners). The cube stands square to the building: its front looks along the building's north (its
+// walls' axis nearest true north), so Front looks straight at the building's face. The ring under it
+// marks the building's north in orange and true north in black; a click on either turns the view so
+// it points up the screen. Dragged sideways, the ring turns the view about the upright through what it
+// looks at.
 
 import * as THREE from 'three';
 
@@ -81,11 +83,13 @@ export class ViewCube {
       ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
       return ray.intersectObject(this.ringHit, false).length > 0 && !ray.intersectObject(this.box, false).length;
     };
-    // the north arrow on the ring: a click turns the cube between true north and the building's
+    // the north arrows on the ring: 'true' or 'building' (a click turns that north up the screen), or null
     const onArrow = (e) => {
       const r = el.getBoundingClientRect();
       ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
-      return ray.intersectObject(this.arrowHit, false).length > 0;
+      if (ray.intersectObject(this.trueHit, false).length) return 'true';
+      if (ray.intersectObject(this.bldHit, false).length) return 'building';
+      return null;
     };
     let turning = null;
     el.addEventListener('pointermove', (e) => {
@@ -98,8 +102,9 @@ export class ViewCube {
       }
       const arrow = onArrow(e), ring = !arrow && onRing(e);
       el.style.cursor = arrow ? 'pointer' : ring ? 'ew-resize' : '';
-      el.title = arrow ? `True north. Click to turn the view ${this.northUp === 'true' ? 'with the building\'s north (its walls\' axis nearest true north) up' : 'with true north up'}; again for the other.`
-        : 'Click a face, edge or corner to look from that side';
+      el.title = arrow === 'true' ? 'True north (black): click to turn the view with true north up'
+        : arrow === 'building' ? "The building's north (orange: its walls' axis nearest true north): click to turn the view with it up"
+          : 'Click a face, edge or corner to look from that side (the cube stands square to the building)';
       this.showHover(ring ? null : region(e));
     });
     el.addEventListener('pointerdown', (e) => {
@@ -117,7 +122,8 @@ export class ViewCube {
     el.addEventListener('pointerleave', () => { if (!turning) this.showHover(null); });
     el.addEventListener('click', (e) => {
       if (this.justTurned) { this.justTurned = false; return; }
-      if (onArrow(e)) { this.orientNorth(this.northUp === 'true' ? 'building' : 'true'); return; }
+      const arrow = onArrow(e);
+      if (arrow) { this.orientNorth(arrow); return; }
       if (onRing(e)) return;
       const d = region(e);
       // the cube's own axes turned out to the model's
@@ -150,15 +156,20 @@ export class ViewCube {
     this.ringHit = new THREE.Mesh(new THREE.RingGeometry(1.35, 1.95, 48), new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }));
     this.ringHit.position.z = -1.05;
     this.cube.add(this.ringHit);
-    this.north = new THREE.Group();
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.42, 3), new THREE.MeshBasicMaterial({ color: this.accent }));
-    tip.position.set(0, 1.86, -1.05); // a cone points along +y
-    this.north.add(tip);
-    // a larger unseen target round the tip, for the click that turns true north and the building's
-    this.arrowHit = new THREE.Mesh(new THREE.SphereGeometry(0.42, 8, 6), new THREE.MeshBasicMaterial({ visible: false }));
-    this.arrowHit.position.copy(tip.position);
-    this.north.add(this.arrowHit);
-    this.cube.add(ring, this.north);
+    // the two norths on the ring: the building's (orange, along the cube's own +y) and true north (black)
+    const arrow = (color, r) => {
+      const g = new THREE.Group(), tip = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.42, 3), new THREE.MeshBasicMaterial({ color }));
+      tip.position.set(0, r, -1.05); // a cone points along +y
+      // a larger unseen target round the tip, for the click
+      const hit = new THREE.Mesh(new THREE.SphereGeometry(0.36, 8, 6), new THREE.MeshBasicMaterial({ visible: false }));
+      hit.position.copy(tip.position);
+      g.add(tip, hit);
+      return [g, hit];
+    };
+    [this.bldN, this.bldHit] = arrow('#D9822B', 1.86);
+    [this.north, this.trueHit] = arrow(get('--ink', '#1E2523'), 2.02);
+    this.cube.add(ring, this.bldN, this.north);
+    if (this.norths) this.setNorth(this.norths.true, this.norths.building);
   }
 
   // BoxGeometry maps each face's texture with its own up direction; turn the side faces' text upright
@@ -208,9 +219,11 @@ export class ViewCube {
 
   // The norths, in degrees anticlockwise from the model's +y axis: true north, and the building's
   // (its walls' axis nearest true north; null when it has none). The ring's arrow marks true north.
+  // The cube turns to stand square to the building; the true north arrow sits at its angle from it.
   setNorth(trueDeg, buildingDeg = null) {
     this.norths = { true: trueDeg, building: buildingDeg ?? trueDeg };
-    this.north.rotation.z = THREE.MathUtils.degToRad(trueDeg);
+    this.cube.rotation.z = THREE.MathUtils.degToRad(this.norths.building);
+    this.north.rotation.z = THREE.MathUtils.degToRad(trueDeg - this.norths.building);
     this.render();
   }
   // A north as a horizontal unit vector in the model's axes.

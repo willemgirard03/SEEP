@@ -1,7 +1,7 @@
 // What a click would select, shown before the click. Under the pointer there are often several
 // things that could be meant: a window, the wall it sits in, that wall's other side in the next zone
 // (a shared wall is two surfaces, one per zone), and the zones on either side. The first is offered;
-// Tab steps to the next (Shift+Tab back) - past windows and doors, which a click picks directly - and a click selects the one offered. It is outlined dotted,
+// Tab steps to the next (Shift+Tab back), and a click selects the one offered. It is outlined dotted,
 // whole and through anything in front, the part a clipping plane removes included, with its name in
 // a tag beside the pointer. The likeliest is offered as soon as the pointer is over it.
 
@@ -44,12 +44,7 @@ export class HoverPick {
     window.addEventListener('keydown', (e) => {
       if (e.key !== 'Tab' || !this.list.length || e.target.closest?.('input, select, textarea')) return;
       e.preventDefault();
-      // Tab steps through the walls, floors and zones; a window or door under the pointer is offered
-      // first and picked with a click, never stepped onto (Tab is for what it would otherwise hide)
-      const n = this.list.length, step = e.shiftKey ? n - 1 : 1;
-      let i = this.index;
-      for (let k = 0; k < n; k++) { i = (i + step) % n; if (!['window', 'door'].includes(this.list[i].kind)) break; }
-      this.index = i;
+      this.index = (this.index + (e.shiftKey ? this.list.length - 1 : 1)) % this.list.length;
       this.show();
     });
   }

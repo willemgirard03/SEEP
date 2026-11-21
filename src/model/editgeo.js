@@ -24,11 +24,26 @@ const MIN_AREA = 0.01; // m2: a piece smaller than this is left out
 
 // ---------- levels ----------
 
-// The heights the zones' corners stand at, each a level (within 5 cm): floors, ceilings, and the foot
-// and head of every slope. [{ name, z }] from the lowest.
+// The model's levels (within 5 cm): the heights of its level surfaces (floors, ceilings, flat roofs), and
+// the foot and head of each sloping plane - its pieces taken together, so a corner where a wall meets a
+// slope part way up it (a partition under a pitched roof) is no level of its own. The lowest and highest
+// corners are levels too. [{ name, z }] from the lowest.
 export function detectLevels(model) {
-  const zs = [];
-  for (const s of Object.values(model.surfaces || {})) if (s.zone) for (const p of s.vertices) zs.push(p[2]);
+  const zs = [], slopes = [];
+  const all = Object.values(model.surfaces || {}).filter((s) => s.zone);
+  for (const s of all) {
+    const P = s.vertices, n = unitNormal(P), h = P.map((p) => p[2]);
+    if (Math.abs(n[2]) > 0.99) zs.push(h.reduce((a, b) => a + b, 0) / h.length);
+    else if (Math.abs(n[2]) > 0.05) {
+      const c = n[2] < 0 ? n.map((x) => -x) : n, d = dot(c, P[0]);
+      let g = slopes.find((x) => dot(x.n, c) > 1 - 5e-5 && P.every((p) => Math.abs(dot(x.n, p) - x.d) < TOL));
+      if (!g) { g = { n: c, d, lo: Infinity, hi: -Infinity }; slopes.push(g); }
+      g.lo = Math.min(g.lo, ...h); g.hi = Math.max(g.hi, ...h);
+    }
+  }
+  for (const g of slopes) zs.push(g.lo, g.hi);
+  const every = all.flatMap((s) => s.vertices.map((p) => p[2]));
+  if (every.length) zs.push(Math.min(...every), Math.max(...every));
   zs.sort((a, b) => a - b);
   const out = [];
   for (const z of zs) {
@@ -623,13 +638,24 @@ export function moveCorner(tx, model, from, to, z = null) {
 // ---------- levels moved ----------
 
 // Levels moved up or down: moves [{ z (the level's height now), to }]. Every corner at a moved level
-// goes with it; a window keeps its height above the foot of its wall, held under its head. Throws when
+// goes with it, and every corner between two levels keeps its share of the height between them; a window keeps its height above the foot of its wall, held under its head. Throws when
 // a level would pass the next; then matched again.
 export function moveLevels(tx, model, moves) {
   const glazed = begin(tx.epjson);
   const ep = tx.epjson, levels = (model.levels || detectLevels(model)).map((l) => l.z);
-  const to = (z) => { const m = moves.find((x) => Math.abs(x.z - z) < LEVEL_TOL); return m ? m.to : z; };
-  const after = levels.map(to);
+  const at = (z) => { const m = moves.find((x) => Math.abs(x.z - z) < LEVEL_TOL); return m ? m.to : z; };
+  const after = levels.map(at);
+  // a corner at a level goes with it; one between two levels (part way up a slope) keeps its place
+  // between them, so the slope stays a plane; one beyond the lowest or highest moves with that one
+  const to = (z) => {
+    const k = levels.findIndex((l) => Math.abs(l - z) < LEVEL_TOL);
+    if (k >= 0) return after[k];
+    if (!levels.length) return z;
+    if (z < levels[0]) return z + after[0] - levels[0];
+    if (z > levels[levels.length - 1]) return z + after[levels.length - 1] - levels[levels.length - 1];
+    const i = levels.findIndex((l, j) => l < z && levels[j + 1] > z), t = (z - levels[i]) / (levels[i + 1] - levels[i]);
+    return after[i] + t * (after[i + 1] - after[i]);
+  };
   if (after.some((z, i) => i && z <= after[i - 1] + 0.05)) throw new Error('A level may not pass the level next to it.');
   const zones = new Set();
   for (const t of allSurfaces(ep)) {

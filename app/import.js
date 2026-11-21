@@ -24,6 +24,7 @@ import { addDoor, deleteDoor, addOpening, deleteOpening, massingOpening, setOpen
 import { removeUnit, removedOf, putBackUnits, explodeArray } from '../src/model/massing.js';
 import { pushSurface, addZoneTo, splitZone, moveCorner, moveLevels, zonesCrossed } from '../src/model/editgeo.js';
 import { ImportedHandles3D } from './impedit.js';
+import { ASSEMBLY_SETS, CLASS_KEY, TYPICAL_ASSEMBLIES, addTypicalAssembly } from '../src/model/assemblies.js';
 import { pathOf, pathCurve, pathOpenings, setPathSmooth, deletePath, applyPath, releasePathOpening, isPathOpening } from '../src/model/airpath.js';
 import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, resultsTiming } from '../src/model/results.js';
 import { SASH_TYPES, sashAngle, freeFraction } from '../src/model/sash.js';
@@ -1534,13 +1535,16 @@ function popContent(kind, item) {
   } else if (kind === 'zone') {
     title = `Zone · ${esc(item.name)}`;
     rows.push(`${fmt(item.floorArea.value, 1)} m² floor · ${fmt(item.volume.value, 0)} m³ · ${fmt(item.height, 2)} m high`);
-    rows.push(...zoneLevelRows(item));
-    rows.push(...zoneRows(item));
+    rows.push(`<div class="ztabs" role="tablist">${ZONE_TABS.map(([k, label, tip]) => `<button type="button" role="tab" data-ztab="${k}" aria-selected="${k === zoneTab}" title="${esc(tip)}">${label}</button>`).join('')}</div>`);
+    const all = zoneRows(item), v = all.findIndex((r) => r.includes('>Ventilation<'));
+    if (zoneTab === 'use') rows.push(...zoneLevelRows(item), ...all.slice(0, v < 0 ? all.length : v));
+    else if (zoneTab === 'vent') rows.push(...(v < 0 ? [] : all.slice(v + 1)));
+    else if (zoneTab === 'asm') rows.push(...zoneAssemblyRows(item.name));
   } else {
     title = 'Shading surface';
     rows.push(esc(item.name));
   }
-  if (airflow) {
+  if (airflow && (kind !== 'zone' || zoneTab === 'air')) {
     const air = airLines(kind, item);
     if (air.length) rows.push(popSec(kind === 'window' ? 'Opening' : 'Air'), ...air);
     if (kind === 'window' && air.length) {
@@ -3302,7 +3306,7 @@ function onChange(e) {
   if (!model) return;
   if (t.dataset.zcons && zone) {
     const list = Object.values(model.surfaces).filter((x) => x.zone === zone && x.csType === t.dataset.zcons);
-    applyEdit((tx, m) => { for (const x of list) setSurfaceConstruction(tx, m, x.name, t.value); }, `${zone} ${t.dataset.zcons} assembly ${t.value}`);
+    applyEdit((tx, m) => { if (TYPICAL_ASSEMBLIES[t.value]) addTypicalAssembly(tx, t.value); for (const x of list) setSurfaceConstruction(tx, m, x.name, t.value); }, `${zone} ${t.dataset.zcons} assembly ${t.value}`);
     return;
   }
   if (t.dataset.zset && zone) {
@@ -3427,6 +3431,44 @@ function zoneExtraRows(name) {
   const rows = [...zoneRows(z), ...zoneConstructionRows(name)];
   return rows.map((r) => (r.startsWith('<div') ? r : `<div>${r}</div>`)).join('');
 }
+// The zone pop-up's tabs (as ClimateStudio's zone settings): its space use (levels, occupancy, loads),
+// ventilation, assemblies (each class of its surfaces, or a whole set at once) and the air through it.
+const ZONE_TABS = [
+  ['use', 'Space use', 'Its levels, people, lighting and equipment'],
+  ['vent', 'Ventilation', 'Outdoor air, infiltration and when its windows open'],
+  ['asm', 'Assemblies', 'The assembly of each class of its surfaces, or a typical set for all of them'],
+  ['air', 'Air', 'The air through it now, and its windows'],
+];
+let zoneTab = 'use';
+$('info').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-ztab]');
+  if (t) { zoneTab = t.dataset.ztab; showInfo(current()); return; }
+  const b = e.target.closest('[data-zsetapply]');
+  if (!b || !model) return;
+  const name = $('info').querySelector('[data-zsetname]')?.value, every = $('info').querySelector('[data-zsetall]')?.checked;
+  const zone = selected && model.zones[selected] ? selected : null;
+  if (!name || !ASSEMBLY_SETS[name] || (!zone && !every)) return;
+  applyAssemblySet(name, every ? Object.keys(model.zones) : [zone]);
+});
+// A typical set's assemblies given to the zones' surfaces, class by class (a shared surface's other
+// side too, reversed).
+function applyAssemblySet(name, zones) {
+  const set = ASSEMBLY_SETS[name], on = new Set(zones);
+  applyEdit((tx, m) => {
+    for (const s of Object.values(m.surfaces)) {
+      const key = on.has(s.zone) && CLASS_KEY[s.csType];
+      if (!key || !set[key]) continue;
+      setSurfaceConstruction(tx, m, s.name, addTypicalAssembly(tx, set[key][0]));
+    }
+  }, `${name} assemblies given to ${zones.length === 1 ? zones[0] : `${zones.length} zones`}`);
+}
+function zoneAssemblyRows(name) {
+  const opts = Object.keys(ASSEMBLY_SETS).map((n) => `<option>${esc(n)}</option>`).join('');
+  return [popSec('Typical set', 'A typical assembly for each class of surface, as a BIM tool\'s wall, floor and roof types: picked and applied, they go to every surface of this zone (or of every zone), shared surfaces on both sides'),
+    `<div class="poprow"><select class="popsel wide" data-zsetname title="The set">${opts}</select></div>`
+    + `<div class="poprow"><label class="chk" title="Give the set to every zone of the model, not only this one"><input type="checkbox" data-zsetall> Every zone</label><button type="button" class="pbtn" data-zsetapply title="Give this set's assemblies to the zone's surfaces, class by class">Apply</button></div>`,
+    ...zoneConstructionRows(name)];
+}
 const CLASS_TIPS = { Facade: 'Walls to the outside', Partition: 'Walls between zones', Roof: 'Roofs to the outside', Slab: 'Floors and ceilings between zones', 'External Floor': 'Floors over the outside', 'Ground Slab': 'Floors on the ground', 'Ground Wall': 'Walls against the ground' };
 function zoneConstructionRows(name) {
   const by = new Map();
@@ -3436,7 +3478,9 @@ function zoneConstructionRows(name) {
   const rows = [popSec('Construction', 'The assembly of each class of the zone\'s surfaces: picked here, it goes to every surface of the class in this zone (and the other side of those it shares)')];
   for (const [cls, list] of by) {
     const now = new Set(list.map((s) => baseConstruction(s.construction))), one = now.size === 1 ? [...now][0] : null;
-    const opts = (one ? '' : '<option selected disabled>mixed</option>') + names.map((n) => `<option${n === one ? ' selected' : ''}>${esc(n)}</option>`).join('');
+    const key = CLASS_KEY[cls], typical = [...new Set(Object.values(ASSEMBLY_SETS).map((set) => set[key]?.[0]).filter((n) => n && !names.includes(n)))];
+    const opts = (one ? '' : '<option selected disabled>mixed</option>') + names.map((n) => `<option${n === one ? ' selected' : ''}>${esc(n)}</option>`).join('')
+      + (typical.length ? `<optgroup label="Typical (added when picked)">${typical.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</optgroup>` : '');
     rows.push(`<span class="popkv"><span class="tipped" title="${esc(CLASS_TIPS[cls] || cls)}: ${list.length} surface${list.length > 1 ? 's' : ''}">${esc(cls)}</span><select class="popsel wide" data-zcons="${esc(cls)}">${opts}</select></span>`);
   }
   return rows;

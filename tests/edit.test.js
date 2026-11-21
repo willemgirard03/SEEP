@@ -253,3 +253,38 @@ test('an imported model: a zone cut by a drawn wall, a corner moved, a level mov
   assert.throws(() => edit(model.epjson, (tx) => G.moveLevels(tx, model, [{ z: h + 0.5, to: -1 }])), /may not pass/);
   assert.equal(model.checks.filter((c) => c.level === 'error').length, 0);
 });
+
+test('levels: a slope makes levels at its foot and head only; a level moved keeps the slopes planes', async () => {
+  const { readFileSync } = await import('node:fs');
+  const G = await import('../src/model/editgeo.js');
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { unitNormal } = await import('../src/model/geometry.js');
+  const model = importEpJSON(JSON.parse(readFileSync(new URL('../data/Emmenweid 2226.epJSON', import.meta.url), 'utf8')));
+  // partitions under the pitched roof meet it at 10.76 and 10.90 m: not levels
+  assert.deepEqual(model.levels.map((l) => l.z), [0, 4, 8, 12]);
+  edit(model.epjson, (tx) => G.moveLevels(tx, model, [{ z: 12, to: 12.8 }]));
+  const m1 = importEpJSON(model.epjson);
+  assert.deepEqual(m1.levels.map((l) => l.z), [0, 4, 8, 12.8]);
+  const bend = Math.max(...Object.values(m1.surfaces).map((s) => { const n = unitNormal(s.vertices), d = n[0] * s.vertices[0][0] + n[1] * s.vertices[0][1] + n[2] * s.vertices[0][2]; return Math.max(...s.vertices.map((p) => Math.abs(n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - d))); }));
+  assert.ok(bend < 0.001, `every surface stays planar (${bend} m off)`);
+});
+
+test('typical assembly sets: added with their materials, given class by class, both sides of a shared surface', async () => {
+  const M = await import('../src/model/massing.js');
+  const A = await import('../src/model/assemblies.js');
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { setSurfaceConstruction } = await import('../src/model/edit.js');
+  let model = importEpJSON(M.massingEpJSON(M.massing0()));
+  for (const set of Object.values(A.ASSEMBLY_SETS)) for (const [, layers] of Object.values(set)) for (const l of layers) assert.ok(A.TYPICAL_MATERIALS[l], `material ${l}`);
+  const set = A.ASSEMBLY_SETS['Commercial, steel stud and brick'];
+  edit(model.epjson, (tx) => { for (const s of Object.values(model.surfaces)) { const k = A.CLASS_KEY[s.csType]; if (k && set[k]) setSurfaceConstruction(tx, model, s.name, A.addTypicalAssembly(tx, set[k][0])); } });
+  model = importEpJSON(model.epjson);
+  assert.equal(model.checks.filter((c) => c.level === 'error').length, 0);
+  for (const s of Object.values(model.surfaces)) {
+    const k = A.CLASS_KEY[s.csType];
+    if (k && set[k]) assert.equal(s.construction.replace(/_FLIPPED$/, ''), set[k][0], s.name);
+    const p = s.adjacentSurface && model.surfaces[s.adjacentSurface];
+    // a shared surface: the same assembly, one side reversed
+    if (p) { assert.equal(p.construction.replace(/_FLIPPED$/, ''), s.construction.replace(/_FLIPPED$/, '')); assert.notEqual(p.construction, s.construction); }
+  }
+});
