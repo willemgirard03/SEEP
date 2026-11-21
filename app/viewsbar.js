@@ -28,7 +28,7 @@ export function viewsBar(box, { views, levels, changeViews, onOpen, planes = () 
     const lv = levels(), list = views();
     make.level = Math.min(make.level, Math.max(0, (lv?.length || 1) - 1));
     const pl = planes(), linked = (p) => list.filter((v) => v.plane === p.id).map((v) => esc(v.name)).join(', ');
-    let h = '<span class="ribttl">Views</span>';
+    let h = ''; // (the group's title is the ribbon's)
     // Create plan: a level, a cut above it, a name
     h += `<details class="dd" data-vb="plan"${open.plan ? ' open' : ''}><summary title="A plan view of a level, cut at a height above it. It owns its cut: Cut 3D here, on its bar, adds a clipping plane linked to it.">Create plan</summary><div class="ddmenu vbmake">`;
     h += lv ? `<div class="layrow"><span>Level</span><span><select class="popsel" data-vb="level" title="The level to cut above">${opts(make.level)}</select></span></div>`

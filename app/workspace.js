@@ -496,7 +496,9 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
   }
 
   // ---------- full screen ----------
+  // (it fills the views' area, the ribbon kept: the area scrolled to its top first, as it is laid over it)
   function setFull(el, on) {
+    if (on) host.scrollTop = 0;
     el.classList.toggle('full', on);
     const b = el.querySelector('[data-vfull]');
     if (b) { b.innerHTML = on ? FS_OUT : FS_IN; b.title = on ? 'Leave full screen' : 'Full screen'; }
@@ -517,7 +519,9 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
     // a new model: the 3D view alone again
     reset() { levelsRef?.select(null); layout.build(true); changed(); view.resize(); },
     swapIn(id) {
-      if (host.contains(view3dEl) && !view3dEl.classList.contains('full')) showIn(view3dEl, id); else this.open(id);
+      // a view full screen gives the area back first, so the one shown is seen
+      for (const el of host.querySelectorAll('.view.full')) setFull(el, false);
+      if (host.contains(view3dEl)) showIn(view3dEl, id); else this.open(id);
     },
     // A named view shown: brought forward where it already is, else put beside the 3D view (or in a
     // row of its own under it, where its row is full).

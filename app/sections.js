@@ -217,6 +217,27 @@ for (int i = 0; i < ${MAX}; i++) {
     return p;
   }
 
+  // A section drawn as a line in a plan, from a to b ([x, y], view coordinates): upright, as long as the
+  // line and as high as the building, looking to the left of a to b (it removes the right).
+  addLine(a, b) {
+    if (this.planes.length >= MAX) return null;
+    const u = new THREE.Vector3(b[0] - a[0], b[1] - a[1], 0), len = u.length();
+    if (len < 0.1) return null;
+    u.normalize();
+    const before = this.state(), box = this.box();
+    const p = { kind: 'section', o: new THREE.Vector3((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (box.min.z + box.max.z) / 2), flip: false, b: [0, 0, 0, 0], air: { ...AIR_DEFAULT } };
+    p.q = frameQuaternion(u, new THREE.Vector3(0, 0, 1));
+    const full = this.fullBounds(p);
+    p.b = [-len / 2, len / 2, full[2], full[3]];
+    p.id = ++this.count;
+    p.name = `Clipping plane ${p.id}`;
+    this.planes.push(p);
+    this.select(p);
+    this.changed();
+    this.commit(before, 'clipping plane added');
+    return p;
+  }
+
   remove(p) {
     this.planes = this.planes.filter((q) => q !== p);
     if (this.selected === p) this.select(null);
@@ -760,4 +781,31 @@ export function gripTexture() {
   g.strokeRect(9, 9, 18, 18);
   gripTex = new THREE.CanvasTexture(c);
   return gripTex;
+}
+
+// A name typed over the figure (text or tspan) clicked, as askNumber does for a number: Enter or leaving
+// the box keeps it, Esc does not; apply(text) with what was typed (not empty).
+export function askText(container, e, now, title, apply) {
+  const input = document.createElement('input');
+  input.className = 'floatedit inplace';
+  input.value = now;
+  input.title = title;
+  input.spellcheck = false;
+  const r = container.getBoundingClientRect(), fig = e.target?.closest?.('text, tspan');
+  if (fig) {
+    const f = fig.getBoundingClientRect(), cs = getComputedStyle(fig);
+    Object.assign(input.style, { left: `${f.left - r.left - 3}px`, top: `${f.top - r.top - 2}px`, width: `${Math.max(f.width + 30, 80)}px`, height: `${f.height + 4}px`, fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight });
+  } else Object.assign(input.style, { left: `${e.clientX - r.left + 10}px`, top: `${e.clientY - r.top - 12}px` });
+  container.appendChild(input);
+  setTimeout(() => { input.focus(); input.select(); });
+  let done = false;
+  const finish = (keep) => {
+    if (done) return;
+    done = true;
+    const text = input.value.trim();
+    input.remove();
+    if (keep && text && text !== now) apply(text);
+  };
+  input.addEventListener('keydown', (k) => { if (k.key === 'Enter') finish(true); if (k.key === 'Escape') finish(false); k.stopPropagation(); });
+  input.addEventListener('blur', () => finish(true));
 }

@@ -307,6 +307,8 @@ const tools = new ModelTools(view, {
   onAdded: (j) => { const z = massingGeometry(massing)[j]; if (z && model.zones[z.name]) view.select(z.name); },
   keepSeams: () => $('keep-seams').checked,
   alignMultiple: () => $('align-multi').checked,
+  mergeMultiple: () => $('merge-multi').checked,
+  needPlan: (e) => askPlan(e),
   pathSmooth: () => Number($('path-smooth').value) / 100,
   wallThickness: (asm) => asmThickness(asm),
   onWallLevels: (b, t) => { if (Number($('wall-base').value) === b && Number($('wall-top').value) === t) return; $('wall-base').value = String(b); fillTop(); $('wall-top').value = String(t); },
@@ -316,13 +318,14 @@ const tools = new ModelTools(view, {
     for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', String(!!asked && b.dataset.tool === asked));
     $('keep-seams-l').hidden = tool !== 'merge';
     $('align-multi-l').hidden = tool !== 'align';
+    $('merge-multi-l').hidden = tool !== 'merge' && tool !== 'mergefaces';
     $('draw-zone').setAttribute('aria-pressed', String(tool === 'room'));
     $('path-smooth-l').hidden = tool !== 'path';
     wallTab(tool === 'wall');
     if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[asked] || TOOL_COMMAND[tool]); }
   },
 });
-for (const b of document.querySelectorAll('#model-tools [data-tool]')) {
+for (const b of document.querySelectorAll('#model-tools [data-tool], #create-tools [data-tool]')) {
   // Add zone is dragged in, or clicked and then placed; Split zone stays on until Esc or a second click
   b.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !massing || b.dataset.tool !== 'add') return;
@@ -929,7 +932,7 @@ const airTarget = () => airRecord() || view.sections.selected;
 
 // Section planes: added from the bar (dragged in, or a click on the button and then on the view), and
 // picked, moved and turned in the view (sections.js). The air on them follows every change.
-view.sections.onChange = () => { drawSlices(true); planesMoved(); };
+view.sections.onChange = () => { drawSlices(true); planesMoved(); queueMicrotask(() => { try { ws.selection?.(); } catch { /* before the workspace */ } }); }; // the plans' section lines too
 view.sections.onSelect = (p) => {
   if (p) { const c = view.sections.screen(view.sections.centre(p)); view.lastPick = [c.x, c.y]; view.select(null); showInfo({ kind: 'plane', item: p }); }
   else if ($('info').dataset.kind === 'plane') showInfo(current());
@@ -2738,6 +2741,7 @@ function fillDetails(m) {
 
 function render(m) {
   looseViews = { views: [] };
+  impNames = [];
   queueMicrotask(() => { vbar.render(); levelEdits.select(null); });
   fillDetails(m);
   winEdit.stop();
@@ -3028,7 +3032,7 @@ function wallBetween(found) {
 
 // ---------- the command line (cmdline.js) ----------
 // the command each tool is (a tool begun from its button is the last command, for Enter to repeat)
-const TOOL_COMMAND = { wall: 'Draw wall', add: 'Add zone', split: 'Split zone', face: 'Split wall', push: 'Push pull', corner: 'Corner', extend: 'Extend', align: 'Align', path: 'Airflow path', room: 'Draw zone', merge: 'Merge zones', mergefaces: 'Merge walls', seam: 'Remove seam', window: 'Window', door: 'Door' };
+const TOOL_COMMAND = { wall: 'Wall', add: 'Zone', split: 'Split zone', face: 'Split wall', push: 'Push pull', corner: 'Corner', extend: 'Extend', align: 'Align', path: 'Airflow path', room: 'Draw zone', merge: 'Merge zones', mergefaces: 'Merge surfaces', seam: 'Remove seam', window: 'Window', door: 'Door' };
 let cmdLine = null;
 // Each command does what its button or key does; a massing's tools need a massing.
 {
@@ -3038,11 +3042,11 @@ let cmdLine = null;
   const look = (d) => () => view.lookFrom(new THREE.Vector3(...d));
   const proj = (p) => () => $('projection').querySelector(`[data-proj="${p}"]`)?.click();
   cmdLine = commandLine(document.querySelector('.cmdline'), [
-    { name: 'Draw wall', also: ['Wall'], run: tool('wall'), title: 'Draw walls in a plan or in 3D' },
+    { name: 'Wall', also: ['Draw wall'], run: tool('wall'), title: 'Draw walls in a plan' },
     { name: 'Window', also: ['Add window'], run: () => setPlacing('window'), title: 'Put windows on walls' },
     { name: 'Door', also: ['Add door'], run: () => setPlacing('door'), title: 'Put doors in walls' },
     { name: 'Draw zone', also: ['Zone draw', 'Room'], run: () => (massing ? tools.start('add') : model && (setPlacing(null), tools.start('room'))), title: 'Draw a new zone (an imported model)' },
-    { name: 'Add zone', also: ['Zone'], run: tool('add') },
+    { name: 'Zone', also: ['Add zone'], run: tool('add') },
     { name: 'Split zone', run: tool('split') },
     { name: 'Split wall', run: tool('face') },
     { name: 'Push pull', also: ['Pushpull', 'Extrude'], run: tool('push') },
@@ -3051,7 +3055,7 @@ let cmdLine = null;
     { name: 'Corner', also: ['Trim'], run: tool('corner') },
     { name: 'Extend', run: tool('extend') },
     { name: 'Merge zones', run: tool('merge') },
-    { name: 'Merge walls', run: tool('mergefaces') },
+    { name: 'Merge surfaces', also: ['Merge walls'], run: tool('mergefaces') },
     { name: 'Remove seam', run: tool('seam') },
     { name: 'Delete', run: key('Delete') },
     { name: 'Undo', run: () => undo() },
@@ -3186,9 +3190,19 @@ view.sections.onCommit = (before, after, what) => {
   redoStack.length = 0;
   vbar.render(); // Create section lists the planes
 };
+// A message: at the head of the selection's pop-up when it is open, else a notice over the view for a
+// few seconds.
 function popMessage(text) {
-  const body = $('info').querySelector('.popbody');
-  if (body) body.insertAdjacentHTML('afterbegin', `<div class="error-text popmsg">${esc(text)}</div>`);
+  const body = !$('info').hidden && $('info').querySelector('.popbody');
+  if (body) { body.insertAdjacentHTML('afterbegin', `<div class="error-text popmsg">${esc(text)}</div>`); return; }
+  let t = document.querySelector('.notice');
+  if (!t) { t = document.createElement('div'); t.className = 'notice'; document.body.appendChild(t); }
+  t.textContent = text;
+  const r = $('viewer').getBoundingClientRect();
+  Object.assign(t.style, { left: `${r.left + r.width / 2}px`, top: `${r.top + 12}px` });
+  t.hidden = false;
+  clearTimeout(popMessage.timer);
+  popMessage.timer = setTimeout(() => { t.hidden = true; }, 5000);
 }
 function refreshModel(geometry = true) {
   const keep = selected, keepPlane = view.sections.selected;
@@ -3523,10 +3537,11 @@ const ws = workspace({
 // the building drawn again (a new model, an edit, walls drawn otherwise): the plans and sections cut again
 ws.setTools(tools);
 // Levels in the views (levels.js): markers in 3D and in sections, a pop-up for the level picked.
-const levelHost = () => massing || (model?.levels ? { levels: model.levels, imported: true } : null);
+const levelHost = () => massing || (model?.levels ? { levels: importedLevels(), imported: true } : null);
 const levelEdits = new LevelEdits({
   massing: levelHost, change: massingChange,
   moveImported: (moves, what) => applyEdit((tx, m) => moveLevels(tx, m, moves), what, { geometry: true }),
+  renameImported: (L, name) => { impNames[L] = name; levelMarks.draw(); levelEdits.render(); vbar.render(); ws.redraw(); },
   planOf: (L) => namedViews().find((v) => v.kind === 'plan' && v.level === L)?.id ?? null,
   openPlan: (L) => {
     let id = namedViews().find((v) => v.kind === 'plan' && v.level === L)?.id;
@@ -3634,7 +3649,36 @@ function viewsChanged() {
 }
 // a plan's cut as a model elevation
 // the levels plans are cut above: a massing's own, else those found in an imported model's geometry
-function levelsNow() { return massing?.levels || model?.levels || null; }
+// an imported model's levels renamed (by index; kept until another model is opened)
+var impNames = [];
+function importedLevels() { return model?.levels ? model.levels.map((l, i) => (impNames?.[i] ? { ...l, name: impNames[i] } : l)) : null; }
+function levelsNow() { return massing?.levels || importedLevels(); }
+// A tool that draws on a level (Wall, Zone drawn, Airflow path) clicked in 3D: a pop-up at the pointer
+// asks which plan to draw in, each level's plan view shown when picked (made first where there is none);
+// the tool stays on, for the plan.
+let planAsk = null;
+function askPlan(e) {
+  planAsk?.remove();
+  const lv = levelsNow();
+  if (!lv?.length) return;
+  const el = document.createElement('div'), has = (L) => namedViews().some((v) => v.kind === 'plan' && v.level === L);
+  el.className = 'lvpop planask';
+  el.innerHTML = '<div class="pophd"><span class="popttl">Draw in a plan</span><span class="popbtns"><button type="button" data-x title="Close (Esc)">×</button></span></div>'
+    + lv.slice(0, Math.max(1, lv.length - 1)).map((l, L) => `<div class="poprow"><button type="button" class="pbtn" data-lvl="${L}" title="${has(L) ? 'Show the plan view of this level, to draw in' : 'Make a plan view of this level (cut 1.2 m above it) and show it, to draw in'}">${esc(l.name)} plan${has(L) ? '' : ' (new)'}</button></div>`).join('');
+  document.body.appendChild(el);
+  Object.assign(el.style, { left: `${Math.min(e.clientX + 12, innerWidth - el.offsetWidth - 8)}px`, top: `${Math.max(8, Math.min(e.clientY - 12, innerHeight - el.offsetHeight - 8))}px` });
+  planAsk = el;
+  const close = () => { el.remove(); if (planAsk === el) planAsk = null; removeEventListener('pointerdown', outside, true); removeEventListener('keydown', esc1, true); };
+  const outside = (ev) => { if (!el.contains(ev.target)) close(); };
+  const esc1 = (ev) => { if (ev.key === 'Escape') { ev.stopImmediatePropagation(); close(); } };
+  el.addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    close();
+    if (b.dataset.lvl !== undefined) levelEdits.openPlan(Number(b.dataset.lvl));
+  });
+  setTimeout(() => { addEventListener('pointerdown', outside, true); addEventListener('keydown', esc1, true); });
+}
 // An imported model's wall that can be pushed: { name, poly (its corners), n (outward, in plan) }, or null.
 function importedWall(name) {
   const s = !massing && model?.surfaces[name];
@@ -3655,7 +3699,7 @@ const IMPORTED_TITLES = {
 };
 function toolMode(imported) {
   document.body.classList.toggle('imp', imported);
-  $('model-tools').hidden = false;
+  $('model-tools').hidden = false; $('create-tools').hidden = false;
   $('draw-zone').hidden = true; // Add zone draws an imported model's zones
   for (const b of document.querySelectorAll('.mtools [data-tool]')) {
     if (!b.dataset.title) b.dataset.title = b.title;
@@ -3821,8 +3865,28 @@ function faceMiddle(name) {
 }
 // New massing: the starting massing, or a blank one opened in the plan of Level 1 with Draw wall on,
 // for its footprint to be drawn.
-$('new-massing').addEventListener('click', () => newMassing(massing0()));
-function newBlank(draw = true) {
+$('new-massing').addEventListener('click', () => replaceOK(() => newMassing(massing0())));
+// Replacing the model open: asked first in the page (a browser's own confirm box may be blocked) when it
+// has been changed; done at once when it has not.
+function replaceOK(then) {
+  if (!model || (!undoStack.length && !modelEdited)) { then(); return; }
+  askConfirm('Start a new massing in place of the model open now? Its changes go: export it first to keep them.', 'Start new massing', then);
+}
+function askConfirm(text, ok, then) {
+  const el = document.createElement('div');
+  el.className = 'lvpop askconfirm';
+  el.innerHTML = `<div class="poprow">${esc(text)}</div><div class="poprow askbtns"><button type="button" class="pbtn" data-no>Cancel</button><button type="button" class="pbtn primary" data-ok>${esc(ok)}</button></div>`;
+  document.body.appendChild(el);
+  const r = $('viewer').getBoundingClientRect();
+  Object.assign(el.style, { left: `${Math.max(8, r.left + r.width / 2 - el.offsetWidth / 2)}px`, top: `${Math.max(8, r.top + 40)}px` });
+  const close = () => { el.remove(); removeEventListener('keydown', key, true); };
+  const key = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close(); } if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); close(); then(); } };
+  el.addEventListener('click', (e) => { if (e.target.closest('[data-no]')) close(); else if (e.target.closest('[data-ok]')) { close(); then(); } });
+  addEventListener('keydown', key, true);
+  el.querySelector('[data-ok]').focus();
+}
+function newBlank(draw = true) { replaceOK(() => newBlankNow(draw)); }
+function newBlankNow(draw) {
   const m = massingBlank();
   m.views = [{ id: 0, kind: 'plan', name: `${m.levels[0].name} plan`, level: 0, cut: 1.2 }];
   if (!newMassing(m)) return;
@@ -3833,7 +3897,6 @@ $('new-blank').addEventListener('click', () => newBlank(true));
 // First opened: a new massing, in its Level 1 plan (an example or a model can be opened from File)
 setTimeout(() => { if (!model) newBlank(false); }, 0);
 function newMassing(m) {
-  if (model && !confirm('Start a new massing in place of the model open now? Export it first to keep it.')) return false;
   massing = m;
   model = importEpJSON(massingEpJSON(massing, { weather }), { fileName: 'Massing.epJSON' });
   $('status').textContent = '';

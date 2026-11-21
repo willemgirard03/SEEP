@@ -16,13 +16,15 @@
 //  - Split wall: over a face, a vertical seam through the pointer (to the nearest 50 mm, its distances
 //    to the face's ends shown). Click to split the face in two, each keeping the windows wholly on it.
 //  - Merge zones: click zones to pick them, the first outlined orange (its settings are kept), the
-//    others in glass; a second click lets one go; Enter merges them, the walls between going. With Keep
+//    others in glass; a second click lets one go. With Multiple off the second zone picked merges the
+//    two; on, Enter merges all picked. The walls between go. With Keep
 //    seams on, the faces and floor and roof pieces that met stay pieces; off, they become one.
-//  - Merge walls: click faces of one zone running in line (or pieces of its roof or floor) to pick
-//    them; Enter makes them one, the seams between them going.
+//  - Merge surfaces: click faces of one zone running in line (or pieces of its roof or floor) to pick
+//    them; the second pick (Multiple off) or Enter (on) makes them one, the seams between them going.
 //  - Remove seam: over a zone, the seam nearest the pointer (up a wall, or across its roof) outlined
 //    orange; click to take it out.
-//  - Draw wall (as Revit's): click the wall's start, then its end; with Chain on each end starts the
+//  - Wall (as Revit's), in a plan view (in 3D the tool asks which plan to draw in): click the wall's
+//    start, then its end; with Chain on each end starts the
 //    next wall, until Enter or Esc; off, the tool ends with the wall. Its assembly, base and top levels
 //    and location line come from the Place wall tab. The pointer snaps to walls' ends and middles, square
 //    onto a wall from the start, and along a wall it crosses; Shift holds the wall to 45° steps. Space
@@ -58,6 +60,7 @@ import { addPath, simplify, toleranceOf, curveOf } from '../src/model/airpath.js
 import { parseLength, lengthChar } from './units.js';
 
 const SNAP = 0.05; // m along a face
+const PLAN_ONLY = ['wall', 'cut', 'room', 'path']; // the tools that draw on a level: in a plan view only
 const CORNER_PX = 14; // a re-entrant corner this close on screen takes the cut
 
 export class ModelTools {
@@ -68,8 +71,8 @@ export class ModelTools {
   // wallProps() -> { asm, base, top, line, chain } for Draw wall.
   // wallThickness(asm) -> the assembly's thickness (m), for the wall drawn.
   // onWallLevels(base, top): a wall begun in a plan takes its level; the Place wall tab shows it.
-  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {}, imported = null }) {
-    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone, imported });
+  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {}, imported = null, mergeMultiple = () => false, needPlan = () => {} }) {
+    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone, imported, mergeMultiple, needPlan });
     this.picked = [];
     this.tool = null;
     this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -183,6 +186,8 @@ export class ModelTools {
   press(e) {
     this.ctx = this.ctxAt(e);
     this.last = e;
+    // the tools drawn on a level work in a plan view: in 3D, a click asks which plan to draw in
+    if (!this.ctx && PLAN_ONLY.includes(this.tool)) { this.needPlan(e, this.tool); return; }
     if (this.tool === 'wall') { this.wallClick(e); return; }
     if (this.tool === 'corner' || this.tool === 'extend') { this.trimClick(e); return; }
     if (this.tool === 'align') { this.alignClick(e); return; }
@@ -208,6 +213,7 @@ export class ModelTools {
 
   // What the tool would do here: { what, mutate, draw } or null.
   planAt(e) {
+    if (!this.ctx && PLAN_ONLY.includes(this.tool)) return { what: '', mutate: null, draw: () => (e ? this.noteAt(e, 'drawn in a plan view: click to pick or make one') : '') };
     if (this.tool === 'wall') return this.wallAt(e);
     if (this.tool === 'corner' || this.tool === 'extend') return this.trimAt(e);
     if (this.tool === 'align') return this.alignAt(e);
@@ -873,7 +879,7 @@ export class ModelTools {
       what: '', mutate: null, target: { zone: hover },
       draw: () => this.picked.map((i, q) => { const [z0, z1] = zoneLevels(m, i); return this.box(m.zones[i].plate, z0, z1, false, q ? 'var(--glass)' : 'var(--sun)'); }).join('')
         + (this.picked.includes(hover) ? '' : (() => { const [z0, z1] = zoneLevels(m, hover); return this.box(m.zones[hover].plate, z0, z1, true); })())
-        + this.note(m.zones[hover].plate[0], zoneLevels(m, hover)[1], this.picked.length > 1 ? `Enter to merge ${this.picked.length} zones` : this.picked.length ? 'click the zones to merge with it' : 'click the zone whose settings to keep'),
+        + this.note(m.zones[hover].plate[0], zoneLevels(m, hover)[1], this.picked.length > 1 ? `Enter to merge ${this.picked.length} zones` : this.picked.length ? (this.mergeMultiple() ? 'click the zones to merge with it' : 'click the zone to merge with it') : 'click the zone whose settings to keep'),
     };
   }
   // A face of a zone, or a piece of its roof or floor, picked or under the pointer.
@@ -899,6 +905,8 @@ export class ModelTools {
     if (at >= 0) this.picked.splice(at, 1);
     else if (this.tool === 'mergefaces' && this.picked.length && (this.picked[0].zone !== t.zone || ('face' in this.picked[0]) !== ('face' in t))) this.picked = [t]; // another zone, or faces and pieces mixed: start again
     else this.picked.push(this.tool === 'merge' ? t.zone : t);
+    // Multiple off: the second pick merges the two
+    if (!this.mergeMultiple() && this.picked.length >= 2) { this.mergePicked(); return; }
     this.preview(e);
   }
   mergePicked() {

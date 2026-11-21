@@ -14,7 +14,7 @@
 
 import * as THREE from 'three';
 import { insertStorey, swapStoreys, removeStorey, STOREYS_MAX, moveLevel, levelName } from '../src/model/massing.js';
-import { askNumber } from './sections.js';
+import { askNumber, askText } from './sections.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const fmt = (x, d = 2) => (+Number(x).toFixed(d)).toFixed(d);
@@ -45,6 +45,7 @@ export function storeyRows(m, L) {
 // One of those actions on massing m (inside a change). Returns { level: the level picked after, why }.
 export function storeyAction(m, L, act) {
   let level = L, why = null;
+  const top = m.levels.length - 1;
   if (act === 'ins-up') level = insertStorey(m, L, 'above');
   else if (act === 'ins-down') level = insertStorey(m, L, 'below');
   else if (act === 'dup-up') level = insertStorey(m, L, 'above', true);
@@ -52,6 +53,8 @@ export function storeyAction(m, L, act) {
   else if (act === 'up') { if (swapStoreys(m, L)) level = L + 1; else why = 'A zone runs through this storey into the next.'; }
   else if (act === 'down') { if (swapStoreys(m, L - 1)) level = L - 1; else why = 'A zone runs through this storey into the next.'; }
   else if (act === 'del') { removeStorey(m, L); level = Math.min(L, m.levels.length - 1); }
+  // a level added above the top one: the new top is the one added
+  if ((act === 'ins-up' || act === 'dup-up') && L === top && m.levels.length - 1 > top) level = m.levels.length - 1;
   return { level, why };
 }
 const WHAT = { 'ins-up': 'storey added above', 'ins-down': 'storey added below', 'dup-up': 'storey copied above', 'dup-down': 'storey copied below', up: 'storey moved up', down: 'storey moved down', del: 'storey removed' };
@@ -64,18 +67,17 @@ export class LevelEdits {
   // onSelect(L or null); planOf(L) -> a plan view of the level (its id) or null; openPlan(L): that plan
   // shown, made first where there is none. An imported model's levels are the heights its corners stand
   // at: they move (every corner at one going with it) but are not renamed, and have no storeys to add.
-  constructor({ massing, change, moveImported = () => {}, onSelect = () => {}, planOf = () => null, openPlan = () => {} }) {
-    Object.assign(this, { massing, change, moveImported, onSelect, planOf, openPlan });
+  constructor({ massing, change, moveImported = () => {}, renameImported = () => {}, onSelect = () => {}, planOf = () => null, openPlan = () => {} }) {
+    Object.assign(this, { massing, change, moveImported, renameImported, onSelect, planOf, openPlan });
     this.selected = null;
     this.pop = document.createElement('div');
     this.pop.className = 'lvpop';
     this.pop.hidden = true;
     document.body.appendChild(this.pop);
     this.pop.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-st], [data-lvclose], [data-lvplan]');
+      const b = e.target.closest('[data-st], [data-lvclose]');
       if (!b || b.disabled) return;
       if (b.dataset.lvclose !== undefined) { this.select(null); return; }
-      if (b.dataset.lvplan !== undefined) { const L = this.selected; this.select(null); this.openPlan(L); return; }
       const L = this.selected, m = this.massing();
       let res = null;
       this.change((x) => { res = storeyAction(x, L, b.dataset.st); }, `${WHAT[b.dataset.st]} (${lvName(m, L)})`);
@@ -84,9 +86,8 @@ export class LevelEdits {
     });
     this.pop.addEventListener('change', (e) => {
       const t = e.target, L = this.selected, m = this.massing();
-      if (t.dataset.lvf === 'name') { const v = t.value.trim() || levelName(L); if (v !== lvName(m, L)) this.change((x) => { x.levels[L].name = v; }, 'level renamed'); }
-      else if (t.dataset.lvf === 'z') this.setElevation(L, Number(t.value));
-      else if (t.dataset.lvf === 'h') this.setHeight(L, Number(t.value));
+      void m;
+      if (t.dataset.lvf === 'h') this.setHeight(L, Number(t.value));
       this.render();
     });
     this.pop.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur?.(); e.stopPropagation(); });
@@ -121,10 +122,17 @@ export class LevelEdits {
     if (m.imported) this.moveImported([{ z: m.levels[L].z, to: m.levels[L].z + dz }], what);
     else this.change((x) => moveLevel(x, L, dz, false), what);
   }
-  // a figure clicked: typed over
+  rename(L, name) {
+    const m = this.massing();
+    if (!m || !name || name === lvName(m, L)) return;
+    if (m.imported) this.renameImported(L, name);
+    else this.change((x) => { x.levels[L].name = name; }, 'level renamed');
+  }
+  // a figure clicked: typed over (its name too)
   ask(e, L, what) {
     const m = this.massing(), host = e.target.closest('.view') || document.body;
-    if (what === 'z') askNumber(host, e, `elevation m, now ${fmt(m.levels[L].z)}`, (v) => this.setElevation(L, v), true);
+    if (what === 'name') askText(host, e, lvName(m, L), 'The level\'s name: Enter keeps it', (v) => this.rename(L, v));
+    else if (what === 'z') askNumber(host, e, `elevation m, now ${fmt(m.levels[L].z)}`, (v) => this.setElevation(L, v), true);
     else askNumber(host, e, `storey height m, now ${fmt(m.levels[L + 1].z - m.levels[L].z)}`, (v) => this.setHeight(L, v));
   }
   // The level picked (null: none), its pop-up opened at the point (client px) given.
@@ -140,10 +148,8 @@ export class LevelEdits {
     const m = this.massing(), L = this.selected;
     if (!m || L === null) { this.pop.hidden = true; return; }
     const next = m.levels[L + 1], imp = !!m.imported;
-    this.pop.innerHTML = `<div class="pophd" title="Drag to move"><span class="popttl">Level</span><span class="popbtns"><button type="button" data-lvclose title="Close; Esc lets go of the level">×</button></span></div>`
+    this.pop.innerHTML = `<div class="pophd" title="Drag to move"><span class="popttl">${esc(lvName(m, L))}</span><span class="popbtns"><button type="button" data-lvclose title="Close; Esc lets go of the level">×</button></span></div>`
       + (this.note ? `<div class="poprow error-text">${esc(this.note)}</div>` : '')
-      + `<div class="poprow">${imp ? `<span class="libname short">${esc(lvName(m, L))}</span>` : `<input class="libname short" data-lvf="name" value="${esc(lvName(m, L))}" title="Its name">`}<button type="button" class="pbtn" data-lvplan title="${this.planOf(L) === null ? 'Make a plan view of this level, cut 1.2 m above it, and show it' : 'Show the plan view of this level'}">${this.planOf(L) === null ? 'Create plan' : 'Open plan'}</button></div>`
-      + `<div class="poprow"><span class="tipped" title="${imp ? 'Its height: typed, this level alone moves, every corner at it going with it (a slope running from it steepens or flattens)' : 'Its height above the ground level: typed, this level alone moves'}">Elevation</span> ${L ? `<input class="popnum" data-lvf="z" value="${fmt(m.levels[L].z)}"> m` : `${fmt(m.levels[L].z)} m`}</div>`
       + (next ? `<div class="poprow"><span class="tipped" title="Up to the next level: typed, every level above moves with it">Storey height</span> <input class="popnum" data-lvf="h" value="${fmt(next.z - m.levels[L].z)}"> m</div>` : '')
       + (imp ? '' : `<div class="msub">${next ? 'Storey on it' : 'The top level'}</div>` + storeyRows(m, L));
     this.note = null;
@@ -156,7 +162,10 @@ export class LevelEdits {
 
 // ---------- the markers in the 3D view ----------
 export class LevelMarks3D {
-  // view: the View3D; edits: the LevelEdits; massing() -> the massing
+  // view: the View3D; edits: the LevelEdits; massing() -> the massing. Each level: a line along the
+  // building's near bottom edge (picked only beyond the building, so clicks on the building are the
+  // building's), a diamond, its name and its height. Pressed: picked (its pop-up); dragged: moved; the
+  // name or height clicked: typed over; double-clicked: its plan view opened (made first if none).
   constructor(view, edits, massing) {
     Object.assign(this, { view, edits, massing });
     this.on = true;
@@ -164,6 +173,15 @@ export class LevelMarks3D {
     this.svg.setAttribute('class', 'lvmarks');
     view.container.appendChild(this.svg);
     this.svg.addEventListener('pointerdown', (e) => this.down(e));
+    // a level double-clicked (its diamond or line): its plan view shown, made first where there is none
+    this.svg.addEventListener('dblclick', (e) => {
+      const mark = e.target.closest('[data-lv]');
+      if (!mark || e.target.closest('[data-fig]')) return;
+      e.stopPropagation(); e.preventDefault();
+      const L = Number(mark.dataset.lv);
+      this.edits.select(null);
+      this.edits.openPlan(L);
+    });
   }
   // where the markers run: the building's bottom edge nearest the eye, carried past its left end
   frame() {
@@ -194,14 +212,14 @@ export class LevelMarks3D {
     let lastY = Infinity;
     const ty = m.levels.map((lv, L) => { const y = fr.S(fr.ext, lv.z - o3[2] + (drag?.L === L ? drag.dz : 0))[1], t = Math.min(y, lastY - 12); lastY = t; return t; });
     m.levels.forEach((lv, L) => {
-      const z = lv.z - o3[2] + (drag?.L === L ? drag.dz : 0), p = fr.S(fr.b, z), q = fr.S(fr.ext, z), on = L === sel, dy = ty[L] - q[1];
+      const z = lv.z - o3[2] + (drag?.L === L ? drag.dz : 0), p = fr.S(fr.b, z), q = fr.S(fr.ext, z), on = L === sel, dy = ty[L] - q[1], a = fr.S(fr.a, z);
       const col = on ? 'var(--glass)' : 'var(--ink3)';
       g += `<g class="lvmark${on ? ' on' : ''}" data-lv="${L}">`
-        + `<line class="lvhit" x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}" stroke="transparent" stroke-width="10"/>`
+        + `<line class="lvhit" x1="${a[0]}" y1="${a[1]}" x2="${q[0]}" y2="${q[1]}" stroke="transparent" stroke-width="10"/>`
         + `<line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}" stroke="${col}" stroke-width="${on ? 1.6 : 0.9}" stroke-dasharray="9 3 2 3" pointer-events="none"/>`
-        + `<path d="M${q[0]} ${q[1] - 5}l5 5l-5 5l-5 -5z" fill="${on ? 'var(--glass)' : 'var(--panel)'}" stroke="${col}" stroke-width="1.2"/>`
+        + `<path class="lvdia" d="M${q[0]} ${q[1] - 5}l5 5l-5 5l-5 -5z" fill="${on ? 'var(--glass)' : 'var(--panel)'}" stroke="${col}" stroke-width="1.2"/>`
         + (dy < -1 ? `<line x1="${q[0] - 6}" y1="${q[1] - 3}" x2="${q[0] - 9}" y2="${ty[L] + 1}" stroke="${col}" stroke-width="0.8" pointer-events="none"/>` : '')
-        + `<text x="${q[0] - 9 - (dy < -1 ? 4 : 0)}" y="${ty[L] + 3.5}" text-anchor="end"><tspan class="lvname" fill="${on ? 'var(--glass)' : 'var(--ink2)'}">${esc(lvName(m, L))}</tspan> <tspan class="lvfig" data-fig="z" fill="var(--ink3)">${drag?.L === L ? `${drag.dz > 0 ? '+' : ''}${Math.round(drag.dz * 1000)} mm` : `${fmt(lv.z)} m`}</tspan></text>`
+        + `<text x="${q[0] - 9 - (dy < -1 ? 4 : 0)}" y="${ty[L] + 3.5}" text-anchor="end"><tspan class="lvname" data-fig="name" fill="${on ? 'var(--glass)' : 'var(--ink2)'}">${esc(lvName(m, L))}</tspan> <tspan class="lvfig" data-fig="z" fill="var(--ink3)">${drag?.L === L ? `${drag.dz > 0 ? '+' : ''}${Math.round(drag.dz * 1000)} mm` : `${fmt(lv.z)} m`}</tspan></text>`
         + '</g>';
       const next = m.levels[L + 1];
       if (next) {
@@ -218,7 +236,7 @@ export class LevelMarks3D {
     if (!mark) return;
     e.stopPropagation(); e.preventDefault();
     const L = Number(mark.dataset.lv);
-    if (fig) { if (fig.dataset.fig === 'h' || L > 0) this.edits.ask(e, L, fig.dataset.fig); return; }
+    if (fig) { if (fig.dataset.fig !== 'z' || L > 0) this.edits.ask(e, L, fig.dataset.fig); return; }
     // pressed: picked; dragged: the level moves (not the ground)
     const fr = this.frame(), o3 = this.view.origin || [0, 0, 0], z = this.massing().levels[L].z - o3[2];
     const p0 = fr.S(fr.ext, z), p1 = fr.S(fr.ext, z + 1), pxm = p0[1] - p1[1] || 1;

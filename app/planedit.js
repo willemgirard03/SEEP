@@ -14,6 +14,11 @@
 //    wall whole. Pressed and let go, it is selected.
 //  - A drawn wall standing free (it closes no zone) is picked as the others; selected, a grip at each
 //    end, dragged to move that end, snapping as Draw wall does.
+//  - The clipping planes standing upright (sections) are drawn as section lines: a chain line along the
+//    plane, as long as its bounds, with an arrowhead at each end pointing the way the section looks.
+//    It does not cut the plan. Clicked, its plane is picked (as in 3D); dragged, it moves square to
+//    itself (50 mm steps, 10 mm with Shift); an arrowhead clicked turns it round. With Clipping plane
+//    on, two clicks in a plan draw a new section line, looking to the left of the way it was drawn.
 //  - The modelling tools work here too: the plan lends them its own projection, the zone and face
 //    under the pointer, and a preview layer (ModelTools.register).
 // Plan coordinates: u, v (m) on the cut, which for a plan are the view's x and y.
@@ -23,7 +28,7 @@ import { pathCurve, movePathPoint } from '../src/model/airpath.js';
 export const PATH_COLOR = '#2E86AB'; // an airflow path, as drawn
 import { gripMark, label, line, poly, inside, segDist, CLICK_PX } from './handles.js';
 import { zoneLevels, turnPlan, faceAxes, faceLength, pushFace, pushWall, moveWallEnd, moveWall, unitLayout, bayExtents, setArraySpan, setCount, setSpacing, spreadSide, dragPitch } from '../src/model/massing.js';
-import { askNumber } from './sections.js';
+import { askNumber, frameOf } from './sections.js';
 
 const SEL = '#2F6F68'; // the selection's colour and tint, as the 3D view's (view3d.js SELECTED)
 const NEAR_PX = 6; // a wall's or window's line this close is under the pointer (drawn thin)
@@ -273,7 +278,7 @@ export class PlanEdit {
     for (const n of this.api.selection?.() || []) { if (n === sel) continue; const f = this.find(n); if (f) g += this.selMark(f, false); }
     if (selPick) g += this.selMark(selPick, true);
     for (const n of this.chain || []) { const f = this.find(n); if (f) g += this.outline(f, { stroke: 'var(--glass)', w: 2.4, dash: '6 4' }); }
-    g += this.doorSwings() + this.windowSwings();
+    g += this.sectionLines() + this.doorSwings() + this.windowSwings();
     for (const n of this.api.mergeAsk?.() || []) { const f = this.find(n); if (f) g += this.outline(f, { stroke: '#D9822B', w: 3 }); }
     if (this.box) {
       const b = this.box, x = Math.min(b.x0, b.x1), y = Math.min(b.y0, b.y1);
@@ -561,6 +566,52 @@ export class PlanEdit {
     }
     return g;
   }
+  // ---------- clipping planes as section lines ----------
+  // Each upright plane's line on this plan (pixels), with the way it looks: [{ p, a, b, look, n }].
+  sectionsHere() {
+    const S = this.api.view.sections, out = [];
+    for (const p of S?.planes || []) {
+      if (p.forChecks) continue;
+      const f = frameOf(p);
+      if (Math.abs(f.n.z) > 0.1) continue; // a plan cut: nothing to draw on a plan
+      const off = this.drag?.sec === p ? this.drag.d || 0 : 0;
+      const at = (t) => { const q = f.o.clone().addScaledVector(f.u, t).addScaledVector(f.n, off); return this.d.toPx(q.x, q.y); };
+      const a = at(p.b[0]), b = at(p.b[1]), o = this.d.toPx(f.o.x, f.o.y), w = this.d.toPx(f.o.x - f.n.x, f.o.y - f.n.y);
+      const L = Math.hypot(w[0] - o[0], w[1] - o[1]) || 1;
+      out.push({ p, a, b, look: [(w[0] - o[0]) / L, (w[1] - o[1]) / L], pxm: L });
+    }
+    return out;
+  }
+  sectionLines() {
+    const S = this.api.view.sections;
+    let g = '';
+    for (const { p, a, b, look } of this.sectionsHere()) {
+      const on = S.selected === p, col = p.off ? 'var(--ink3)' : 'var(--glass)', w = on ? 2 : 1.3;
+      g += line(a[0], a[1], b[0], b[1], { stroke: col, w, dash: '14 3 3 3' });
+      for (const E of [a, b]) {
+        const t = [E[0] + look[0] * 9, E[1] + look[1] * 9], tip = [E[0] + look[0] * 22, E[1] + look[1] * 22], side = [-look[1] * 6, look[0] * 6];
+        g += line(E[0], E[1], t[0], t[1], { stroke: col, w });
+        g += `<polygon points="${tip[0]},${tip[1]} ${t[0] + side[0]},${t[1] + side[1]} ${t[0] - side[0]},${t[1] - side[1]}" fill="${on ? col : 'var(--panel)'}" stroke="${col}" stroke-width="1.2"/>`;
+      }
+      const u = [b[0] - a[0], b[1] - a[1]], ul = Math.hypot(...u) || 1;
+      g += label(a[0] - (u[0] / ul) * 14, a[1] - (u[1] / ul) * 14 + 3, String(p.id), { size: 10, fill: col });
+    }
+    // a new section line being drawn (none once placing has stopped)
+    if (!S?.placing) this.secPlace = null;
+    const pl = this.secPlace;
+    if (S?.placing && pl?.a && pl.at) { const A = this.d.toPx(...pl.a), B = this.d.toPx(...pl.at); g += line(A[0], A[1], B[0], B[1], { stroke: 'var(--glass)', w: 1.6, dash: '14 3 3 3' }); }
+    if (S?.placing && pl?.px) g += label(pl.px[0] + 12, pl.px[1] - 12, pl.a ? "click the section line's end" : "click the section line's start", { size: 9, fill: 'var(--glass)', anchor: 'start' });
+    return g;
+  }
+  // the section line under the pointer: { p, arrow (an arrowhead: the way it looks turned) }, or null
+  sectionAt(e) {
+    const [x, y] = this.px(e);
+    for (const s of this.sectionsHere()) {
+      for (const E of [s.a, s.b]) { const c = [E[0] + s.look[0] * 15, E[1] + s.look[1] * 15]; if (Math.hypot(c[0] - x, c[1] - y) < 9) return { ...s, arrow: true }; }
+      if (segDist([x, y], s.a, s.b) < NEAR_PX) return s;
+    }
+    return null;
+  }
   gripAt(e) { const [x, y] = this.px(e); return (this.grips || []).find((g) => Math.hypot(g.p[0] - x, g.p[1] - y) < 9) || null; }
   // the array's number or spacing under the pointer: { key, el } (or a window's width)
   figAt(e) {
@@ -584,6 +635,7 @@ export class PlanEdit {
   // the zones as they will be, while a grip is dragged
   dragDraw() {
     const r = this.drag, m = this.api.massing();
+    if (r?.sec) return ''; // a section line: drawn where it is going by sectionLines
     if (!r || (!m && !r.win && !r.imported && !r.corner)) return '';
     if (r.win) {
       // the window as wide as it is being dragged: about its middle (in an array), or from its other jamb
@@ -640,6 +692,13 @@ export class PlanEdit {
   // ---------- the pointer (left button; the drawing pans with the others) ----------
   move(e) {
     this.over = true;
+    if (this.api.view.sections?.placing && !this.api.tools.tool) {
+      const q = this.d.fromPx(...this.px(e));
+      this.secPlace = { ...(this.secPlace || {}), at: q, px: this.px(e) };
+      this.d.host.style.cursor = 'crosshair';
+      this.paint();
+      return;
+    }
     if (this.press && !this.drag) {
       const dx = e.clientX - this.press.x, dy = e.clientY - this.press.y;
       if (!this.box && Math.hypot(dx, dy) > CLICK_PX) { const [x, y] = this.px({ clientX: this.press.x, clientY: this.press.y }); this.box = { x0: x, y0: y, x1: x, y1: y }; }
@@ -649,6 +708,7 @@ export class PlanEdit {
       const r = this.drag, dx = e.clientX - r.x0, dy = e.clientY - r.y0;
       if (!r.moved && Math.hypot(dx, dy) < CLICK_PX) return;
       r.moved = true;
+      if (r.sec) { const l2 = r.pxm || 1, step = e.shiftKey ? 0.01 : STEP; r.d = -Math.round(((dx * r.look[0] + dy * r.look[1]) / l2) / step) * step; this.paint(); return; }
       if (r.corner) { const [x, y] = this.px(e), q = this.d.fromPx(x, y), [x0, y0] = this.px({ clientX: r.x0, clientY: r.y0 }), q0 = this.d.fromPx(x0, y0), step = e.shiftKey ? 0.1 : STEP; r.dv = [q[0] - q0[0], q[1] - q0[1]].map((v) => Math.round(v / step) * step); this.paint(); return; }
       if (r.free !== undefined) { const q = this.toMassing(e), step = e.shiftKey ? 0.1 : STEP; r.dv = [q[0] - r.q0[0], q[1] - r.q0[1]].map((v) => Math.round(v / step) * step); this.paint(); return; }
       if (r.win) { const run = (dx * r.dir[0] + dy * r.dir[1]) / r.pxm; r.w = Math.max(0.3, Math.round((r.W + (r.alone ? 1 : 2) * run) / 0.005) * 0.005); this.paint(); return; }
@@ -689,6 +749,24 @@ export class PlanEdit {
   leave() { this.over = false; if (this.hover || this.chain) { this.hover = null; this.chain = null; this.paint(); } }
   down(e) {
     if (this.api.tools.tool) { this.api.tools.press(e); return; }
+    // Clipping plane on: a section line drawn with two clicks
+    const S = this.api.view.sections;
+    if (S?.placing) {
+      const q = this.d.fromPx(...this.px(e));
+      if (!this.secPlace?.a) { this.secPlace = { a: q, at: q, px: this.px(e) }; this.paint(); return; }
+      const a = this.secPlace.a;
+      this.secPlace = null;
+      S.stopPlacing();
+      if (Math.hypot(q[0] - a[0], q[1] - a[1]) > 0.2) S.addLine(a, q);
+      this.paint();
+      return;
+    }
+    const sec = this.sectionAt(e);
+    if (sec) {
+      this.drag = { sec: sec.p, arrow: sec.arrow, look: sec.look, pxm: sec.pxm, x0: e.clientX, y0: e.clientY, d: 0, moved: false };
+      this.d.host.setPointerCapture?.(e.pointerId);
+      return;
+    }
     if (this.api.placing?.()) { if (this.offer && !this.offer.problem) this.api.placeOffer(this.offer); return; }
     const g = this.gripAt(e);
     if (g) {
@@ -786,6 +864,14 @@ export class PlanEdit {
           const [a, b] = bayExtents(g0, faceLength(m0, i, f));
           askNumber(this.d.host, e, `array length mm, now ${Math.round((b - a) * 1000)}`, (x) => this.api.change((m) => { setArraySpan(m, i, f, r.span ? a : b - x / 1000, r.span ? a + x / 1000 : b); spreadSide(m, i, f); }, 'window array length set'));
         }
+        this.paint();
+        return;
+      }
+      if (r.sec) {
+        const S = this.api.view.sections;
+        if (!r.moved && r.arrow) { const before = S.state(); S.flip(r.sec); S.commit(before, 'clipping plane turned round'); }
+        else if (!r.moved) S.select(r.sec);
+        else if (r.d) { const before = S.state(), f = frameOf(r.sec); r.sec.o.addScaledVector(f.n, r.d); S.changed(); S.commit(before, 'clipping plane moved'); }
         this.paint();
         return;
       }
