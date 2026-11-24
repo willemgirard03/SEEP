@@ -514,11 +514,11 @@ export class View3D {
   // origin, where the sky stands): the camera and what it looks at both swing round it.
   lookFrom(dir) {
     const d = dir.clone();
-    // from straight above (or below): true north up the screen, the camera just south of the pole
+    // from straight above (or below): the north chosen on the view cube up the screen, the camera just
+    // south of the pole
     if (Math.abs(d.z) > 0.999) {
-      const n = this.cube?.northVec?.('true') || new THREE.Vector3(0, 1, 0);
+      const n = this.cube?.northVec?.(this.cube.northUp || 'true') || new THREE.Vector3(0, 1, 0);
       d.set(-n.x * 1e-3, -n.y * 1e-3, Math.sign(d.z)).normalize();
-      if (this.cube) this.cube.northUp = 'true';
     }
     const pivot = new THREE.Vector3(0, 0, 0), target0 = this.controls.target.clone(), pos0 = this.camera.position.clone();
     const a = pos0.clone().sub(target0).normalize(), t0 = performance.now();

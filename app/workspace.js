@@ -17,14 +17,26 @@
 // 3D view's place (swapIn).
 //
 // The rows scroll: one row fills the space; with more, each takes most of it, and a row's lower margin
-// dragged gives it a height of its own (a double click gives back the default).
+// dragged gives it a height of its own (a double click gives back the default). A single view fills
+// the space alone: no scrolling and no full screen.
+//
+// Under the views, a tab for each view on the page (as Rhino's viewport tabs): a click lays that view
+// over the others, full screen (its tab marked); a double click on its tab again gives back the tiles.
+// The + at the end of the tabs opens a list of views to add - the 3D view or Model details while off
+// the page, and every plan and section (again, if shown already: a second view of it, panned and zoomed
+// on its own, its settings shared) - then a white box follows the pointer, where it would go shown as
+// for a view moved, until a click puts it there (Esc: none). The view last pressed is the active one,
+// outlined (where there are several); the tools' settings show at its top.
+//
+// Model details (the model's summary, checks and tables) is a view as the others.
 
 import * as THREE from 'three';
 import { createLayout, viewShell, settle, RECENTRE, FS_IN, FS_OUT } from './views.js';
 import { cutGeometry, drawSVG } from './drawings.js';
 import { ViewAir } from './viewair.js';
+import { askNumber } from './sections.js';
 
-const KIND_LABEL = { '3d': 'Building in 3D', plan: 'Plan', section: 'Section' };
+const KIND_LABEL = { '3d': 'Building in 3D', plan: 'Plan', section: 'Section', details: 'Model details' };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const fmt = (x, d = 2) => String(+Number(x).toFixed(d));
 
@@ -34,7 +46,9 @@ const fmt = (x, d = 2) => String(+Number(x).toFixed(d));
 //   views()            the named plan and section views ([] when none)
 //   levels()           the building's levels [{ name, z }] (model z), or null
 //   planeOf(id)        the clipping plane linked to a named view, if it still stands
-//   onCut3d(id)        Cut 3D here: a plane made for the named view, or the linked one picked
+//   onCut3d(id, on)    Cut in 3D ticked (a plane made for the named view, or the linked one switched
+//                      on) or not (the linked plane switched off: the 3D view not cut)
+//   setCut(id, cut)    a plan's cut height above its level typed (m)
 //   onTake(record)     a view taken off the page: keep the record so Undo can put it back
 //   editorFor(drawing) a plan's editor (planedit.js), or null; toolsHTML: the modelling tools' buttons
 //   hasTools()         whether the tools apply (a massing is open)
@@ -45,9 +59,10 @@ const fmt = (x, d = 2) => String(+Number(x).toFixed(d));
 //                      y, as the view cube's), for a plan turned to put one up
 //   wind()             the wind now: { speed (m/s), dir (degrees from true north, where it comes from) }
 const EMPTY_CAM = { cx: 0, cy: 0, s: 30 };
-export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3d, onTake, editorFor = () => null, toolsHTML = '', hasTools = () => false, onAirSettings = () => {}, slices = null, busy = () => false, norths = () => null, wind = () => null }) {
+export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {}, view, views, levels, planeOf, onCut3d, setCut = () => {}, onTake, editorFor = () => null, toolsHTML = '', hasTools = () => false, onAirSettings = () => {}, slices = null, busy = () => false, norths = () => null, wind = () => null }) {
   const turn = (a, b, r) => [a * Math.cos(r) - b * Math.sin(r), a * Math.sin(r) + b * Math.cos(r)];
   const kinds = { ...KIND_LABEL };
+  if (!detailsEl) delete kinds.details;
   const drawings = new Set();
   let version = 0; // bumped when the geometry or a cut changes: the drawings cut again
   const target = document.createElement('div');
@@ -97,6 +112,16 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
     layout.margins(); changed(); repaint(); view.resize();
   }
 
+  // Model details: a view of its own, its content moved into it
+  let detailsView = null;
+  if (detailsEl) {
+    const sh = viewShell('details', { details: KIND_LABEL.details }, {});
+    detailsView = sh.el;
+    sh.el.querySelector('.vtype').disabled = true;
+    sh.host.classList.add('vdetails');
+    sh.host.appendChild(detailsEl);
+    detailsView.querySelector('[data-vfull]').addEventListener('click', () => setFull(detailsView, !detailsView.classList.contains('full')));
+  }
   // the 3D view's bar takes the layout's grip and –
   const bar3d = view3dEl.querySelector('.vbarrow');
   if (!bar3d.querySelector('.grip')) {
@@ -108,8 +133,8 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
     host, dropTarget: target, kinds,
     initial: [{ views: [{ type: '3d' }] }],
     key: null,
-    make: (type, saved) => (type === '3d' ? { el: view3dEl } : new Drawing(type, saved?.pin ?? firstOf(type))),
-    onChange: changed, onResize: sizeRows,
+    make: (type, saved) => (type === '3d' ? { el: view3dEl } : type === 'details' ? { el: detailsView } : new Drawing(type, saved?.pin ?? firstOf(type))),
+    onChange: (inst) => { changed(); if (inst?.el) setActive(inst.el); view.resize(); }, onResize: sizeRows,
   });
   // each row its height: its own where dragged; else all the space for a single row, most of it for each of several
   function sizeRows() {
@@ -119,9 +144,17 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
   }
   addEventListener('resize', sizeRows);
   function changed() {
-    sizeRows();
     if (host.contains(view3dEl)) delete kinds['3d']; else { kinds['3d'] = KIND_LABEL['3d']; park.appendChild(view3dEl); }
+    if (detailsView) { if (host.contains(detailsView)) delete kinds.details; else { kinds.details = KIND_LABEL.details; park.appendChild(detailsView); } }
     for (const d of drawings) if (!d.el.isConnected) drawings.delete(d);
+    // one view alone fills the space: no scrolling, no full screen
+    const n = host.querySelectorAll('.view').length;
+    host.classList.toggle('single', n === 1);
+    if (n === 1) for (const el of host.querySelectorAll('.view.full')) setFull(el, false);
+    if (active && !host.contains(active)) active = null;
+    if (!active) setActive(host.querySelector('.view'));
+    sizeRows();
+    renderTabs();
   }
   layout.build(true);
   changed();
@@ -149,7 +182,7 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
           + '<label class="chk" title="The wind now (at the time picked): an arrow at the compass blowing the way it blows, its speed beside it"><input type="checkbox" data-pl="wind"> Wind</label>'
           + '<div class="layrow"><span>Up</span><span class="seg mini"><button type="button" data-pl-north="true" title="True north up the view">True north</button><button type="button" data-pl-north="building" title="The building\'s own north up the view: its walls square to the view">Building</button></span></div>'
           + '</div></details>'
-          + '<button type="button" class="minibtn" data-airset title="The air on this cut: fill it with the air\'s temperature, speed or CO2, and show particles moving with the air in it, as a clipping plane shows them">Air</button><button type="button" class="minibtn" data-cut3d>Cut 3D here</button>'
+          + '<button type="button" class="minibtn" data-airset title="The air on this cut: fill it with the air\'s temperature, speed or CO2, and show particles moving with the air in it, as a clipping plane shows them">Air</button><label class="chk" data-cut3dl><input type="checkbox" data-cut3d> Cut in 3D</label>'
           + `<button type="button" class="minibtn vb iconbtn" data-fit title="Fit the drawing in the view">${RECENTRE}</button>`,
         info: type === 'plan'
           ? ['Plan', '<p>The building cut across at a height above a level, looking down. What the cut passes through is hatched; floors and walls below it, down to the level, are dotted.</p><p>Point at a room, a wall or a window and click to select it, as in 3D. A wall pressed and dragged moves, for every zone sharing it; a wall standing free moves whole. A selected zone has a grip on each wall: dragged, the wall moves for this zone alone (a wall it shares becomes two). A selected window shows its array: drag its ends, slide or type its number and spacing, or drag the window along the wall. The modelling tools work here too; walls drawn here stand on the level of this plan.</p><p>Wheel: zoom; right drag (or middle): pan; double click on nothing: fit.</p>']
@@ -166,7 +199,13 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
       this.sel = this.el.querySelector('.vtype');
       this.sel.title = 'Show another plan or section here';
       this.sel.addEventListener('change', () => { const v = this.sel.value; if (v === '3d') showIn(this.el, '3d'); else showIn(this.el, Number(v)); });
-      this.el.querySelector('[data-cut3d]').addEventListener('click', () => { if (this.pin !== null) onCut3d(this.pin); this.bar3d(); });
+      this.el.querySelector('[data-cut3d]').addEventListener('change', (e) => { if (this.pin !== null) onCut3d(this.pin, e.target.checked); this.bar3d(); });
+      // the cut height, typed over in the foot line
+      this.foot.addEventListener('click', (e) => {
+        const f = e.target.closest('[data-cutfig]'), v = this.item;
+        if (!f || !v || v.kind !== 'plan' || !Number.isInteger(v.level)) return;
+        askNumber(this.el, { clientX: e.clientX, clientY: e.clientY, target: f }, `cut height m, now ${fmt(v.cut)}`, (x) => { if (x > 0) setCut(v.id, x); }, false);
+      });
       this.el.querySelector('[data-fit]').addEventListener('click', () => { this.cam = null; this.paint(); });
       // the plan's layers and which north is up, kept on the view
       const lay = this.el.querySelector('[data-plan-layers]');
@@ -175,7 +214,7 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
       this.lay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       this.lay.setAttribute('class', 'planlayers');
       this.host.appendChild(this.lay);
-      this.lay.addEventListener('click', (e) => { if (e.target.closest('[data-compass]')) this.setNorth(this.northUp() === 'true' ? 'building' : 'true'); });
+      this.lay.addEventListener('click', (e) => { const n = e.target.closest('[data-north]'); if (n) this.setNorth(n.dataset.north); else if (e.target.closest('[data-compass]')) this.setNorth(this.northUp() === 'true' ? 'building' : 'true'); });
       this.el.querySelector('[data-airset]').addEventListener('click', (e) => { if (this.pin !== null) onAirSettings(this.pin, e.currentTarget, this.host); this.bar3d(); });
       this.airLayer = new ViewAir(this, { slices, plane: () => (this.item ? planeOf(this.item.id) : null), origin: () => view.origin || [0, 0, 0], busy: () => busy() || !!this.editor?.drag || !!this.editor?.box });
       this.el.querySelector('[data-vfull]').addEventListener('click', () => setFull(this.el, !this.el.classList.contains('full')));
@@ -199,6 +238,7 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
       this.options();
     }
     show(id) {
+      queueMicrotask(renderTabs);
       if (id !== this.pin) levelsRef?.select(null);
       this.pin = id; this.el.dataset.pin = id ?? ''; this.cam = null; this.at = -1;
       const v = this.item;
@@ -243,14 +283,13 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
     }
     bar3d() {
       const b = this.el.querySelector('[data-cut3d]'), v = this.item, p = v && planeOf(v.id);
-      b.hidden = !v;
+      b.closest('label').hidden = !v;
       const ab = this.el.querySelector('[data-airset]');
       ab.hidden = !v;
       ab.setAttribute('aria-pressed', String(!!(p && !p.off && (p.air?.field || p.air?.particles))));
       ab.title = p ? `The air on this cut is ${p.name}'s, as in 3D: click for its settings (shared with 3D)` : 'Show the air on this cut: a clipping plane is made here, linked to this view, and its settings open (they are the same in 3D and here)';
-      b.setAttribute('aria-pressed', String(!!p));
-      b.textContent = p ? 'Cut in 3D' : 'Cut 3D here';
-      b.title = p ? `Linked to ${p.name}: moving either moves the other. Click to pick the plane.` : 'Add a clipping plane in the 3D view at this cut, linked to it: moving either moves the other';
+      b.checked = !!p && !p.off;
+      b.closest('label').title = p ? `Linked to ${p.name}: moving either moves the other. Ticked, it cuts the 3D view; not ticked, the 3D view is whole (the plane and its air settings kept).` : 'Cut the 3D view here: a clipping plane is added at this cut, linked to it, so moving either moves the other';
     }
     // the cut, as a frame in view coordinates, with how deep to draw beyond it
     frame() {
@@ -328,9 +367,9 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
       settle(this);
       const lv = levels(), p = planeOf(v.id);
       const where = v.kind === 'plan'
-        ? (Number.isInteger(v.level) && lv?.[v.level] ? `<span class="m">${esc(lv[v.level].name)} <b>+ ${fmt(v.cut)} m</b></span>` : `<span class="m">cut at <b>${fmt(v.elev)} m</b></span>`)
+        ? (Number.isInteger(v.level) && lv?.[v.level] ? `<span class="m" title="How high above ${esc(lv[v.level].name)} the plan is cut: click the figure to type another">Cut height <b class="editable" data-cutfig>${fmt(v.cut)}</b> m</span>` : `<span class="m">cut at <b>${fmt(v.elev)} m</b></span>`)
         : '<span class="m">section</span>';
-      this.foot.innerHTML = `<h3>${esc(v.name)}</h3>${where}${p ? `<span class="m">linked to <b>${esc(p.name)}</b></span>` : ''}<span class="m">1 m = <b>${fmt(this.cam.s, 0)} px</b></span>`;
+      this.foot.innerHTML = `<h3>${esc(v.name)}</h3>${where}${p ? `<span class="m">linked to <b>${esc(p.name)}</b></span>` : ''}${scaleBar(this.cam.s)}`;
     }
     // The plan's layers over its drawing: the compass in a corner (true north and the building's north;
     // a click puts the other up) and the wind now, blowing past it.
@@ -348,13 +387,14 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
       const cx = w - 52, cy = 78, r = 20, N = dirOf(ns.true), B = dirOf(ns.building);
       let g = '';
       if (L.compass) {
-        const up = this.northUp() === 'true' ? 'building' : 'true';
-        g += `<g data-compass style="cursor:pointer;pointer-events:all"><title>True north (N) and the building's north (B): click to put ${up === 'true' ? 'true north' : "the building's north"} up</title>`
-          + `<circle cx="${cx}" cy="${cy}" r="${r + 9}" fill="var(--panel)" fill-opacity="0.85" stroke="var(--rule)"/>`
-          + `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--ink3)" stroke-width="0.8"/>`
-          + `<path d="M${cx + N[0] * r},${cy + N[1] * r} L${cx - N[1] * 5},${cy + N[0] * 5} L${cx + N[1] * 5},${cy - N[0] * 5} Z" fill="var(--ink)"/>`
-          + `<text x="${cx + N[0] * (r + 8)}" y="${cy + N[1] * (r + 8) + 3}" text-anchor="middle" font-size="9" font-weight="600" fill="var(--ink)">N</text>`
-          + (Math.abs(ns.true - ns.building) > 0.5 ? `<line x1="${cx}" y1="${cy}" x2="${cx + B[0] * r}" y2="${cy + B[1] * r}" stroke="var(--glass)" stroke-width="1.6"/><text x="${cx + B[0] * (r + 8)}" y="${cy + B[1] * (r + 8) + 3}" text-anchor="middle" font-size="8.5" fill="var(--glass)">B</text>` : '')
+        // a ring; true (project) north a black line from its middle through its rim, the building's north an
+        // orange one; each named in its tooltip; a click on either puts it up the view
+        const tick = (D, col, w, title, which) => `<g data-north="${which}"><title>${title}</title><line x1="${cx}" y1="${cy}" x2="${cx + D[0] * (r + 7)}" y2="${cy + D[1] * (r + 7)}" stroke="${col}" stroke-width="${w}" stroke-linecap="round"/><line x1="${cx}" y1="${cy}" x2="${cx + D[0] * (r + 7)}" y2="${cy + D[1] * (r + 7)}" stroke="transparent" stroke-width="10"/></g>`;
+        const on = this.northUp();
+        g += `<g data-compass style="cursor:pointer;pointer-events:all">`
+          + `<circle cx="${cx}" cy="${cy}" r="${r}" fill="var(--panel)" fill-opacity="0.85" stroke="var(--ink3)" stroke-width="1"><title>The compass: click a north to put it up the view</title></circle>`
+          + tick(B, '#D9822B', on === 'building' ? 2.4 : 1.6, `The building's north (its walls' axis nearest true north)${on === 'building' ? ': up the view' : ': click to put it up the view'}`, 'building')
+          + tick(N, 'var(--ink)', on === 'true' ? 2.4 : 1.6, `Project north (true north)${on === 'true' ? ': up the view' : ': click to put it up the view'}`, 'true')
           + '</g>';
       }
       const wv = L.wind ? wind() : null;
@@ -464,6 +504,16 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
     dispose() {}
   }
 
+  // A scale bar for s px a metre: a round length (1, 2 or 5 times a power of ten) about 100 px long, in
+  // blocks black and white from 0 to a fifth, a half and the whole, each end figured.
+  function scaleBar(s) {
+    const want = 110 / s, p = 10 ** Math.floor(Math.log10(want)), L = [5, 2, 1].map((k) => k * p).find((x) => x <= want) || p;
+    const W = L * s, xs = [0, L / 5, L / 2, L], h = 5, pad = 4;
+    let g = '';
+    for (let i = 0; i + 1 < xs.length; i++) g += `<rect x="${pad + xs[i] * s}" y="${i % 2 ? 6 + h : 6}" width="${(xs[i + 1] - xs[i]) * s}" height="${h}" fill="${i % 2 ? 'var(--panel)' : 'var(--ink2)'}" stroke="var(--ink2)" stroke-width="0.8"/>`;
+    g += xs.map((x) => `<text x="${pad + x * s}" y="27" text-anchor="middle" font-size="8.5" fill="var(--ink2)" font-family="var(--mono)">${+x.toFixed(2)}</text>`).join('');
+    return `<span class="m scalebar" title="Scale: the bar is ${+L.toFixed(2)} m long"><svg width="${W + pad * 2 + 10}" height="30" aria-hidden="true">${g}</svg><span class="unit">m</span></span>`;
+  }
   // the zones a plan cuts, named at the middle of their floor (not those below, seen or not)
   function zoneLabels(f, depth) {
     const o3 = view.origin || [0, 0, 0], best = new Map(), extent = new Map();
@@ -497,23 +547,86 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
 
   // ---------- full screen ----------
   // (it fills the views' area, the ribbon kept: the area scrolled to its top first, as it is laid over it)
+  // one view at a time; the 3D view's button is its own (#full), the others' [data-vfull]
   function setFull(el, on) {
-    if (on) host.scrollTop = 0;
+    if (on) { host.scrollTop = 0; for (const o of host.querySelectorAll('.view.full')) if (o !== el) setFull(o, false); setActive(el); }
     el.classList.toggle('full', on);
-    const b = el.querySelector('[data-vfull]');
-    if (b) { b.innerHTML = on ? FS_OUT : FS_IN; b.title = on ? 'Leave full screen' : 'Full screen'; }
+    const b = el.querySelector('[data-vfull]') || (el === view3dEl ? el.querySelector('#full') : null);
+    if (b) { b.innerHTML = on ? FS_OUT : FS_IN; b.title = on ? 'Leave full screen (or double-click its tab)' : 'Full screen'; }
+    document.body.classList.toggle('hasfull', !!host.querySelector('.view.full'));
+    renderTabs();
+    onFull(el, on);
+    view.resize();
+    repaint();
   }
   document.addEventListener('keydown', (e) => {
-    const f = [...drawings].find((d) => d.el.classList.contains('full'));
-    if (e.key === 'Escape' && f) { e.stopImmediatePropagation(); setFull(f.el, false); }
+    const f = host.querySelector('.view.full');
+    if (e.key === 'Escape' && f && !e.target.closest?.('input, select, textarea')) { e.stopImmediatePropagation(); setFull(f, false); }
   });
+
+  // ---------- the active view, and the tabs under the views ----------
+  // (var: changed() asks for them while the layout is first built, before these lines run)
+  var active = null; // eslint-disable-line no-var
+  function setActive(el) {
+    if (el === active || !el) return;
+    active?.classList.remove('active');
+    active = el;
+    el.classList.add('active');
+    renderTabs();
+  }
+  host.addEventListener('pointerdown', (e) => { const v = e.target.closest?.('.view'); if (v && host.contains(v)) setActive(v); }, true);
+  var tabs = document.createElement('div'); // eslint-disable-line no-var
+  tabs.className = 'vtabs';
+  tabs.setAttribute('role', 'tablist');
+  host.after(tabs);
+  const nameOf = (el) => (el === view3dEl ? '3D' : el === detailsView ? 'Model details' : [...drawings].find((d) => d.el === el)?.item?.name || KIND_LABEL[el.dataset.type] || 'View');
+  function renderTabs() {
+    if (!tabs) return;
+    const list = [...host.querySelectorAll('.view')], full = host.querySelector('.view.full');
+    const n = new Map();
+    for (const el of list) n.set(nameOf(el), (n.get(nameOf(el)) || 0) + 1);
+    const seen = new Map();
+    tabs.innerHTML = list.map((el, i) => {
+      const nm = nameOf(el), k = (seen.get(nm) || 0) + 1;
+      seen.set(nm, k);
+      const label = n.get(nm) > 1 ? `${nm} (${k})` : nm;
+      return `<button type="button" role="tab" data-tab="${i}" aria-selected="${el === full}" class="${el === active ? 'act' : ''}" title="${el === full ? 'Full screen: double-click to give back the tiles' : 'Click to lay this view over the others, full screen'}">${esc(label)}</button>`;
+    }).join('') + '<button type="button" class="vtabplus" data-tabplus title="Add a view: pick one, then click where it goes">+</button>';
+  }
+  tabs.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tab]');
+    if (b) { const el = [...host.querySelectorAll('.view')][Number(b.dataset.tab)]; if (el && !el.classList.contains('full') && host.querySelectorAll('.view').length > 1) setFull(el, true); else if (el) setActive(el); return; }
+    const p = e.target.closest('[data-tabplus]');
+    if (p) addMenu(p);
+  });
+  tabs.addEventListener('dblclick', (e) => {
+    const b = e.target.closest('[data-tab]'), el = b && [...host.querySelectorAll('.view')][Number(b.dataset.tab)];
+    if (el?.classList.contains('full')) setFull(el, false);
+  });
+  // the + of the tabs: every view that can be added; picked, placed with the pointer
+  function addMenu(btn) {
+    const items = [];
+    if (!host.contains(view3dEl)) items.push(['3d', KIND_LABEL['3d']]);
+    if (detailsView && !host.contains(detailsView)) items.push(['details', KIND_LABEL.details]);
+    for (const v of views()) items.push([`v${v.id}`, v.name, v.kind === 'plan' ? 'Plans' : 'Sections']);
+    if (!views().some((v) => v.kind === 'plan')) items.push(['plan', 'Plan (none yet)']);
+    layout.menu(btn, (key) => {
+      for (const el of host.querySelectorAll('.view.full')) setFull(el, false);
+      if (key === '3d') layout.place('3D', () => ({ el: view3dEl }));
+      else if (key === 'details') layout.place('Model details', () => ({ el: detailsView }));
+      else if (key === 'plan') layout.place('Plan', () => new Drawing('plan', null));
+      else { const v = views().find((x) => `v${x.id}` === key); if (v) layout.place(v.name, () => new Drawing(v.kind, v.id)); }
+    }, items);
+  }
 
   const tools = () => toolsRef;
   let toolsRef = null;
   let levelsRef = null; // the level edits (levels.js), once a massing's levels are shown
   let queued = false;
   const repaint = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; for (const d of drawings) d.paint(); }); };
+  renderTabs();
   return {
+    setFull, toggleFull: (el) => setFull(el, !el.classList.contains('full')), active: () => active,
     // A named view just made: shown in the 3D view's place (the 3D view kept, to pick from any view's
     // name); with the 3D view off the page, opened as open() does.
     // a new model: the 3D view alone again
@@ -538,7 +651,7 @@ export function workspace({ host, view3dEl, view, views, levels, planeOf, onCut3
       repaint();
     },
     // the list of named views changed: each view's name list, and a deleted one's view shows none
-    listChanged() { fill3d(); for (const d of drawings) { if (d.pin !== null && !d.item) d.show(firstOf(d.type)); else d.options(); } repaint(); },
+    listChanged() { fill3d(); for (const d of drawings) { if (d.pin !== null && !d.item) d.show(firstOf(d.type)); else d.options(); } repaint(); renderTabs(); },
     // the building or a cut changed: every drawing cut again
     redraw() { version++; for (const d of drawings) { d.bar3d(); d.setEditor(); } repaint(); },
     // the selection changed: drawn again over each plan

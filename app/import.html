@@ -19,7 +19,7 @@
 <body>
 <header class="masthead">
   <h1 class="tipped" title="How air moves through a building and its rooms, from an EnergyPlus model: where it comes in, where it goes, how warm it is and how much CO₂ it carries.">Natural Ventilation Visualizer</h1>
-  <nav class="ribtabs" role="tablist"><button type="button" role="tab" data-rib="file" aria-selected="true" title="Open a model or start a massing, and export it">File</button><button type="button" role="tab" data-rib="env" aria-selected="false" title="The weather file, the day and hour (and playing the day through them), and the outdoor air and wind">Environment</button><button type="button" role="tab" data-rib="model" aria-selected="false" title="Model the building: zones, walls, windows and doors, their settings and assemblies; clipping planes and plan and section views; how the windows and doors stand">Modelling</button><button type="button" role="tab" data-rib="run" aria-selected="false" title="How the room air is worked out, held at an hour or as the day plays (simulated or ideal flow, its resolution), EnergyPlus runs, and results read in or saved">Run</button><button type="button" role="tab" data-rib="wall" aria-selected="false" hidden title="The wall being drawn: its assembly, levels, location line and whether walls chain">Place wall</button></nav>
+  <nav class="ribtabs" role="tablist"><button type="button" role="tab" data-rib="file" aria-selected="true" title="Open a model or start a massing, and export it">File</button><button type="button" role="tab" data-rib="env" aria-selected="false" title="The weather file, the day and hour (and playing the day through them), and the outdoor air and wind">Environment</button><button type="button" role="tab" data-rib="model" aria-selected="false" title="Model the building: zones, walls, windows and doors, their settings and assemblies; clipping planes and plan and section views; how the windows and doors stand">Modelling</button><button type="button" role="tab" data-rib="run" aria-selected="false" title="How the room air is worked out, held at an hour or as the day plays (simulated or ideal flow, its resolution), EnergyPlus runs, and results read in or saved">Run</button></nav>
   <button type="button" class="tuck" id="tuck" title="Fold the settings to one line">▴</button>
   <div class="chips">
     <span class="cmdline" title="Command: type its first letters (any case), Tab or → to fill it in, Enter to run it (Enter alone: the last one again). Typing a letter anywhere starts one."><input id="cmd" placeholder="Command" spellcheck="false" autocomplete="off"></span>
@@ -75,13 +75,12 @@
     <span class="ribgrp" id="wall-props" hidden></span>
   </div>
   <div class="ribbon" data-panel="wall" hidden>
-    <span class="ribgrp"><span class="ribttl">Place wall</span>
+    <span class="ribgrp"><span class="ribttl">Wall</span>
       <span class="barsel"><span class="tipped" title="The wall's assembly (its thickness is drawn from it). The generic ones are of an unspecified material: set their layers in Materials &amp; assemblies.">Assembly</span><select id="wall-asm"></select></span>
       <span class="barsel"><span class="tipped" title="The level the wall stands on">Base</span><select id="wall-base"></select></span>
       <span class="barsel"><span class="tipped" title="The level the wall reaches">Top</span><select id="wall-top"></select></span>
       <span class="barsel"><span class="tipped" title="Where the line you draw sits in the wall's thickness: its centre, or its exterior or interior finish face. Space while drawing turns the finish to the other side. For drawing only: the thermal model takes the line drawn.">Location line</span><select id="wall-line"><option value="centre">Centreline</option><option value="exterior" selected>Exterior finish</option><option value="interior">Interior finish</option></select></span>
-      <label class="chk" title="Each wall's end starts the next, until Enter or Esc; off, the tool ends with one wall"><input type="checkbox" id="wall-chain" checked> Chain</label>
-      <button type="button" class="minibtn" id="wall-done" title="Finish drawing walls (Enter or Esc)">Finish</button></span>
+      <label class="chk" title="Each wall's end starts the next, until Enter or Esc; off, the tool ends with one wall"><input type="checkbox" id="wall-chain" checked> Chain</label></span>
   </div>
   <div class="ribbon" data-panel="run" hidden>
     <span class="ribgrp"><span class="ribttl">Room air</span>

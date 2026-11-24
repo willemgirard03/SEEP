@@ -154,11 +154,13 @@ export function createLayout(opts) {
   /* ---- the list a + opens ---- */
   let menu = null;
   const closeMenu = () => { if (menu) { menu.remove(); menu = null; } };
-  function openMenu(btn, onPick) {
+  // items: [[key, label, group?]] (the kinds, by default); onPick(key)
+  function openMenu(btn, onPick, items = Object.entries(kinds)) {
     closeMenu();
     const r = btn.getBoundingClientRect();
     menu = document.createElement('div'); menu.className = 'vmenu';
-    menu.innerHTML = '<p>Add a view</p>' + Object.entries(kinds).map(([k, l]) => `<button type="button" data-add="${k}">${esc(l)}</button>`).join('');
+    let grp = null;
+    menu.innerHTML = '<p>Add a view</p>' + items.map(([k, l, g]) => { const h = g && g !== grp ? `<p class="vmsub">${esc(g)}</p>` : ''; grp = g || grp; return h + `<button type="button" data-add="${esc(k)}">${esc(l)}</button>`; }).join('');
     Object.assign(menu.style, { left: Math.round(r.left + r.width / 2 + scrollX) + 'px', top: Math.round(r.bottom + 4 + scrollY) + 'px' });
     document.body.appendChild(menu);
     // kept on screen: above the + when there is no room under it, and clear of the sides
@@ -166,6 +168,7 @@ export function createLayout(opts) {
     if (r.bottom + 4 + h > innerHeight - 8) menu.style.top = Math.round(Math.max(8, r.top - 4 - h) + scrollY) + 'px';
     const left = menu.getBoundingClientRect().left;
     if (left + w > innerWidth - 8) menu.style.left = Math.round(parseFloat(menu.style.left) - (left + w - innerWidth + 8)) + 'px';
+    if (left < 8) menu.style.left = Math.round(parseFloat(menu.style.left) + (8 - left)) + 'px';
     menu.addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (b) { closeMenu(); onPick(b.dataset.add); } });
   }
   host.addEventListener('click', e => {
@@ -183,6 +186,54 @@ export function createLayout(opts) {
   });
   document.addEventListener('pointerdown', e => { if (menu && !menu.contains(e.target) && !e.target.closest('.vplus')) closeMenu(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+
+  /* ---- a new view placed with the pointer: a white box follows it, the place it would go shows as a
+     moved view's does, and a click puts it there (Esc: none) ---- */
+  let placing = null;
+  function place(label, makeIt) {
+    endPlace();
+    const ghost = document.createElement('div');
+    ghost.className = 'vghost'; ghost.textContent = label;
+    document.body.appendChild(ghost);
+    placing = { ghost, makeIt, t: null };
+    document.body.classList.add('placingview');
+  }
+  // where a new view would go for the pointer: as a moved view's, but over a view's middle beside it, on
+  // the side the pointer is (a new view swaps with none)
+  function placeAt(e) {
+    const t = dropAt(e.clientX, e.clientY, null);
+    if (!t || t.kind !== 'swap') return t;
+    const vr = t.view.getBoundingClientRect(), before = e.clientX < vr.left + vr.width / 2;
+    return { kind: 'col', view: t.view, side: before ? 'before' : 'after', rect: [before ? vr.left - 4 : vr.right - 4, vr.top, 8, vr.height] };
+  }
+  function endPlace() {
+    if (!placing) return;
+    placing.ghost.remove(); tgt.hidden = true; placing = null;
+    document.body.classList.remove('placingview');
+  }
+  addEventListener('pointermove', e => {
+    if (!placing) return;
+    // beside the pointer, on whichever side keeps it on the screen
+    const gw = placing.ghost.offsetWidth, gh = placing.ghost.offsetHeight;
+    Object.assign(placing.ghost.style, { left: (e.clientX + 14 + gw > innerWidth - 4 ? e.clientX - 14 - gw : e.clientX + 14) + 'px', top: (e.clientY + 14 + gh > innerHeight - 4 ? e.clientY - 14 - gh : e.clientY + 14) + 'px' });
+    const t = placing.t = placeAt(e);
+    if (!t) { tgt.hidden = true; return; }
+    const [l, tp, w, h] = t.rect;
+    Object.assign(tgt.style, { left: l + scrollX + 'px', top: tp + scrollY + 'px', width: w + 'px', height: h + 'px' });
+    tgt.className = 'droptarget ' + t.kind; tgt.hidden = false;
+  });
+  addEventListener('pointerdown', e => {
+    if (!placing || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const p = placing, t = placeAt(e) || (rowsOf().length ? null : 'none');
+    endPlace();
+    if (!t) return; // nowhere to go: nothing made
+    const inst = p.makeIt();
+    if (t === 'none') { const row = newRow(); row.appendChild(inst.el); host.appendChild(row); margins(); }
+    else drop(t, inst.el);
+    save(); onChange(inst);
+  }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && placing) { e.stopImmediatePropagation(); endPlace(); } }, true);
 
   /* ---- where a dragged view would go ---- */
   function dropAt(x, y, dragged) {
@@ -313,7 +364,7 @@ export function createLayout(opts) {
     const s = e.target.closest('.vtype');
     if (s && opts.onSwitch) opts.onSwitch(s.closest('.view'), s.value);
   });
-  return { build, save, margins, switchKind, take, put, views: () => [...host.querySelectorAll('.view')] };
+  return { build, save, margins, switchKind, take, put, place, menu: openMenu, views: () => [...host.querySelectorAll('.view')] };
 }
 
 /* ---------- full screen ---------- */

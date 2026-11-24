@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { importEpJSON, MODEL_VERSION } from '../src/model/import-epjson.js';
 import { exportEpJSON, serializeEpJSON } from '../src/model/export-epjson.js';
-import { FS_IN, FS_OUT } from './views.js';
 import { frameOf } from './sections.js';
 import { View3D, fade, TYPE_COLORS, PROBLEM, OPEN_WINDOW, zoneColor, pressureColor, NO_PRESSURE, co2Color, CO2_SCALE, peopleColor } from './view3d.js';
 import { footprintAxis, toAirflowNetwork } from '../src/model/airflow-network.js';
@@ -322,7 +321,8 @@ const tools = new ModelTools(view, {
     $('merge-multi-l').hidden = tool !== 'merge' && tool !== 'mergefaces';
     $('draw-zone').setAttribute('aria-pressed', String(tool === 'room'));
     $('path-smooth-l').hidden = tool !== 'path';
-    wallTab(tool === 'wall');
+    wallTab(tool === 'wall' && !!massing);
+    queueMicrotask(placeToolset);
     if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[asked] || TOOL_COMMAND[tool]); }
   },
 });
@@ -2216,17 +2216,8 @@ $('projection').addEventListener('click', (e) => {
   for (const b of $('projection').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b === e.target));
   view.setProjection(mode);
 });
-// Full screen: the view fills the window; Esc or the button again leaves it.
-function setFull(on) {
-  $('view3d').classList.toggle('full', on);
-  document.body.classList.toggle('hasfull', on);
-  $('full').title = on ? 'Leave full screen' : 'Full screen';
-  $('full').innerHTML = on ? FS_OUT : FS_IN;
-  $('full').setAttribute('aria-label', $('full').title);
-  view.resize();
-}
-$('full').addEventListener('click', () => setFull(!$('view3d').classList.contains('full')));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('view3d').classList.contains('full')) setFull(false); });
+// Full screen: the view over the others (the workspace's, as every view's); Esc or the button again leaves it.
+$('full').addEventListener('click', () => ws.toggleFull($('view3d')));
 // A figure beside a slider can be typed over: a click turns it into a box; Enter or leaving the box
 // sets the slider (within its range) as if dragged, Esc cancels. parse(text) gives the slider's value
 // or null when the text cannot be read.
@@ -3508,10 +3499,13 @@ const namedViews = () => viewsHost().views || [];
 const planeById = (id) => (id === null || id === undefined ? null : view.sections.planes.find((p) => p.id === id) || null);
 const ws = workspace({
   host: document.querySelector('main#results > .views'), view3dEl: $('view3d'), view,
+  // Model details: a view (its content moved out of the old fold under the views)
+  detailsEl: (() => { const d = $('details'), sec = d.querySelector('section'); d.hidden = true; d.open = true; return sec; })(),
   views: namedViews,
   levels: () => levelsNow(),
   planeOf: (id) => planeById(namedViews().find((v) => v.id === id)?.plane),
   onCut3d: cut3d,
+  setCut: (id, cut) => viewsChange((x) => { const v = x.views.find((y) => y.id === id); if (v) v.cut = cut; }, `plan cut ${fmt(cut, 2)} m above its level`),
   // a view's Air: the clipping plane linked to it (made, if it has none), its settings in the pop-up;
   // the view shows that plane's own cut of the air
   onAirSettings: (id, button, host) => {
@@ -3652,10 +3646,27 @@ function freeWallSolids() {
     return { id: w.id, a, b, z0: massing.levels[w.base].z, z1: massing.levels[w.top].z, t, off };
   });
 }
-// The Place wall tab: shown while Draw wall is on, its lists filled from the model.
-let ribBefore = 'model';
+// The active tool's settings: a bar at the top of the active view (the view last pressed), not a tab of
+// the ribbon: the wall's assembly, levels, location line and chaining for Wall; a tool's options (a
+// path's smoothness, Align's and the merges' Multiple, Keep seams). Enter or Esc finishes a tool.
+const toolset = document.createElement('div');
+toolset.className = 'vtoolset';
+toolset.hidden = true;
+const wallGroup = document.querySelector('[data-panel="wall"] .ribgrp');
+wallGroup.hidden = true;
+toolset.append(wallGroup, ...['path-smooth-l', 'align-multi-l', 'merge-multi-l', 'keep-seams-l'].map((id) => $(id)));
+$('viewer').appendChild(toolset); // in the page from the start (its controls are looked up by id)
+function placeToolset() {
+  const on = !!tools.tool && [...toolset.children].some((c) => !c.hidden);
+  toolset.hidden = !on;
+  if (!on) return;
+  const el = ws.active() || $('view3d'), into = el === $('view3d') ? $('viewer') : el.querySelector('.vhost');
+  if (into && toolset.parentElement !== into) into.appendChild(toolset);
+}
+document.addEventListener('pointerdown', () => { if (tools.tool) queueMicrotask(placeToolset); }, true);
+// Wall's settings filled from the model while it is on
 function wallTab(on) {
-  const tab = document.querySelector('.ribtabs [data-rib="wall"]');
+  wallGroup.hidden = !on;
   if (on) {
     const ep = model.epjson, cur = $('wall-asm').value || 'Generic Exterior Wall';
     const walls = Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED') && !constructionProperties(ep, n)?.glazing && !/slab|floor|roof/i.test(n)).sort();
@@ -3663,13 +3674,6 @@ function wallTab(on) {
     const lv = massing.levels, b = Math.min(Number($('wall-base').value) || 0, lv.length - 2);
     $('wall-base').innerHTML = lv.slice(0, -1).map((l, L) => `<option value="${L}"${L === b ? ' selected' : ''}>${esc(l.name)}</option>`).join('');
     fillTop();
-    ribBefore = document.querySelector('.ribtabs [aria-selected=true]')?.dataset.rib || 'model';
-    if (ribBefore === 'wall') ribBefore = 'model';
-    tab.hidden = false;
-    ribbon('wall');
-  } else if (!tab.hidden) {
-    tab.hidden = true;
-    ribbon(ribBefore);
   }
 }
 function fillTop() {
@@ -3677,7 +3681,6 @@ function fillTop() {
   $('wall-top').innerHTML = lv.map((l, L) => (L > b ? `<option value="${L}"${L === Math.min(t, lv.length - 1) ? ' selected' : ''}>${esc(l.name)}</option>` : '')).join('');
 }
 $('wall-base').addEventListener('change', fillTop);
-$('wall-done').addEventListener('click', () => tools.stop());
 function openView(id) { ws.open(id); }
 // The named views changed: the workspace's lists, and each plan linked to a plane moves its plane.
 function viewsChanged() {
@@ -3775,10 +3778,22 @@ function planesMoved() {
 // a plane's frame in model coordinates, for a section view to keep
 const frameRecord = (p) => { const o3 = view.origin || [0, 0, 0]; return { o: [p.o.x + o3[0], p.o.y + o3[1], p.o.z + o3[2]], q: p.q.toArray(), b: [...p.b], flip: !!p.flip }; };
 // Cut 3D here: the view's linked plane picked, or a plane made at its cut and linked to it.
-function cut3d(id) {
+// Cut in 3D, ticked (on) or not, on a view: its linked plane switched on or off (kept, with its air
+// settings), or made where there is none; with on undefined (the view's Air), made or picked.
+function cut3d(id, on) {
   const v = namedViews().find((x) => x.id === id), had = planeById(v?.plane);
   if (!v) return;
+  if (had && on !== undefined) {
+    if (had.off === !on) return;
+    const before = view.sections.state();
+    had.off = !on;
+    view.sections.changed();
+    view.sections.commit(before, `${had.name} ${on ? 'cutting' : 'not cutting'} the 3D view`);
+    showInfo(current());
+    return;
+  }
   if (had) { view.sections.select(had); return; }
+  if (on === false) return;
   const o3 = view.origin || [0, 0, 0];
   let p;
   if (v.kind === 'plan') {

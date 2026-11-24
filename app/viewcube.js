@@ -1,9 +1,9 @@
 // A view cube in the 3D view's top right corner, as in Revit: it turns with the camera, and a click on
 // one of its faces, edges or corners turns the camera to look from that side (6 faces, 12 edges,
-// 8 corners). The cube stands square to the building: its front looks along the building's north (its
-// walls' axis nearest true north), so Front looks straight at the building's face. The ring under it
-// marks the building's north in orange and true north in black; a click on either turns the view so
-// it points up the screen. Dragged sideways, the ring turns the view about the upright through what it
+// 8 corners). The ring under it marks the building's north (its walls' axis nearest true north) in
+// orange and true north in black; a click on either chooses that north: the view turns so it points up
+// the screen, and the cube turns to stand square to it, so with the building's north chosen Front looks
+// straight at the building's face. The level marks in 3D follow the north chosen too. Dragged sideways, the ring turns the view about the upright through what it
 // looks at.
 
 import * as THREE from 'three';
@@ -219,12 +219,18 @@ export class ViewCube {
 
   // The norths, in degrees anticlockwise from the model's +y axis: true north, and the building's
   // (its walls' axis nearest true north; null when it has none). The ring's arrow marks true north.
-  // The cube turns to stand square to the building; the true north arrow sits at its angle from it.
   setNorth(trueDeg, buildingDeg = null) {
     this.norths = { true: trueDeg, building: buildingDeg ?? trueDeg };
-    this.cube.rotation.z = THREE.MathUtils.degToRad(this.norths.building);
-    this.north.rotation.z = THREE.MathUtils.degToRad(trueDeg - this.norths.building);
+    this.align();
     this.render();
+  }
+  // The cube square to the north chosen; each north's arrow at its angle from it.
+  align() {
+    if (!this.norths) return;
+    const sel = this.norths[this.northUp || 'true'] ?? 0, r = THREE.MathUtils.degToRad;
+    this.cube.rotation.z = r(sel);
+    this.north.rotation.z = r(this.norths.true - sel);
+    this.bldN.rotation.z = r(this.norths.building - sel);
   }
   // A north as a horizontal unit vector in the model's axes.
   northVec(which = 'true') {
@@ -235,6 +241,8 @@ export class ViewCube {
   // (from the side, it is straight ahead; from above, at the top of the view).
   orientNorth(which) {
     this.northUp = which;
+    this.align();
+    this.onNorth?.(which);
     const v = this.view, n = this.northVec(which), f = v.controls.target.clone().sub(v.camera.position);
     f.z = 0;
     if (f.lengthSq() < 1e-8) f.copy(v.camera.up).setZ(0); // from straight above: the screen's up

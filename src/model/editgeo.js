@@ -268,7 +268,26 @@ function glazingByZone(ep) {
 }
 // Before an edit: each zone's glazing, and every surface's corners as they were.
 function begin(ep) {
-  return { glazing: glazingByZone(ep), verts: new Map(surfacesIn(ep).map(([n, o]) => [n, JSON.stringify(o.vertices)])) };
+  return { glazing: glazingByZone(ep), verts: new Map(surfacesIn(ep).map(([n, o]) => [n, JSON.stringify(o.vertices)])), open: openZones(ep) };
+}
+// The zones not closed: an edge of one of its surfaces (split where another of its corners lies on it)
+// not used by exactly two of them.
+export function openZones(ep) {
+  const by = new Map();
+  for (const t of allSurfaces(ep)) { if (!by.has(t.zone)) by.set(t.zone, []); by.get(t.zone).push(t.pts); }
+  const out = new Set(), key = (p) => p.map((x) => x.toFixed(3)).join(',');
+  for (const [zone, polys] of by) {
+    const pts = polys.flat(), edges = new Map();
+    for (const P of polys) P.forEach((a, i) => {
+      const b = P[(i + 1) % P.length], d = sub(b, a), L2 = dot(d, d);
+      if (L2 < 1e-12) return;
+      const on = pts.map((p) => [dot(sub(p, a), d) / L2, p]).filter(([k, p]) => k > 1e-6 && k < 1 - 1e-6 && Math.hypot(...sub(p, [a[0] + d[0] * k, a[1] + d[1] * k, a[2] + d[2] * k])) < 0.005).sort((x, y) => x[0] - y[0]);
+      const chain = [a, ...on.map((x) => x[1]), b];
+      for (let k = 0; k + 1 < chain.length; k++) { const ka = key(chain[k]), kb = key(chain[k + 1]); if (ka !== kb) { const e = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`; edges.set(e, (edges.get(e) || 0) + 1); } }
+    });
+    if ([...edges.values()].some((n) => n !== 2)) out.add(zone);
+  }
+  return out;
 }
 // The corners of the surfaces an edit made or moved, put exactly on the corners near them (within
 // 3 mm: one corner reached two ways, a hair apart): first those of the surfaces it left alone, then
@@ -297,6 +316,9 @@ function finish(tx, before, from = {}) {
   weld(tx, before.verts);
   rematch(tx);
   weld(tx, before.verts);
+  // an edit that would leave a zone open (its surfaces not meeting) is not made
+  const opened = [...openZones(tx.epjson)].filter((z) => !before.open.has(z));
+  if (opened.length) throw new Error(`That would leave ${opened.join(', ')} not closed (its surfaces would not meet), so it is not made.`);
   const ep = tx.epjson, T = 'ZoneVentilation:WindandStackOpenArea', after = glazingByZone(ep);
   for (const [name, v] of Object.entries(ep[T] || {})) {
     const z = v.zone_or_space_name, was = before.glazing[from[z] ?? z];
@@ -609,10 +631,94 @@ export function moveCorner(tx, model, from, to, z = null) {
   const standing = (zn) => z === null || (span.get(zn)[0] <= z + 1e-6 && span.get(zn)[1] > z + 1e-6);
   const own = new Set(list.filter((t) => Math.abs(t.n[2]) < 0.95 && t.pts.filter(at).length >= 2 && standing(t.zone)).map((t) => t.zone));
   if (z !== null && !own.size) return false;
+  // the corner where it lies on an edge of a moving zone's surface without being one of its corners (a
+  // floor running straight past it, say): made a corner of it there, so it moves too
+  const hs = [...new Set(list.filter((t) => !own.size || own.has(t.zone)).flatMap((t) => t.pts.filter(at).map((p) => +p[2].toFixed(4))))];
+  for (const t of list) {
+    if ((own.size && !own.has(t.zone)) || t.pts.some(at)) continue;
+    const out = [];
+    let put = false;
+    t.pts.forEach((a, i) => {
+      out.push(a);
+      const b = t.pts[(i + 1) % t.pts.length], d = sub(b, a), L2 = dot(d, d);
+      if (L2 < 1e-12) return;
+      for (const h of hs) {
+        const P = [from[0], from[1], h], k = dot(sub(P, a), d) / L2;
+        if (k <= 1e-4 || k >= 1 - 1e-4) continue;
+        if (Math.hypot(...sub(P, [a[0] + d[0] * k, a[1] + d[1] * k, a[2] + d[2] * k])) < 0.005) { out.push([from[0], from[1], a[2] + d[2] * k]); put = true; }
+      }
+    });
+    if (put) t.pts = out;
+  }
+  // on each edge running from a corner that moves, the other corners lying along it (other rooms meeting
+  // that line) made corners of it too, so the edge pivots only up to the nearest of them
+  const every = list.flatMap((t) => t.pts);
+  const keepAlong = (moves, which) => {
+    for (const t of list) {
+      if (!which(t) || !t.pts.some(moves)) continue;
+      const out = [];
+      t.pts.forEach((a, i) => {
+        out.push(a);
+        const b = t.pts[(i + 1) % t.pts.length];
+        if (!moves(a) && !moves(b)) return;
+        const d = sub(b, a), L2 = dot(d, d);
+        if (L2 < 1e-12) return;
+        const on = every.map((q) => [dot(sub(q, a), d) / L2, q]).filter(([k, q]) => k > 1e-4 && k < 1 - 1e-4 && Math.hypot(...sub(q, [a[0] + d[0] * k, a[1] + d[1] * k, a[2] + d[2] * k])) < 0.005)
+          .sort((x, y) => x[0] - y[0]).filter(([k], j, arr) => !j || k - arr[j - 1][0] > 1e-6);
+        for (const [k] of on) out.push([a[0] + d[0] * k, a[1] + d[1] * k, a[2] + d[2] * k]);
+      });
+      t.pts = out;
+    }
+  };
+  keepAlong(at, (t) => !own.size || own.has(t.zone));
+  // a corner on a sloping surface (a partition's top meeting a pitched roof part way up) takes the
+  // slope's height at its new place, so the slope stays a plane; every corner there at that height
+  // goes to it alike. Where two slopes meet (a ridge or hip) they must agree, else it cannot move.
+  const moving = (t) => t.pts.some(at) && (!own.size || own.has(t.zone)), slopeZ = new Map(), hk = (h) => h.toFixed(3);
+  for (const t of list) {
+    if (!moving(t) || !(Math.abs(t.n[2]) > 0.05 && Math.abs(t.n[2]) < 0.99)) continue;
+    for (const p of t.pts) {
+      if (!at(p)) continue;
+      const zz = (t.d - t.n[0] * to[0] - t.n[1] * to[1]) / t.n[2], was = slopeZ.get(hk(p[2]));
+      if (was !== undefined && Math.abs(was - zz) > 0.01) throw new Error('Two slopes meet at this corner (a ridge or hip): it can only move along where they meet.');
+      slopeZ.set(hk(p[2]), zz);
+    }
+  }
+  const zTo = (p) => slopeZ.get(hk(p[2])) ?? p[2];
+  // a wall turned about its other end: the corners part way along its top (where it crosses a ridge,
+  // or a slope's edge) go with it - onto the turned wall's line, on the slope they lie on, or where the
+  // ridge (two slopes) meets the turned wall
+  const sloped = list.filter((t) => Math.abs(t.n[2]) > 0.05); // roofs and floors: sloping or level
+  const same3 = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < TOL, dep = [];
+  for (const t of list) {
+    if (!moving(t) || Math.abs(t.n[2]) >= 0.05) continue;
+    const fixed = t.pts.find((p) => !at(p));
+    if (!fixed) continue;
+    const A = [fixed[0], fixed[1]], F = [from[0] - A[0], from[1] - A[1]], L2 = F[0] ** 2 + F[1] ** 2, w = norm([-(to[1] - A[1]), to[0] - A[0], 0]);
+    if (L2 < 1e-9) continue;
+    for (const p of t.pts) {
+      if (at(p) || dep.some(([q]) => same3(q, p))) continue;
+      const tt = ((p[0] - A[0]) * F[0] + (p[1] - A[1]) * F[1]) / L2;
+      if (tt <= 1e-3 || tt >= 1 - 1e-3) continue;
+      const planes = [];
+      for (const r of sloped) if (r.pts.some((q) => same3(q, p)) && !planes.some((x) => dot(x.n, r.n) > 1 - 1e-4)) planes.push(r);
+      let q = [A[0] + (to[0] - A[0]) * tt, A[1] + (to[1] - A[1]) * tt, p[2]];
+      if (planes.length === 1) q[2] = (planes[0].d - planes[0].n[0] * q[0] - planes[0].n[1] * q[1]) / planes[0].n[2];
+      else if (planes.length >= 2) {
+        const r = cross(planes[0].n, planes[1].n), wr = dot(w, r);
+        if (Math.abs(wr) < 1e-6) throw new Error('The wall would run along the ridge: it cannot turn that way.');
+        const k = dot(w, [A[0] - p[0], A[1] - p[1], 0]) / wr;
+        q = [p[0] + r[0] * k, p[1] + r[1] * k, p[2] + r[2] * k];
+      }
+      dep.push([p, q]);
+    }
+  }
+  const depOf = (p) => dep.find(([q]) => same3(q, p))?.[1];
+  keepAlong((p) => !!depOf(p), () => true);
   const zones = new Set();
   for (const t of list) {
-    if (!t.pts.some(at) || (own.size && !own.has(t.zone))) continue;
-    const moved = t.pts.map((p) => (at(p) ? [to[0], to[1], p[2]] : p));
+    if (!moving(t) && !t.pts.some((p) => depOf(p))) continue;
+    const moved = t.pts.map((p) => (at(p) && moving(t) ? [to[0], to[1], zTo(p)] : depOf(p) || p));
     if (bend(moved) > 0.01) throw new Error(`${t.name} would bend out of its plane: a sloping surface's corner cannot move that way.`);
     if (Math.abs(ringArea(moved.map((p) => to2(axesOf(unitNormal(moved)), p)))) < MIN_AREA) throw new Error(`${t.name} would fold away.`);
     // windows on a wall turned: kept at their distance from the wall's other (fixed) end

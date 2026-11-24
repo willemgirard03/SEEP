@@ -373,8 +373,8 @@ body.moving, body.moving *{cursor:grabbing !important; user-select:none}
 .vtype{width:auto; margin:0; padding:2px 4px; font-size:13px; font-family:var(--cond); font-weight:600; color:var(--ink); border:1px solid transparent; border-radius:2px; background:transparent}
 .vtype:hover{border-color:var(--rule)}
 .vbarrow>.vbtns{position:absolute; right:10px; top:7px; display:inline-flex; gap:4px; background:var(--panel)}
-.info{width:20px; height:20px; border-radius:50%; border:1px solid var(--ink3); background:var(--panel); color:var(--ink2); font-family:Georgia, serif; font-style:italic; font-weight:700; font-size:12px; line-height:1; padding:0; cursor:pointer}
-.info:hover,.info[aria-expanded=true]{border-color:var(--glass); color:var(--glass)}
+button.info{width:20px; height:20px; border-radius:50%; border:1px solid var(--ink3); background:var(--panel); color:var(--ink2); font-family:Georgia, serif; font-style:italic; font-weight:700; font-size:12px; line-height:1; padding:0; cursor:pointer}
+button.info:hover,button.info[aria-expanded=true]{border-color:var(--glass); color:var(--glass)}
 .infopop{position:absolute; top:calc(100% + 4px); right:10px; width:min(380px, 90%); z-index:45; background:var(--panel); border:1px solid var(--rule); box-shadow:0 6px 18px rgba(0,0,0,.12); padding:10px 13px; font-size:12.5px; color:var(--ink2)}
 .infopop h4{margin:0 0 6px; font-size:14px; color:var(--ink)}
 .infopop p{margin:0 0 7px}
@@ -546,3 +546,27 @@ body.imp .mtools [data-tool]:not([data-tool=wall]):not([data-tool=split]):not([d
 .ztabs button{font:inherit; font-size:11px; padding:3px 8px; border:0; border-bottom:2px solid transparent; background:none; color:var(--ink3); cursor:pointer; margin-bottom:-1px}
 .ztabs button[aria-selected="true"]{color:var(--ink); border-bottom-color:var(--glass); font-weight:600}
 .ztabs button:hover{color:var(--glass)}
+/* the views' tabs under them (workspace.js renderTabs), as Rhino's viewport tabs */
+main#results>.vtabs{flex:none; display:flex; align-items:stretch; gap:0; border-top:1px solid var(--rule); background:var(--panel); padding:0 10px; overflow-x:auto}
+.vtabs button{font:inherit; font-size:12.5px; padding:5px 14px; border:0; border-right:1px solid var(--rule2); background:none; color:var(--ink2); cursor:pointer; white-space:nowrap; border-top:2px solid transparent; margin-top:-1px}
+.vtabs button.act{color:var(--ink)}
+.vtabs button[aria-selected="true"]{border-top-color:var(--active, #1FA39A); color:var(--ink); font-weight:600; background:#fff}
+.vtabs button:hover{color:var(--glass)}
+.vtabs .vtabplus{font-family:var(--mono); font-size:14px; padding:4px 12px; color:var(--ink3)}
+/* the active view, outlined where there are several; one view alone: no scrolling, no full screen */
+main#results>.views:not(.single) .view.active{outline:2px solid var(--active, #1FA39A); outline-offset:-2px}
+main#results>.views.single{overflow:hidden}
+main#results>.views.single [data-vfull], main#results>.views.single #full{display:none}
+/* a new view being placed: a white box following the pointer */
+.vghost{position:fixed; z-index:90; width:170px; height:104px; background:#fff; border:1px solid var(--rule); box-shadow:0 4px 14px rgba(0,0,0,.16); pointer-events:none; display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--ink2); border-radius:3px}
+body.placingview, body.placingview *{cursor:copy !important}
+.vmenu .vmsub{margin:6px 0 2px; font-size:10.5px; color:var(--ink3); text-transform:uppercase; letter-spacing:.04em}
+/* Model details as a view */
+.vhost.vdetails{flex:1; min-height:0; overflow:auto; padding:6px 20px 20px; background:var(--panel)}
+.vhost.vdetails h2{font-size:15px; margin:18px 0 6px}
+/* the active tool's settings at the top of the active view */
+.vtoolset{position:absolute; top:8px; left:8px; z-index:7; display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; max-width:calc(100% - 70px); padding:4px 10px; background:var(--panel); border:1px solid var(--rule); border-radius:4px; box-shadow:0 2px 8px rgba(0,0,0,.08); font-size:12px}
+.vtoolset[hidden]{display:none}
+.vtoolset .ribgrp{border-left:0; padding:0; gap:6px 10px}
+.vtoolset .ribgrp[hidden]{display:none}
+.vtoolset .ribttl{font-size:10.5px}

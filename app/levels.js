@@ -147,11 +147,13 @@ export class LevelEdits {
   render() {
     const m = this.massing(), L = this.selected;
     if (!m || L === null) { this.pop.hidden = true; return; }
-    const next = m.levels[L + 1], imp = !!m.imported;
+    // its name, height and storey height are on the level's line in the drawings; the pop-up holds only
+    // what has no place there: a massing's storey rows (an imported model's level has none: no pop-up)
+    const next = m.levels[L + 1];
+    if (m.imported) { this.pop.hidden = true; return; }
     this.pop.innerHTML = `<div class="pophd" title="Drag to move"><span class="popttl">${esc(lvName(m, L))}</span><span class="popbtns"><button type="button" data-lvclose title="Close; Esc lets go of the level">×</button></span></div>`
       + (this.note ? `<div class="poprow error-text">${esc(this.note)}</div>` : '')
-      + (next ? `<div class="poprow"><span class="tipped" title="Up to the next level: typed, every level above moves with it">Storey height</span> <input class="popnum" data-lvf="h" value="${fmt(next.z - m.levels[L].z)}"> m</div>` : '')
-      + (imp ? '' : `<div class="msub">${next ? 'Storey on it' : 'The top level'}</div>` + storeyRows(m, L));
+      + `<div class="msub">${next ? 'Storey on it' : 'The top level'}</div>` + storeyRows(m, L);
     this.note = null;
     this.pop.hidden = false;
     if (this.pinned) return;
@@ -175,10 +177,21 @@ export class LevelMarks3D {
     this.svg.addEventListener('pointerdown', (e) => this.down(e));
   }
   // where the markers run: the building's bottom edge nearest the eye, carried past its left end
+  // (square to the north chosen on the view cube: the building's footprint bounded along that north and
+  // across it)
   frame() {
     const v = this.view, box = v.sections?.box?.();
     if (!box || box.isEmpty()) return null;
-    const { min, max } = box, c = [[min.x, min.y], [max.x, min.y], [max.x, max.y], [min.x, max.y]];
+    const { min } = box, cube = v.cube, deg = cube?.norths?.[cube.northUp || 'true'] ?? 0, ang = (deg * Math.PI) / 180;
+    const ey = [-Math.sin(ang), Math.cos(ang)], ex = [ey[1], -ey[0]], o3 = v.origin || [0, 0, 0];
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const s of v.surfaces || []) for (const p of s.vertices) {
+      const px = p[0] - o3[0], py = p[1] - o3[1], u = px * ex[0] + py * ex[1], w = px * ey[0] + py * ey[1];
+      x0 = Math.min(x0, u); x1 = Math.max(x1, u); y0 = Math.min(y0, w); y1 = Math.max(y1, w);
+    }
+    if (!Number.isFinite(x0)) return null;
+    const at = (u, w) => [ex[0] * u + ey[0] * w, ex[1] * u + ey[1] * w];
+    const c = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
     const S = (p, z) => { const s = v.sections.screen(new THREE.Vector3(p[0], p[1], z)); return [s.x, s.y]; };
     const z0 = min.z, sc = c.map((p) => S(p, z0));
     // the corner nearest the eye (lowest on screen), and of its two edges the longer on screen
