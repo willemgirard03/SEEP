@@ -11,8 +11,13 @@
 // roof reaches past the zones it covers (an overhang) it is a shading surface. There is no attic: the
 // roof only trims.
 //
-// Roofs are kept with a massing (m.roofs): { id, eave: [[x, y], ...], top: { line: [a, b] } or
-// { poly: [[x, y], ...] }, eaveL, topL (level indices) }, in the massing's own plan axes.
+// Roofs are kept with a massing (m.roofs): { id, eave: [[x, y], ...], ridge: { line: [a, b] } or
+// { poly: [[x, y], ...] }, base, top (level indices) }, in the massing's own plan axes. An imported
+// model's roofs are read from its roof surfaces (roofimp.js).
+//
+// A footprint is a plan outline ([[x, y], ...]) or a polygon-clipping geometry (polygons with holes, as
+// a zone whose floor rings a core); a roof piece over a footprint with a hole is split where a hole
+// would be (a surface has none).
 
 import pc from 'polygon-clipping';
 import { rematch } from './editgeo.js';
@@ -20,10 +25,10 @@ import { rematch } from './editgeo.js';
 const EPS = 1e-6;
 const ON = 0.02; // m: a ridge end this near the eave boundary stands on it (a gable)
 const sub2 = (a, b) => [a[0] - b[0], a[1] - b[1]];
-const ringArea = (R) => R.reduce((t, p, i) => { const q = R[(i + 1) % R.length]; return t + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
-const ccw = (P) => (ringArea(P) < 0 ? [...P].reverse() : P);
-const closed = (P) => [...P.map((p) => [p[0], p[1]]), [P[0][0], P[0][1]]];
-const open = (R) => R.slice(0, -1);
+export const ringArea = (R) => R.reduce((t, p, i) => { const q = R[(i + 1) % R.length]; return t + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
+export const ccw = (P) => (ringArea(P) < 0 ? [...P].reverse() : P);
+export const closed = (P) => [...P.map((p) => [p[0], p[1]]), [P[0][0], P[0][1]]];
+export const open = (R) => R.slice(0, -1);
 const segDist = (p, a, b) => { const d = sub2(b, a), L2 = d[0] ** 2 + d[1] ** 2 || 1, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / L2)); return Math.hypot(p[0] - a[0] - d[0] * t, p[1] - a[1] - d[1] * t); };
 // the plane through a polygon: { n (Newell's normal, unit), d } with n·p = d
 function planeOf(P) {
@@ -80,10 +85,22 @@ export function roofHeight(faces, q) {
   return z;
 }
 
-// How a plan polygon stands to the eave boundary: 'in', 'out' or 'part'.
+// a footprint as a polygon-clipping geometry, and its area (holes taken out)
+export const geomOf = (foot) => (typeof foot[0][0] === 'number' ? [[closed(foot)]] : foot);
+export const geomArea = (G) => G.reduce((t, P) => t + Math.abs(ringArea(open(P[0]))) - P.slice(1).reduce((h, H) => h + Math.abs(ringArea(open(H))), 0), 0);
+// A polygon with holes ([outer, ...holes], closed rings) as outlines with none: cut across each hole
+// (a line through it, upright in plan), again until none is left. Anticlockwise outlines, open.
+export function noHoles(P) {
+  if (P.length < 2) return Math.abs(ringArea(open(P[0]))) > 1e-6 ? [ccw(open(P[0]))] : [];
+  const xs = P[1].map((p) => p[0]), x = (Math.min(...xs) + Math.max(...xs)) / 2, ys = P[0].map((p) => p[1]), X = P[0].map((p) => p[0]);
+  const y0 = Math.min(...ys) - 1, y1 = Math.max(...ys) + 1, box = (a, b) => [[[a, y0], [b, y0], [b, y1], [a, y1], [a, y0]]];
+  return [...pc.intersection(P, box(Math.min(...X) - 1, x)), ...pc.intersection(P, box(x, Math.max(...X) + 1))].flatMap(noHoles);
+}
+
+// How a footprint stands to the eave boundary: 'in', 'out' or 'part'.
 export function coverOf(eave, foot) {
-  const A = Math.abs(ringArea(foot));
-  const inArea = pc.intersection([closed(foot)], [closed(eave)]).reduce((t, P) => t + Math.abs(ringArea(open(P[0]))), 0);
+  const G = geomOf(foot), A = geomArea(G);
+  const inArea = geomArea(pc.intersection(G, [closed(eave)]));
   if (inArea < 0.01) return 'out';
   if (A - inArea < Math.max(0.01, A * 1e-4)) return 'in';
   return 'part';
@@ -102,12 +119,11 @@ function clipHalf(P, a, c) {
 
 // The roof over a footprint, cut at a top height: [[x, y, z], ...] pieces, anticlockwise from above.
 export function roofOver(faces, foot, zTop) {
-  const out = [];
+  const out = [], G = geomOf(foot);
   for (const f of faces) {
     if (f.upright) continue;
     const { n, d } = f.plane, zAt = (p) => (d - n[0] * p[0] - n[1] * p[1]) / n[2];
-    for (const P of pc.intersection([closed(f.pts)], [closed(foot)])) {
-      const R = ccw(open(P[0]));
+    for (const R of pc.intersection([closed(f.pts)], G).flatMap(noHoles)) {
       if (Math.abs(ringArea(R)) < 1e-4) continue;
       // below the zone's top: the roof's slope; above it: flat at its top (split only where it crosses)
       const zs = R.map(zAt);
@@ -155,10 +171,26 @@ export function wallUnder(faces, W) {
 
 // ---------- in a model's .epJSON ----------
 
-const ptsOf = (o) => (o.vertices || []).map((v) => [v.vertex_x_coordinate, v.vertex_y_coordinate, v.vertex_z_coordinate]);
-const writeVerts = (o, P) => { o.number_of_vertices = P.length; o.vertices = P.map(([x, y, z]) => ({ vertex_x_coordinate: +x.toFixed(6), vertex_y_coordinate: +y.toFixed(6), vertex_z_coordinate: +z.toFixed(6) })); };
-const fenPts = (w) => { const P = []; for (let i = 1; w[`vertex_${i}_x_coordinate`] !== undefined; i++) P.push([w[`vertex_${i}_x_coordinate`], w[`vertex_${i}_y_coordinate`], w[`vertex_${i}_z_coordinate`]]); return P; };
-function inside3(W, q) {
+// The roof past the footprints it covers (an overhang): shading surfaces named `${prefix} 1`, 2, ...
+export function overhang(tx, faces, covered, prefix) {
+  let k = 0;
+  for (const f of faces) {
+    if (f.upright) continue;
+    const rest = covered.length ? pc.difference([closed(f.pts)], ...covered) : [[closed(f.pts)]];
+    const { n, d } = f.plane;
+    for (const R of rest.flatMap(noHoles)) {
+      if (Math.abs(ringArea(R)) < 0.05) continue;
+      let name = `${prefix} ${++k}`;
+      while (tx.epjson['Shading:Building:Detailed']?.[name]) name = `${prefix} ${++k}`;
+      writeVerts(tx.get('Shading:Building:Detailed', name, true), R.map((p) => [p[0], p[1], (d - n[0] * p[0] - n[1] * p[1]) / n[2]]));
+    }
+  }
+}
+
+export const ptsOf = (o) => (o.vertices || []).map((v) => [v.vertex_x_coordinate, v.vertex_y_coordinate, v.vertex_z_coordinate]);
+export const writeVerts = (o, P) => { o.number_of_vertices = P.length; o.vertices = P.map(([x, y, z]) => ({ vertex_x_coordinate: +x.toFixed(6), vertex_y_coordinate: +y.toFixed(6), vertex_z_coordinate: +z.toFixed(6) })); };
+export const fenPts = (w) => { const P = []; for (let i = 1; w[`vertex_${i}_x_coordinate`] !== undefined; i++) P.push([w[`vertex_${i}_x_coordinate`], w[`vertex_${i}_y_coordinate`], w[`vertex_${i}_z_coordinate`]]); return P; };
+export function inside3(W, q) {
   // a point on an upright polygon's plane, in it (its horizontal direction and height)
   const A = W[0], far = W.reduce((b, p) => (Math.hypot(p[0] - A[0], p[1] - A[1]) > Math.hypot(b[0] - A[0], b[1] - A[1]) ? p : b), A), L = Math.hypot(far[0] - A[0], far[1] - A[1]) || 1;
   const u = [(far[0] - A[0]) / L, (far[1] - A[1]) / L], f = (p) => [(p[0] - A[0]) * u[0] + (p[1] - A[1]) * u[1], p[2]];
@@ -212,19 +244,7 @@ export function applyRoofs(tx, roofs, zones) {
       if (Z) Z.volume = 'Autocalculate';
     }
     // the overhang: the roof past the zones it covers, a shading surface
-    const covered = zones.filter((z) => cut.includes(z.name)).map((z) => [closed(ccw(z.foot))]);
-    let k = 0;
-    for (const f of r.faces) {
-      if (f.upright) continue;
-      const rest = covered.length ? pc.difference([closed(f.pts)], ...covered) : [[closed(f.pts)]];
-      const { n, d } = f.plane;
-      for (const P of rest) {
-        const R = ccw(open(P[0]));
-        if (Math.abs(ringArea(R)) < 0.05) continue;
-        const o = tx.get('Shading:Building:Detailed', `Roof ${r.id} overhang ${++k}`, true);
-        writeVerts(o, R.map((p) => [p[0], p[1], (d - n[0] * p[0] - n[1] * p[1]) / n[2]]));
-      }
-    }
+    overhang(tx, r.faces, zones.filter((z) => cut.includes(z.name)).map((z) => geomOf(z.foot)), `Roof ${r.id} overhang`);
   }
   if (cut.length || roofs.length) rematch(tx);
   return cut;

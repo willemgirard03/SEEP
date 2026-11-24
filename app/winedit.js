@@ -166,7 +166,9 @@ export class WindowEditor {
     for (let i = 0, j = 3; i < 4; j = i++) {
       if ((c[i].y > m.y) !== (c[j].y > m.y) && m.x < ((c[j].x - c[i].x) * (m.y - c[i].y)) / (c[j].y - c[i].y) + c[i].x) inside = !inside;
     }
-    return inside ? { type: 'body' } : null;
+    // a window of an array: its glass dragged sets the array's pitch (massedit.js), not this
+    const sz = this.sizeOf(this.name);
+    return inside && (!sz || sz.free) ? { type: 'body' } : null;
   }
 
   wire() {

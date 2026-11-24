@@ -78,6 +78,9 @@
     <span class="ribgrp"><span class="ribttl">Roof</span>
       <span class="barsel"><span class="tipped" title="The level the eaves are at: the zones on the plan's storey rising past it are cut to the roof">Eave</span><select id="roof-eave"></select></span>
       <span class="barsel"><span class="tipped" title="The level the ridge or deck is at">Ridge</span><select id="roof-top"></select></span>
+      <span class="seg mini" id="roof-draw"><button type="button" data-draw="line" aria-pressed="true" title="Line: click corners; with Chain on, each corner starts the next segment until Enter. A boundary closes when its segments make one loop">Line</button><button type="button" data-draw="rect" aria-pressed="false" title="Rectangle: click two opposite corners">Rectangle</button><button type="button" data-draw="walls" aria-pressed="false" title="Select walls: click walls to take their lines; Tab offers the loop of walls through the one under the pointer, a click takes it">Select walls</button></span>
+      <label class="chk" id="roof-chain-l" title="Each corner starts the next segment, until Enter; off, each segment is two clicks"><input type="checkbox" id="roof-chain" checked> Chain</label>
+      <span class="barsel" id="roof-part-l" hidden><span class="tipped" title="Which outline the clicks draw: the eave boundary, or the ridge (a line) or deck (a closed outline). Switch back and forth; Enter twice makes the roof">Drawing</span><select id="roof-part"><option value="eave">Eave</option><option value="ridge">Ridge</option></select></span>
     </span>
   </div>
   <div class="ribbon" data-panel="wall" hidden>

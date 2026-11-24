@@ -76,3 +76,47 @@ test('Align moves a roof edge; Delete puts the zones back; storeys shift its lev
   const md = importEpJSON(massingEpJSON(m));
   near(enclosedVolume(md.zones[zoneName(m, 1)].surfaces.map((s) => md.surfaces[s].vertices)), 20 * 10 * 3.5, 0.01);
 });
+
+// ---------- holes, and roofs of imported models (src/model/roofimp.js) ----------
+import { existsSync, readFileSync } from 'node:fs';
+import { edit } from '../src/model/edit.js';
+import { roofOver, noHoles } from '../src/model/roof.js';
+import { detectRoofs, retrimRoof } from '../src/model/roofimp.js';
+
+test('a footprint with a hole: the roof over it in pieces with none, the hole left out', () => {
+  const ring = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]], hole = [[4, 4], [4, 6], [6, 6], [6, 4], [4, 4]];
+  const pieces = noHoles([ring, hole]);
+  assert.ok(pieces.length >= 2);
+  near(pieces.reduce((t, R) => t + Math.abs(R.reduce((a, p, i) => { const q = R[(i + 1) % R.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) / 2), 0), 96, 1e-6);
+  const faces = roofFaces([[-1, -1], [11, -1], [11, 11], [-1, 11]], 3, { poly: [[4, 4], [6, 4], [6, 6], [4, 6]] }, 6);
+  for (const P of roofOver(faces, [[ring, hole]], Infinity)) assert.ok(P.every((p) => !(p[0] > 4.001 && p[0] < 5.999 && p[1] > 4.001 && p[1] < 5.999)));
+});
+
+const volOf = (ep, z) => { const md = importEpJSON(ep); return enclosedVolume(md.zones[z].surfaces.map((s) => md.surfaces[s].vertices)); };
+test('a roof drawn on an imported model cuts its zones as it would the massing they came from', () => {
+  const m = massing0(), ep = massingEpJSON(m), top = zoneName(m, 1);
+  edit(ep, (tx) => { assert.deepEqual(retrimRoof(tx, null, { eave: PLATE, ridge: { line: [[-10, 0], [10, 0]] }, z0: 3.5, z1: 7 }), [top]); });
+  assert.deepEqual([...openZones(ep)], []);
+  near(volOf(ep, top), 20 * 10 * 3.5 / 2, 0.01);
+  // read back as a roof, and edited: the ridge in from the ends (a hip), the zone following it
+  const [r] = detectRoofs(ep);
+  assert.ok(r.fits);
+  assert.deepEqual(r.zones, [top]);
+  edit(ep, (tx) => { retrimRoof(tx, r, { ...r, ridge: { line: [[-5, 0], [5, 0]] } }); });
+  assert.deepEqual([...openZones(ep)], []);
+  near(volOf(ep, top), 10 * 10 * 3.5 / 2 + 2 * (10 * 5 * 3.5 / 3), 0.01);
+});
+
+const EMM = new URL('../../Example 02/Results/2226_Emmenweid.epJSON', import.meta.url);
+test('Emmenweid: its hip roof and deck read as one loft, made again unchanged', { skip: !existsSync(EMM) && 'Example 02 is not on this computer' }, () => {
+  const ep = JSON.parse(readFileSync(EMM, 'utf8')), roofs = detectRoofs(ep);
+  assert.equal(roofs.length, 1);
+  const [r] = roofs;
+  assert.ok(r.fits);
+  assert.ok(r.ridge.poly);
+  near(r.z0, 8, 1e-6); near(r.z1, 12, 1e-6);
+  const before = Object.fromEntries(r.zones.map((z) => [z, volOf(ep, z)]));
+  edit(ep, (tx) => { retrimRoof(tx, r, r); });
+  assert.deepEqual([...openZones(ep)], []);
+  for (const z of r.zones) near(volOf(ep, z), before[z], 0.05);
+});

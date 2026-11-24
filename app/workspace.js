@@ -431,7 +431,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       }, { passive: false });
       h.addEventListener('contextmenu', (e) => e.preventDefault());
       h.addEventListener('pointerdown', (e) => {
-        if (!this.cam || e.target.closest('.vfloat, input')) return;
+        if (!this.cam || e.target.closest('.vfloat, .vtoolset, input, select, button')) return;
         if (e.button === 0) { this.editor?.down(e); return; }
         if (e.button !== 1 && e.button !== 2) return;
         e.preventDefault();

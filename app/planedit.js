@@ -237,6 +237,23 @@ export class PlanEdit {
     return z ? { kind: 'zone', name: z.name, item: z } : null;
   }
 
+  // The Window and Door tools' wall: the one whose cut, line or either face (inside or out) is nearest
+  // the pointer, within 14 px; windows, sashes and rooms are passed over. Of a wall between two rooms,
+  // the one on the pointer's side.
+  wallNear(e) {
+    const c = this.picks();
+    if (!c) return null;
+    const [x, y] = this.px(e), q = this.d.fromPx(x, y), T = (p) => this.d.toPx(...p);
+    let best = null;
+    for (const w of c.walls) {
+      let d = w.loops.some((L) => inside(L, q)) ? 0 : segDist([x, y], T(w.seg[0]), T(w.seg[1]));
+      for (const L of w.loops) for (let i = 0; i < L.length; i++) d = Math.min(d, segDist([x, y], T(L[i]), T(L[(i + 1) % L.length])));
+      const side = (q[0] - w.seg[0][0]) * w.n[0] + (q[1] - w.seg[0][1]) * w.n[1] > 0 ? 1 : 0;
+      if (d < 14 && (!best || d < best.d - 0.5 || (Math.abs(d - best.d) <= 0.5 && side < best.side))) best = { d, side, w };
+    }
+    return best && { kind: 'surface', name: best.w.name, item: best.w };
+  }
+
   // ---------- the massing's zones on this plan ----------
   // a massing point (its plan's own axes, and a height) on this drawing
   P(p) {
@@ -334,18 +351,23 @@ export class PlanEdit {
   }
   // The roofs over this plan's storey (or rising through it): the eave boundary dash-dotted, the ridge or
   // deck heavier, the edges between the roof's faces thin; the one selected heavier.
+  // the roofs (a massing's, or an imported model's read from its roof surfaces) over this plan's storey
+  // or rising through it
   roofsHere() {
-    const m = this.api.massing(), L = this.ctx.level();
-    return (m?.roofs || []).filter((r) => Number.isInteger(L) && L >= r.base - 1 && L < r.top && m.levels[r.base] && m.levels[r.top]);
+    const L = this.ctx.level(), z = this.api.levelZ?.(L);
+    if (!Number.isInteger(L)) return [];
+    return (this.api.roofs?.() || []).filter((r) => (Number.isInteger(r.base) && Number.isInteger(r.top) ? L >= r.base - 1 && L < r.top : Number.isFinite(z) && z < r.z1 && z > r.z0 - 6));
   }
   roofsDrawn(sel) {
-    const m = this.api.massing(), picked = new Set([sel, ...(this.api.selection?.() || [])]);
+    const picked = new Set([sel, ...(this.api.selection?.() || [])]);
     let g = '';
-    for (const r of this.roofsHere()) {
+    for (const r0 of this.roofsHere()) {
+      // a corner being dragged: drawn where it goes
+      const dr = this.drag?.roof === r0.id && this.drag.q ? this.drag : null, moved = (which, P) => (dr?.which === which ? P.map((q, i) => (i === dr.idx ? dr.q : q)) : P);
+      const r = { ...r0, eave: moved('eave', r0.eave), ridge: r0.ridge.line ? { line: moved('ridge', r0.ridge.line) } : { poly: moved('ridge', r0.ridge.poly) } };
       const on = picked.has(`roof:${r.id}`), hov = this.hover?.name === `roof:${r.id}`, P = (q) => this.P([q[0], q[1]]);
-      const z0 = m.levels[r.base].z, z1 = m.levels[r.top].z;
       let faces = [];
-      try { faces = roofFaces(r.eave, z0, r.ridge, z1); } catch { /* drawn by its outlines alone */ }
+      try { faces = roofFaces(r.eave, r.z0, r.ridge, r.z1); } catch { /* drawn by its outlines alone */ }
       const E = r.eave.map(P);
       g += poly(E, { fill: ROOF_COLOR, op: on ? 0.1 : 0.04, stroke: 'none' });
       for (const f of faces) {
@@ -358,8 +380,21 @@ export class PlanEdit {
       for (let i = 0; i + 1 < R.length + (r.ridge.poly ? 1 : 0); i++) { const a = R[i], b = R[(i + 1) % R.length]; g += line(a[0], a[1], b[0], b[1], { stroke: ROOF_COLOR, w: on || hov ? 3.2 : 2.2 }); }
       const c = E.reduce((t, p) => [t[0] + p[0] / E.length, t[1] + p[1] / E.length], [0, 0]);
       g += label(c[0], c[1] - 8, `Roof ${r.id}`, { size: 9, fill: ROOF_COLOR });
+      // selected: a grip on each corner of its eave boundary and its ridge or deck, dragged to move it
+      if (on && !this.api.tools.tool && r.fits !== false) {
+        for (const [which, pts] of [['eave', r.eave], ['ridge', r.ridge.line || r.ridge.poly]]) pts.forEach((q, i) => { const A = P(q); this.grips.push({ p: A, dir: [1, 0], roof: r.id, which, idx: i }); g += gripMark(A[0], A[1], 4.5); });
+        if (dr?.kind) g += this.api.tools.snapMark(P(dr.q), dr.kind);
+      }
     }
     return g;
+  }
+  // a roof's corner dragged: onto a zone's corner or another of the roof's (10 px), else in 10 mm steps
+  roofDragPoint(e, r) {
+    const raw = this.toMassing(e), [x, y] = this.px(e), L = this.ctx.level(), roof = (this.api.roofs?.() || []).find((x) => x.id === r.roof);
+    const pts = [...(this.api.tools.roofSnaps?.(L)?.pts || []), ...(roof ? [...roof.eave, ...(roof.ridge.line || roof.ridge.poly)] : [])];
+    let best = null;
+    for (const q of pts) { const A = this.P([q[0], q[1]]), d = Math.hypot(A[0] - x, A[1] - y); if (d < 10 && (!best || d < best.d)) best = { q, d }; }
+    return best ? { q: [...best.q], kind: 'end' } : { q: raw.map((v) => Math.round(v / 0.01) * 0.01), kind: null };
   }
   // the roof whose eave boundary, ridge or deck is under the pointer (within NEAR_PX), on this plan
   roofAt(e) {
@@ -705,7 +740,7 @@ export class PlanEdit {
       const A = this.P([w.a[0] + r.dv[0], w.a[1] + r.dv[1]]), B = this.P([w.b[0] + r.dv[0], w.b[1] + r.dv[1]]);
       return line(A[0], A[1], B[0], B[1], { stroke: 'var(--glass)', w: 2.4 }) + label((A[0] + B[0]) / 2, (A[1] + B[1]) / 2 - 12, `${Math.round(Math.hypot(...r.dv) * 1000)} mm`, { size: 9, fill: 'var(--glass)' });
     }
-    if (r.path !== undefined) return '';
+    if (r.path !== undefined || r.roof !== undefined) return '';
     if (r.corner) {
       const at = [r.corner[0] + (r.dv?.[0] || 0), r.corner[1] + (r.dv?.[1] || 0)], A = this.d.toPx(...at);
       let g = '';
@@ -766,6 +801,7 @@ export class PlanEdit {
         this.paint();
         return;
       }
+      if (r.roof !== undefined) { const s = this.roofDragPoint(e, r); r.q = s.q; r.kind = s.kind; this.paint(); return; }
       if (r.path !== undefined) { r.q = this.toMassing(e); this.paint(); return; }
       if (r.end) {
         const m = this.api.massing(), w = m?.walls?.find((x) => x.id === r.wall);
@@ -781,7 +817,7 @@ export class PlanEdit {
     if (this.api.tools.tool) return;
     // the Window tool: a window offered on the wall under the pointer, where it would go
     if (this.api.placing?.()) {
-      const h = this.pickAt(e), o3 = this.api.view.origin || [0, 0, 0], q = this.d.fromPx(...this.px(e));
+      const h = this.wallNear(e), o3 = this.api.view.origin || [0, 0, 0], q = this.d.fromPx(...this.px(e));
       this.offer = h?.kind === 'surface' ? this.api.offerAt(h.name, [q[0] + o3[0], q[1] + o3[1], this.zc + o3[2]]) : null;
       this.d.host.style.cursor = this.offer ? 'copy' : 'not-allowed';
       this.paint();
@@ -889,6 +925,11 @@ export class PlanEdit {
       }
       if (r.free !== undefined) {
         if (r.dv[0] || r.dv[1]) this.api.change((m) => { moveWall(m, r.free, r.dv); }, 'wall moved');
+        this.paint();
+        return;
+      }
+      if (r.roof !== undefined) {
+        if (r.moved && r.q) this.api.roofMove?.(r.roof, r.which, r.idx, r.q);
         this.paint();
         return;
       }

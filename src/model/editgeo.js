@@ -29,6 +29,7 @@ function thinness(R) { const P = R.slice(0, -1); let per = 0; P.forEach((a, i) =
 
 // detectLevels lives in levels.js (no polygon clipping, so the room air's worker can read models)
 export { detectLevels } from './levels.js';
+export { begin as beginEdit, finish as finishEdit };
 import { detectLevels } from './levels.js';
 
 // ---------- the epJSON's geometry, in building coordinates ----------

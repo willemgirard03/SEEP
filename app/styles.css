@@ -532,7 +532,7 @@ body.bartucked .calcbar>.ribbon{display:none}
 .vlayers .ddmenu{min-width:190px; padding:6px 8px}
 .vlayers .layrow{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px}
 /* an imported model: the modelling tools that work on its own surfaces (import.js toolMode) */
-body.imp .mtools [data-tool]:not([data-tool=wall]):not([data-tool=split]):not([data-tool=add]):not([data-tool=push]){display:none}
+body.imp .mtools [data-tool]:not([data-tool=wall]):not([data-tool=split]):not([data-tool=add]):not([data-tool=push]):not([data-tool=roof]){display:none}
 /* a passing notice over the view (import.js popMessage), and a question asked in the page (askConfirm) */
 .notice{position:fixed; z-index:60; transform:translateX(-50%); max-width:min(520px, 90vw); padding:6px 12px; border-radius:5px; background:var(--panel); border:1px solid var(--rule); box-shadow:0 3px 10px rgba(0,0,0,.13); font-size:12px; color:var(--ink); pointer-events:none}
 .notice[hidden]{display:none}

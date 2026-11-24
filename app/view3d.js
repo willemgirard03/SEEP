@@ -1099,7 +1099,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     // an airflow path (drawn in plans; a line here)
     if (String(name).startsWith('path:')) return { kind: 'path', item: { name, id: Number(name.slice(5)) }, polys: [] };
     // a roof (drawn in plans; its pieces in 3D are its zones' roofs)
-    if (String(name).startsWith('roof:')) return { kind: 'roof', item: { name, id: Number(name.slice(5)) }, polys: [] };
+    if (String(name).startsWith('roof:')) return { kind: 'roof', item: { name, id: Number(name.slice(5)) }, polys: this.roofPolys?.(Number(name.slice(5))) || [] };
     if (m.zones[name]) return { kind: 'zone', item: m.zones[name], polys: m.zones[name].surfaces.map((n) => m.surfaces[n]) };
     // a drawn wall standing free: its pieces' solids
     if (String(name).startsWith('wall:')) {

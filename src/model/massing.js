@@ -707,6 +707,13 @@ export function addRoof(m, { eave, ridge, base, top }) {
 }
 export const roofOf = (m, id) => m.roofs?.find((r) => r.id === id) || null;
 export function deleteRoof(m, id) { if (m.roofs) m.roofs = m.roofs.filter((r) => r.id !== id); }
+// A roof's corner (its eave boundary's k-th, or its ridge's or deck's) put at p (plan): a grip dragged.
+export function moveRoofPoint(m, id, which, k, p) {
+  const r = m.roofs?.find((x) => x.id === id), P = r && (which === 'eave' ? r.eave : r.ridge.line || r.ridge.poly);
+  if (!P?.[k]) return false;
+  P[k] = [R6(p[0]), R6(p[1])];
+  return true;
+}
 // A roof's edge (its eave boundary's k-th, or its ridge's or deck's) moved by v (plan): Align's move.
 export function moveRoofEdge(m, id, which, k, v) {
   const r = m.roofs?.find((x) => x.id === id);
