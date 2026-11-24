@@ -5,7 +5,7 @@
 // constructions, ventilation and internal gains. Each setting read from the file is an
 // "inherited" value that records the object and field it came from (see PLAN.md, Data model).
 
-import { detectLevels } from './editgeo.js';
+import { detectLevels } from './levels.js';
 import { area, areaVector, azimuth, bounds, distanceFromPlane, dot, enclosedVolume, length, tilt, toBuilding, unitNormal, verticesOf } from './geometry.js';
 import { constructionProperties } from './constructions.js';
 import { hourlyValues, scheduleType, SUPPORTED_SCHEDULE_TYPES } from './schedules.js';

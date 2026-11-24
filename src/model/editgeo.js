@@ -21,37 +21,15 @@ import { toBuilding, fromBuilding, verticesOf, unitNormal } from './geometry.js'
 const TOL = 0.01; // m: corners this close are one; planes this close are one
 const LEVEL_TOL = 0.05; // m: heights this close are one level
 const MIN_AREA = 0.01; // m2: a piece smaller than this is left out
+const SLIVER = 0.08; // m: a piece no thicker than this (twice its area over its perimeter) is a sliver
+// how thick a ring is: twice its area over its perimeter (a strip's width)
+function thinness(R) { const P = R.slice(0, -1); let per = 0; P.forEach((a, i) => { const b = P[(i + 1) % P.length]; per += Math.hypot(b[0] - a[0], b[1] - a[1]); }); return per ? (2 * Math.abs(ringArea(P))) / per : 0; }
 
 // ---------- levels ----------
 
-// The model's levels (within 5 cm): the heights of its level surfaces (floors, ceilings, flat roofs), and
-// the foot and head of each sloping plane - its pieces taken together, so a corner where a wall meets a
-// slope part way up it (a partition under a pitched roof) is no level of its own. The lowest and highest
-// corners are levels too. [{ name, z }] from the lowest.
-export function detectLevels(model) {
-  const zs = [], slopes = [];
-  const all = Object.values(model.surfaces || {}).filter((s) => s.zone);
-  for (const s of all) {
-    const P = s.vertices, n = unitNormal(P), h = P.map((p) => p[2]);
-    if (Math.abs(n[2]) > 0.99) zs.push(h.reduce((a, b) => a + b, 0) / h.length);
-    else if (Math.abs(n[2]) > 0.05) {
-      const c = n[2] < 0 ? n.map((x) => -x) : n, d = dot(c, P[0]);
-      let g = slopes.find((x) => dot(x.n, c) > 1 - 5e-5 && P.every((p) => Math.abs(dot(x.n, p) - x.d) < TOL));
-      if (!g) { g = { n: c, d, lo: Infinity, hi: -Infinity }; slopes.push(g); }
-      g.lo = Math.min(g.lo, ...h); g.hi = Math.max(g.hi, ...h);
-    }
-  }
-  for (const g of slopes) zs.push(g.lo, g.hi);
-  const every = all.flatMap((s) => s.vertices.map((p) => p[2]));
-  if (every.length) zs.push(Math.min(...every), Math.max(...every));
-  zs.sort((a, b) => a - b);
-  const out = [];
-  for (const z of zs) {
-    const last = out[out.length - 1];
-    if (last && z - last.hi <= LEVEL_TOL) { last.hi = z; last.sum += z; last.n++; } else out.push({ lo: z, hi: z, sum: z, n: 1 });
-  }
-  return out.map((c, i) => ({ name: `Level ${i + 1}`, z: +(c.sum / c.n).toFixed(3) }));
-}
+// detectLevels lives in levels.js (no polygon clipping, so the room air's worker can read models)
+export { detectLevels } from './levels.js';
+import { detectLevels } from './levels.js';
 
 // ---------- the epJSON's geometry, in building coordinates ----------
 
@@ -59,6 +37,7 @@ const relativeOf = (ep) => String(Object.values(ep.GlobalGeometryRules || {})[0]
 const zoneOf = (ep, name) => ep.Zone?.[name] || {};
 function ptsOf(ep, o, zone) { const p = verticesOf(o); return relativeOf(ep) ? toBuilding(p, zoneOf(ep, zone)) : p; }
 function writePts(ep, o, pts, zone) {
+  if (pts.some((p) => p.some((x) => !Number.isFinite(x)))) throw new Error('That edit cannot be worked out here (a corner would have no place), so it is not made.');
   const q = relativeOf(ep) ? fromBuilding(pts, zoneOf(ep, zone)) : pts, r = (x) => Math.round(x * 1e6) / 1e6;
   if (Array.isArray(o.vertices) || !('vertex_1_x_coordinate' in o)) {
     for (let i = 1; o[`vertex_${i}_x_coordinate`] !== undefined; i++) for (const a of 'xyz') delete o[`vertex_${i}_${a}_coordinate`];
@@ -191,6 +170,26 @@ export function rematch(tx) {
       for (const P of rest) if (Math.abs(ringArea(P[0])) > MIN_AREA) pieces.push({ P, with: null });
       // pieces too thin to be one once cleaned (a sliver along an edge) left out
       for (let i = pieces.length - 1; i >= 0; i--) { const R = openRing(pieces[i].P[0]); if (R.length < 3 || Math.abs(ringArea(R)) < MIN_AREA) pieces.splice(i, 1); }
+      // a sliver left over - thinner than SLIVER, as where one storey's walls stand a few centimetres off
+      // those under them - taken into the piece of the same surface beside it, not an exterior surface of
+      // its own
+      for (let again = true; again;) {
+        again = false;
+        for (let i = 0; i < pieces.length && pieces.length > 1; i++) {
+          // (one paired with another zone stays a pair, however thin: its partner names it)
+          if (pieces[i].with || thinness(pieces[i].P[0]) >= SLIVER) continue;
+          const others = pieces.map((x, j) => [x, j]).filter(([, j]) => j !== i).sort((a, b) => Math.abs(ringArea(b[0].P[0])) - Math.abs(ringArea(a[0].P[0])));
+          for (const [x] of others) {
+            const u = noHoles(pc.union(x.P, pieces[i].P));
+            if (u.length !== 1) continue;
+            x.P = u[0];
+            pieces.splice(i, 1);
+            again = true;
+            break;
+          }
+          if (again) break;
+        }
+      }
       plan.set(s, pieces);
     }
     // left as it is: a surface whole, over just the one it names (and that one likewise), or over none
@@ -561,7 +560,7 @@ export function zonesCrossed(model, a, b, z) {
 // of its surfaces (and windows) cut there, the part to the right of the line (from a to b) a new zone
 // with the zone's settings, the cut a wall between them; then matched again. Returns the new zone's
 // name. Throws when the line does not cross the zone.
-export function splitZone(tx, model, zone, a, b) {
+export function splitZone(tx, model, zone, a, b, { asm = null } = {}) {
   const glazed = begin(tx.epjson);
   const ep = tx.epjson, u = norm([b[0] - a[0], b[1] - a[1], 0]), n = [u[1], -u[0], 0], c = dot(n, [a[0], a[1], 0]);
   const mine = allSurfaces(ep).filter((s) => s.zone === zone);
@@ -594,7 +593,8 @@ export function splitZone(tx, model, zone, a, b) {
     }
   }
   // the cut: a wall between the two, one face for each
-  const wallAsm = usual(ep, 'Wall', 'Surface', usual(ep, 'Wall', 'Outdoors', 'Generic Interior Wall'));
+  // the cut's assembly: the one asked for, else the model's usual wall between zones
+  const wallAsm = asm && ep.Construction?.[asm] ? asm : usual(ep, 'Wall', 'Surface', usual(ep, 'Wall', 'Outdoors', 'Generic Interior Wall'));
   loops.forEach((L, i) => {
     const A = axesOf(n), up = ringArea(L.map((p) => to2(A, p))) > 0 ? L : [...L].reverse();
     const nA = freeName(ep, `${zone} cut${i ? ` ${i + 1}` : ''}`), nB = freeName(ep, `${Z} cut${i ? ` ${i + 1}` : ''}`);
@@ -676,7 +676,7 @@ export function moveCorner(tx, model, from, to, z = null) {
   // goes to it alike. Where two slopes meet (a ridge or hip) they must agree, else it cannot move.
   const moving = (t) => t.pts.some(at) && (!own.size || own.has(t.zone)), slopeZ = new Map(), hk = (h) => h.toFixed(3);
   for (const t of list) {
-    if (!moving(t) || !(Math.abs(t.n[2]) > 0.05 && Math.abs(t.n[2]) < 0.99)) continue;
+    if (!moving(t) || !t.n.every(Number.isFinite) || !(Math.abs(t.n[2]) > 0.05 && Math.abs(t.n[2]) < 0.99)) continue;
     for (const p of t.pts) {
       if (!at(p)) continue;
       const zz = (t.d - t.n[0] * to[0] - t.n[1] * to[1]) / t.n[2], was = slopeZ.get(hk(p[2]));
@@ -688,7 +688,7 @@ export function moveCorner(tx, model, from, to, z = null) {
   // a wall turned about its other end: the corners part way along its top (where it crosses a ridge,
   // or a slope's edge) go with it - onto the turned wall's line, on the slope they lie on, or where the
   // ridge (two slopes) meets the turned wall
-  const sloped = list.filter((t) => Math.abs(t.n[2]) > 0.05); // roofs and floors: sloping or level
+  const sloped = list.filter((t) => t.n.every(Number.isFinite) && Math.abs(t.n[2]) > 0.05); // roofs and floors: sloping or level (none without a plane)
   const same3 = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < TOL, dep = [];
   for (const t of list) {
     if (!moving(t) || Math.abs(t.n[2]) >= 0.05) continue;
@@ -701,12 +701,14 @@ export function moveCorner(tx, model, from, to, z = null) {
       const tt = ((p[0] - A[0]) * F[0] + (p[1] - A[1]) * F[1]) / L2;
       if (tt <= 1e-3 || tt >= 1 - 1e-3) continue;
       const planes = [];
-      for (const r of sloped) if (r.pts.some((q) => same3(q, p)) && !planes.some((x) => dot(x.n, r.n) > 1 - 1e-4)) planes.push(r);
+      // the planes it lies on: pieces within about 2.5 degrees of one another are one slope (a piece left a
+      // hair off its slope by an earlier edit is not a ridge)
+      for (const r of sloped) if (r.pts.some((q) => same3(q, p)) && !planes.some((x) => Math.abs(dot(x.n, r.n)) > 1 - 1e-3)) planes.push(r); // (a floor and the ceiling under it, facing apart, are one plane)
       let q = [A[0] + (to[0] - A[0]) * tt, A[1] + (to[1] - A[1]) * tt, p[2]];
       if (planes.length === 1) q[2] = (planes[0].d - planes[0].n[0] * q[0] - planes[0].n[1] * q[1]) / planes[0].n[2];
       else if (planes.length >= 2) {
         const r = cross(planes[0].n, planes[1].n), wr = dot(w, r);
-        if (Math.abs(wr) < 1e-6) throw new Error('The wall would run along the ridge: it cannot turn that way.');
+        if (Math.abs(wr) < 1e-3 * Math.hypot(...r)) throw new Error('The wall would run along the ridge: it cannot turn that way.');
         const k = dot(w, [A[0] - p[0], A[1] - p[1], 0]) / wr;
         q = [p[0] + r[0] * k, p[1] + r[1] * k, p[2] + r[2] * k];
       }
@@ -714,10 +716,11 @@ export function moveCorner(tx, model, from, to, z = null) {
     }
   }
   const depOf = (p) => dep.find(([q]) => same3(q, p))?.[1];
-  keepAlong((p) => !!depOf(p), () => true);
+  keepAlong((p) => !!depOf(p), (t) => !own.size || own.has(t.zone));
   const zones = new Set();
   for (const t of list) {
-    if (!moving(t) && !t.pts.some((p) => depOf(p))) continue;
+    // (the points carried with a turned wall move only the rooms being edited, not those under them)
+    if (!moving(t) && !((!own.size || own.has(t.zone)) && t.pts.some((p) => depOf(p)))) continue;
     const moved = t.pts.map((p) => (at(p) && moving(t) ? [to[0], to[1], zTo(p)] : depOf(p) || p));
     if (bend(moved) > 0.01) throw new Error(`${t.name} would bend out of its plane: a sloping surface's corner cannot move that way.`);
     if (Math.abs(ringArea(moved.map((p) => to2(axesOf(unitNormal(moved)), p)))) < MIN_AREA) throw new Error(`${t.name} would fold away.`);

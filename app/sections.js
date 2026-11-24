@@ -281,6 +281,7 @@ for (int i = 0; i < ${MAX}; i++) {
 
   changed() {
     const u = this.uniforms;
+    for (const p of this.planes) if (p.bound) p.b = this.fullBounds(p); // a bound plane spans the building
     u.secCount.value = this.planes.length;
     this.planes.forEach((p, i) => {
       const f = frameOf(p);
@@ -305,6 +306,7 @@ for (int i = 0; i < ${MAX}; i++) {
 
   // The bounds' four grips: the middle of each side, with the way it moves.
   grips(p) {
+    if (p.bound) return []; // bound to a plan: its bounds are the building's
     const { o, u, v } = frameOf(p);
     const [u0, u1, v0, v1] = p.b, um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
     const at = (a, b) => o.clone().addScaledVector(u, a).addScaledVector(v, b);
@@ -346,6 +348,10 @@ for (int i = 0; i < ${MAX}; i++) {
     if (this.selected) {
       this.gumball.position.copy(this.centre(this.selected));
       this.gumball.quaternion.copy(this.selected.q);
+      // a plane bound to a plan moves up and down only: its normal's arrow alone
+      const bound = !!this.selected.bound, [ax, ay, az, rings] = this.gumball.children;
+      ax.visible = ay.visible = rings.visible = !bound;
+      az.visible = true;
     }
   }
 
@@ -454,7 +460,8 @@ for (int i = 0; i < ${MAX}; i++) {
       const ray = new THREE.Raycaster();
       ray.setFromCamera(new THREE.Vector2((m.x / r.width) * 2 - 1, -(m.y / r.height) * 2 + 1), v.camera);
       this.gumball.updateMatrixWorld(true);
-      const hit = ray.intersectObjects(this.gumball.userData.hits, false)[0];
+      const seenHits = this.gumball.userData.hits.filter((h) => { for (let o = h; o && o !== this.gumball; o = o.parent) if (!o.visible && o !== h) return false; return true; });
+      const hit = ray.intersectObjects(seenHits, false)[0];
       if (hit) return { ...hit.object.userData.handle, plane: this.selected };
     }
     // Grips and outlines only where the building does not stand in front of them, so what is drawn in

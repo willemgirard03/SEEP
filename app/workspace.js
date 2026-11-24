@@ -104,10 +104,11 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     } else {
       const v = views().find((x) => x.id === id);
       if (!v) return;
-      const at = [...drawings].find((d) => d.pin === id && d.el.isConnected);
-      if (at) { if (at.el !== el) trade(el, at.el); }
-      else if (el === view3dEl) { const d = new Drawing(v.kind, id); d.el.style.flexGrow = el.style.flexGrow; el.replaceWith(d.el); }
-      else { [...drawings].find((d) => d.el === el)?.show(id); }
+      // shown in this view, whether or not another shows it too (each its own pan and zoom); the 3D view
+      // makes way for it
+      const here = [...drawings].find((d) => d.el === el);
+      if (here) here.show(id);
+      else if (el === view3dEl || el === detailsView) { const d = new Drawing(v.kind, id); d.el.style.flexGrow = el.style.flexGrow; el.replaceWith(d.el); if (active === el) setActive(d.el); }
     }
     layout.margins(); changed(); repaint(); view.resize();
   }
@@ -198,7 +199,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       [this.ov, this.tv] = this.host.querySelectorAll('svg.planov');
       this.sel = this.el.querySelector('.vtype');
       this.sel.title = 'Show another plan or section here';
-      this.sel.addEventListener('change', () => { const v = this.sel.value; if (v === '3d') showIn(this.el, '3d'); else showIn(this.el, Number(v)); });
+      this.sel.addEventListener('change', () => { const v = this.sel.value; if (v === '3d') showIn(this.el, '3d'); else showIn(this.el, Number(v)); this.options(); });
       this.el.querySelector('[data-cut3d]').addEventListener('change', (e) => { if (this.pin !== null) onCut3d(this.pin, e.target.checked); this.bar3d(); });
       // the cut height, typed over in the foot line
       this.foot.addEventListener('click', (e) => {
@@ -387,14 +388,15 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const cx = w - 52, cy = 78, r = 20, N = dirOf(ns.true), B = dirOf(ns.building);
       let g = '';
       if (L.compass) {
-        // a ring; true (project) north a black line from its middle through its rim, the building's north an
-        // orange one; each named in its tooltip; a click on either puts it up the view
-        const tick = (D, col, w, title, which) => `<g data-north="${which}"><title>${title}</title><line x1="${cx}" y1="${cy}" x2="${cx + D[0] * (r + 7)}" y2="${cy + D[1] * (r + 7)}" stroke="${col}" stroke-width="${w}" stroke-linecap="round"/><line x1="${cx}" y1="${cy}" x2="${cx + D[0] * (r + 7)}" y2="${cy + D[1] * (r + 7)}" stroke="transparent" stroke-width="10"/></g>`;
+        // a ring; true (project) north a black line inside it, from its middle to its rim; the building's north
+        // an orange tick outside the rim; each named in its tooltip; a click on either puts it up the view
+        // a line from r0 to r1 out from the middle along D
+        const tick = (D, r0, r1, col, w, title, which) => `<g data-north="${which}"><title>${title}</title><line x1="${cx + D[0] * r0}" y1="${cy + D[1] * r0}" x2="${cx + D[0] * r1}" y2="${cy + D[1] * r1}" stroke="${col}" stroke-width="${w}" stroke-linecap="round"/><line x1="${cx + D[0] * r0}" y1="${cy + D[1] * r0}" x2="${cx + D[0] * r1}" y2="${cy + D[1] * r1}" stroke="transparent" stroke-width="10"/></g>`;
         const on = this.northUp();
         g += `<g data-compass style="cursor:pointer;pointer-events:all">`
           + `<circle cx="${cx}" cy="${cy}" r="${r}" fill="var(--panel)" fill-opacity="0.85" stroke="var(--ink3)" stroke-width="1"><title>The compass: click a north to put it up the view</title></circle>`
-          + tick(B, '#D9822B', on === 'building' ? 2.4 : 1.6, `The building's north (its walls' axis nearest true north)${on === 'building' ? ': up the view' : ': click to put it up the view'}`, 'building')
-          + tick(N, 'var(--ink)', on === 'true' ? 2.4 : 1.6, `Project north (true north)${on === 'true' ? ': up the view' : ': click to put it up the view'}`, 'true')
+          + tick(B, r + 2, r + 10, '#D9822B', on === 'building' ? 2.6 : 1.8, `The building's north (its walls' axis nearest true north)${on === 'building' ? ': up the view' : ': click to put it up the view'}`, 'building')
+          + tick(N, 0, r, 'var(--ink)', on === 'true' ? 2.4 : 1.6, `Project north (true north)${on === 'true' ? ': up the view' : ': click to put it up the view'}`, 'true')
           + '</g>';
       }
       const wv = L.wind ? wind() : null;
@@ -559,10 +561,6 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     view.resize();
     repaint();
   }
-  document.addEventListener('keydown', (e) => {
-    const f = host.querySelector('.view.full');
-    if (e.key === 'Escape' && f && !e.target.closest?.('input, select, textarea')) { e.stopImmediatePropagation(); setFull(f, false); }
-  });
 
   // ---------- the active view, and the tabs under the views ----------
   // (var: changed() asks for them while the layout is first built, before these lines run)
@@ -590,18 +588,25 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const nm = nameOf(el), k = (seen.get(nm) || 0) + 1;
       seen.set(nm, k);
       const label = n.get(nm) > 1 ? `${nm} (${k})` : nm;
-      return `<button type="button" role="tab" data-tab="${i}" aria-selected="${el === full}" class="${el === active ? 'act' : ''}" title="${el === full ? 'Full screen: double-click to give back the tiles' : 'Click to lay this view over the others, full screen'}">${esc(label)}</button>`;
+      return `<button type="button" role="tab" data-tab="${i}" aria-selected="${el === full}" class="${el === active ? 'act' : ''}" title="${el === full ? 'Full screen: double-click to give back the tiles' : full ? 'Click to show this view full screen instead' : 'Click to make this view the active one; double-click to show it full screen'}">${esc(label)}</button>`;
     }).join('') + '<button type="button" class="vtabplus" data-tabplus title="Add a view: pick one, then click where it goes">+</button>';
   }
   tabs.addEventListener('click', (e) => {
     const b = e.target.closest('[data-tab]');
-    if (b) { const el = [...host.querySelectorAll('.view')][Number(b.dataset.tab)]; if (el && !el.classList.contains('full') && host.querySelectorAll('.view').length > 1) setFull(el, true); else if (el) setActive(el); return; }
+    if (b) {
+      const el = [...host.querySelectorAll('.view')][Number(b.dataset.tab)];
+      // one full screen already: the view shown full screen is this one instead; else this one is active
+      if (el && host.querySelector('.view.full') && !el.classList.contains('full')) setFull(el, true); else if (el) setActive(el);
+      return;
+    }
     const p = e.target.closest('[data-tabplus]');
     if (p) addMenu(p);
   });
   tabs.addEventListener('dblclick', (e) => {
     const b = e.target.closest('[data-tab]'), el = b && [...host.querySelectorAll('.view')][Number(b.dataset.tab)];
-    if (el?.classList.contains('full')) setFull(el, false);
+    if (!el) return;
+    if (el.classList.contains('full')) setFull(el, false);
+    else if (host.querySelectorAll('.view').length > 1) setFull(el, true);
   });
   // the + of the tabs: every view that can be added; picked, placed with the pointer
   function addMenu(btn) {

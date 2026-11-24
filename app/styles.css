@@ -549,12 +549,12 @@ body.imp .mtools [data-tool]:not([data-tool=wall]):not([data-tool=split]):not([d
 /* the views' tabs under them (workspace.js renderTabs), as Rhino's viewport tabs */
 main#results>.vtabs{flex:none; display:flex; align-items:stretch; gap:0; border-top:1px solid var(--rule); background:var(--panel); padding:0 10px; overflow-x:auto}
 .vtabs button{font:inherit; font-size:12.5px; padding:5px 14px; border:0; border-right:1px solid var(--rule2); background:none; color:var(--ink2); cursor:pointer; white-space:nowrap; border-top:2px solid transparent; margin-top:-1px}
-.vtabs button.act{color:var(--ink)}
+.vtabs button.act{color:var(--ink); outline:2px solid var(--active, #1FA39A); outline-offset:-3px}
 .vtabs button[aria-selected="true"]{border-top-color:var(--active, #1FA39A); color:var(--ink); font-weight:600; background:#fff}
 .vtabs button:hover{color:var(--glass)}
 .vtabs .vtabplus{font-family:var(--mono); font-size:14px; padding:4px 12px; color:var(--ink3)}
 /* the active view, outlined where there are several; one view alone: no scrolling, no full screen */
-main#results>.views:not(.single) .view.active{outline:2px solid var(--active, #1FA39A); outline-offset:-2px}
+main#results>.views:not(.single) .view.active:not(.full){outline:2px solid var(--active, #1FA39A); outline-offset:-2px}
 main#results>.views.single{overflow:hidden}
 main#results>.views.single [data-vfull], main#results>.views.single #full{display:none}
 /* a new view being placed: a white box following the pointer */
@@ -570,3 +570,5 @@ body.placingview, body.placingview *{cursor:copy !important}
 .vtoolset .ribgrp{border-left:0; padding:0; gap:6px 10px}
 .vtoolset .ribgrp[hidden]{display:none}
 .vtoolset .ribttl{font-size:10.5px}
+body>.pick-info{z-index:46; max-height:calc(100vh - 24px)} /* over a plan (and a view full screen) */
+.vtoolset [hidden]{display:none !important}

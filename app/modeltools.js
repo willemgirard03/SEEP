@@ -71,8 +71,8 @@ export class ModelTools {
   // wallProps() -> { asm, base, top, line, chain } for Draw wall.
   // wallThickness(asm) -> the assembly's thickness (m), for the wall drawn.
   // onWallLevels(base, top): a wall begun in a plan takes its level; the Place wall tab shows it.
-  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {}, imported = null, mergeMultiple = () => false, needPlan = () => {} }) {
-    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone, imported, mergeMultiple, needPlan });
+  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {}, imported = null, mergeMultiple = () => false, needPlan = () => {}, onCtx = () => {} }) {
+    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone, imported, mergeMultiple, needPlan, onCtx });
     this.picked = [];
     this.tool = null;
     this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -126,7 +126,13 @@ export class ModelTools {
       if (this.pushing) { if (this.pushing.imported) this.dragPushImported(e); else this.dragPush(e); return; }
       if (this.sketch) { this.sketchTo(e); return; }
       const c = this.ctxAt(e);
-      if (c !== this.ctx) { this.out.innerHTML = ''; this.ctx = c; }
+      if (c !== this.ctx) {
+        this.out.innerHTML = ''; this.ctx = c;
+        // Wall over a plan: the wall stands on that plan's level, up to the next
+        const L = c?.level?.();
+        if (this.tool === 'wall' && Number.isInteger(L) && !this.wall?.start) this.onWallLevels(L, L + 1);
+        this.onCtx?.(c);
+      }
       this.preview(e);
     };
     const down = (e) => {

@@ -285,7 +285,7 @@ const tools = new ModelTools(view, {
       const z = levelsNow()?.[L]?.z, crossed = Number.isFinite(z) ? zonesCrossed(model, a, b, z + 0.1) : [];
       if (!crossed.length) { popMessage('The wall runs right across no room on this level: draw it from one side of a room to the other.'); return; }
       const made = [];
-      applyEdit((tx, m) => { for (const x of crossed) made.push(splitZone(tx, m, x.zone, a, b)); }, `${crossed.map((x) => x.zone).join(', ')} split by a wall`, { geometry: true });
+      applyEdit((tx, m) => { for (const x of crossed) made.push(splitZone(tx, m, x.zone, a, b, { asm: $('wall-asm').value || null })); }, `${crossed.map((x) => x.zone).join(', ')} split by a wall`, { geometry: true });
       if (made.length) popMessage(`${crossed.map((x, i) => `${x.zone} → ${x.zone} and ${made[i]}`).join('; ')}`);
     },
   },
@@ -309,6 +309,7 @@ const tools = new ModelTools(view, {
   alignMultiple: () => $('align-multi').checked,
   mergeMultiple: () => $('merge-multi').checked,
   needPlan: (e) => askPlan(e),
+  onCtx: (c) => placeToolset(c ? c.el : null),
   pathSmooth: () => Number($('path-smooth').value) / 100,
   wallThickness: (asm) => asmThickness(asm),
   onWallLevels: (b, t) => { if (Number($('wall-base').value) === b && Number($('wall-top').value) === t) return; $('wall-base').value = String(b); fillTop(); $('wall-top').value = String(t); },
@@ -321,7 +322,7 @@ const tools = new ModelTools(view, {
     $('merge-multi-l').hidden = tool !== 'merge' && tool !== 'mergefaces';
     $('draw-zone').setAttribute('aria-pressed', String(tool === 'room'));
     $('path-smooth-l').hidden = tool !== 'path';
-    wallTab(tool === 'wall' && !!massing);
+    wallTab(tool === 'wall' && !!massing ? 'massing' : tool === 'cut' && tools.asked === 'wall' ? 'imported' : null);
     queueMicrotask(placeToolset);
     if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[asked] || TOOL_COMMAND[tool]); }
   },
@@ -1421,7 +1422,7 @@ function placePop() {
   if (popInPlan && drawnPick) {
     // over the plan, beside the pick, kept inside the plan
     const r = drawnPick.el.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
-    const x = Math.max(r.left + 8, Math.min(drawnPick.cx + 16, r.right - w - 8)), y = Math.max(r.top + 8, Math.min(drawnPick.cy + 12, r.bottom - h - 8));
+    const x = Math.max(r.left + 8, Math.min(drawnPick.cx + 16, r.right - w - 8)), y = Math.max(8, Math.min(Math.max(r.top + 8, Math.min(drawnPick.cy + 12, r.bottom - h - 8)), innerHeight - h - 8));
     Object.assign(box.style, { left: `${x}px`, top: `${y}px`, bottom: '' });
     return;
   }
@@ -1594,7 +1595,8 @@ function planeRows(p) {
   const suggest = planeViewName(p);
   return [
     ...made.map((v) => `<span class="popkv"><span class="tipped" title="A ${v.kind} view made from this plane, linked to it: moving either moves the other">View</span><button type="button" class="pbtn" data-plview-open="${v.id}" title="Show it">${esc(v.name)}</button></span>`),
-    `<div class="poprow"><input class="popname" data-plview-name placeholder="${esc(suggest)}" title="The view's name (Tab takes the suggestion)"><button type="button" class="pbtn" data-plview title="A ${kindWord} view of this cut, named and linked to this plane: show it from its name here, or pick it in a plan or section view">Create ${kindWord} view</button></div>`,
+    // a plane bound to a view already (one made from a plan's Cut in 3D, say) needs no view of its own
+    ...(made.length ? [] : [`<div class="poprow"><input class="popname" data-plview-name placeholder="${esc(suggest)}" title="The view's name (Tab takes the suggestion)"><button type="button" class="pbtn" data-plview title="A ${kindWord} view of this cut, named and linked to this plane: show it from its name here, or pick it in a plan or section view">Create ${kindWord} view</button></div>`]),
     `<label class="chk" title="Switch the plane's clipping off without removing it: the building, the air and the particles show whole; switch it on again to clip as before"><input type="checkbox" data-air="on"${p.off ? '' : ' checked'}> Clip on</label>`,
     ...airRows(p, true),
   ];
@@ -2737,7 +2739,7 @@ function fillDetails(m) {
 function render(m) {
   looseViews = { views: [] };
   impNames = [];
-  queueMicrotask(() => { vbar.render(); levelEdits.select(null); });
+  queueMicrotask(() => { ensureLevelPlans(); vbar.render(); levelEdits.select(null); });
   fillDetails(m);
   winEdit.stop();
   undoStack.length = 0; redoStack.length = 0; modelEdited = false; axisCache = null; schedCache.clear();
@@ -3656,17 +3658,29 @@ const wallGroup = document.querySelector('[data-panel="wall"] .ribgrp');
 wallGroup.hidden = true;
 toolset.append(wallGroup, ...['path-smooth-l', 'align-multi-l', 'merge-multi-l', 'keep-seams-l'].map((id) => $(id)));
 $('viewer').appendChild(toolset); // in the page from the start (its controls are looked up by id)
-function placeToolset() {
+// in the view given (a plan's drawing, as the pointer comes over it), else the active view
+function placeToolset(host = null) {
   const on = !!tools.tool && [...toolset.children].some((c) => !c.hidden);
   toolset.hidden = !on;
   if (!on) return;
-  const el = ws.active() || $('view3d'), into = el === $('view3d') ? $('viewer') : el.querySelector('.vhost');
+  const el = ws.active() || $('view3d'), into = host || (el === $('view3d') ? $('viewer') : el.querySelector('.vhost'));
   if (into && toolset.parentElement !== into) into.appendChild(toolset);
 }
 document.addEventListener('pointerdown', () => { if (tools.tool) queueMicrotask(placeToolset); }, true);
-// Wall's settings filled from the model while it is on
+// Wall's settings filled from the model while it is on: a massing's wall its assembly, levels, location
+// line and chaining; an imported model's (a wall cutting rooms in two, up their whole height) its
+// assembly alone
+const MASSING_ONLY = ['wall-base', 'wall-top', 'wall-line'].map((id) => $(id)?.closest('.barsel')).concat([$('wall-chain')?.closest('label')]).filter(Boolean);
 function wallTab(on) {
   wallGroup.hidden = !on;
+  for (const el of MASSING_ONLY) el.hidden = on !== 'massing';
+  if (on === 'imported') {
+    const ep = model.epjson, cur = $('wall-asm').value, usualOne = Object.values(ep['BuildingSurface:Detailed'] || {}).find((o) => o.surface_type === 'Wall' && o.outside_boundary_condition === 'Surface')?.construction_name?.replace(/_FLIPPED$/, '');
+    const walls = Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED') && !constructionProperties(ep, n)?.glazing && !/slab|floor|roof/i.test(n)).sort();
+    const pick = walls.includes(cur) ? cur : usualOne;
+    $('wall-asm').innerHTML = walls.map((n) => `<option${n === pick ? ' selected' : ''}>${esc(n)}</option>`).join('');
+    return;
+  }
   if (on) {
     const ep = model.epjson, cur = $('wall-asm').value || 'Generic Exterior Wall';
     const walls = Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED') && !constructionProperties(ep, n)?.glazing && !/slab|floor|roof/i.test(n)).sort();
@@ -3687,6 +3701,7 @@ function viewsChanged() {
   let moved = false;
   for (const v of namedViews()) {
     const p = planeById(v.plane), z = planZ(v);
+    if (p && v.kind === 'plan' && !p.bound) { p.bound = true; moved = true; } // a plan's plane: level, the building's bounds
     if (p && v.kind === 'plan' && Number.isFinite(z) && Math.abs(p.o.z - (z - view.origin[2])) > 1e-6) { p.o.z = z - view.origin[2]; moved = true; }
   }
   if (moved) { view.sections.changed(); if (view.sections.selected) showInfo(current()); }
@@ -3700,6 +3715,24 @@ function viewsChanged() {
 var impNames = [];
 function importedLevels() { return model?.levels ? model.levels.map((l, i) => (impNames?.[i] ? { ...l, name: impNames[i] } : l)) : null; }
 function levelsNow() { return massing?.levels || importedLevels(); }
+// A plan view for every level but the top one (that has nothing above it to cut), made where there is
+// none yet: on opening a model, and as levels are added. Returns whether any was made.
+function ensureLevelPlans() {
+  const lv = levelsNow(), host = viewsHost();
+  if (!lv?.length) return false;
+  host.views ||= [];
+  let made = false;
+  for (let L = 0; L < lv.length - 1; L++) {
+    if (host.views.some((v) => v.kind === 'plan' && v.level === L)) continue;
+    const taken = new Set(host.views.map((v) => v.name)), base = `${lv[L].name} plan`;
+    let name = base;
+    for (let k = 2; taken.has(name); k++) name = `${base} ${k}`;
+    host.views.push({ id: Math.max(-1, ...host.views.map((v) => v.id)) + 1, kind: 'plan', name, level: L, cut: 1.2 });
+    made = true;
+  }
+  if (made) queueMicrotask(() => ws.listChanged());
+  return made;
+}
 // A tool that draws on a level (Wall, Zone drawn, Airflow path) clicked in 3D: a pop-up at the pointer
 // asks which plan to draw in, each level's plan view shown when picked (made first where there is none);
 // the tool stays on, for the plan.
@@ -3801,6 +3834,7 @@ function cut3d(id, on) {
     if (!Number.isFinite(z)) return;
     const c = view.sections.box().getCenter(new THREE.Vector3());
     p = view.sections.add('plan', c.setZ(z - o3[2]));
+    if (p) { p.bound = true; view.sections.changed(); } // level, over the whole building, moved up and down only
   } else {
     const f = v.frame, q = new THREE.Quaternion().fromArray(f.q);
     p = view.sections.add('section', new THREE.Vector3(f.o[0] - o3[0], f.o[1] - o3[1], f.o[2] - o3[2]), new THREE.Vector3(1, 0, 0).applyQuaternion(q), f.flip);
@@ -3856,7 +3890,7 @@ function massingChange(mutate, what) {
     if (JSON.stringify(before) === JSON.stringify(after)) { massing = before; massingUI.render(); return false; }
     // the massing changed, the model not (a wall standing free, a location line): an undo step of its
     // own, and the walls drawn again
-    const keep = selected, redraw = () => { view.setWalls(wallMode()); showPaths(); ws.selection?.(); massingUI.render(); levelEdits.render(); if (keep && view.find(keep)) view.select(keep); else showInfo(current()); };
+    const keep = selected, redraw = () => { view.setWalls(wallMode()); showPaths(); ws.selection?.(); massingUI.render(); levelEdits.render(); if (ensureLevelPlans()) { ws.listChanged(); vbar.render(); } if (keep && view.find(keep)) view.select(keep); else showInfo(current()); };
     undoStack.push({ undo: () => { massing = structuredClone(before); redraw(); }, redo: () => { massing = structuredClone(after); redraw(); }, what, view: true });
     if (undoStack.length > 100) undoStack.shift();
     redoStack.length = 0;

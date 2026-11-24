@@ -116,9 +116,10 @@ export class SkyDome {
   // R: the dome's radius (m); north: the model's north axis (°); doy and hour: the day picked and the
   // weather file's hour ending; weather: its hours, for the dots; limits: [lo, hi] °C outdoors.
   // The sky turned to a north axis, and the camera with it: the sky stays still on screen and the
-  // building turns. The first north a model is shown with only sets the sky.
+  // building turns - unless the view cube has the building's north chosen: then the building stays
+  // still and the sky turns round it. The first north a model is shown with only sets the sky.
   turnTo(north) {
-    if (this.turned !== null && this.turned !== undefined && north !== this.turned) this.view.turnCamera(north - this.turned);
+    if (this.turned !== null && this.turned !== undefined && north !== this.turned && this.view.cube?.northUp !== 'building') this.view.turnCamera(north - this.turned);
     this.turned = north;
     this.group.rotation.z = north * D2R;
   }
