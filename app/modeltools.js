@@ -46,6 +46,11 @@
 //    and walls on that level; Shift holds 45° steps); click the first again, or Enter, to make it, from
 //    that level up to the next, its walls meeting the model's split and shared. Backspace takes the last
 //    corner back; Esc stops.
+//  - Roof, in a plan: click the eave boundary's corners (snapping to the zones' corners and walls), then
+//    the first again or Enter; then the ridge's two ends (Enter: a ridge) or a deck's corners (the first
+//    again: a deck), snapping to the eave boundary (a ridge end on it makes a gable) and its edges'
+//    middles. Its eave and ridge levels are the settings at the top of the view. Backspace takes back the
+//    last corner, Esc the outline being drawn, again the tool. The roof trims the zones it covers.
 //  - Push/pull: over a face, the face outlined; dragged, it moves square to itself by 50 mm steps
 //    (100 mm with Shift), stepping out from a seam to make an L or in to make a notch, its neighbours
 //    stretching where it meets a corner; a click types how far. The tool stays on.
@@ -54,13 +59,13 @@ import * as THREE from 'three';
 import { label, line, poly } from './handles.js';
 import { addWall, WALL_LINES, cornerWalls, extendWall, sharingFaces, pushWall, moveWall, wallsOn } from '../src/model/massing.js';
 import { addZone, splitZone, splitFace, extrudeFace, reentrantCorners, faceAxes, faceLength, zoneLevels, turnPlan, zoneFrame,
-  mergeZones, mergeFaces, mergeCells, removeWallSeam, zoneSeams, cellAt, cellsOf } from '../src/model/massing.js';
+  mergeZones, mergeFaces, mergeCells, removeWallSeam, zoneSeams, cellAt, cellsOf, moveRoofEdge } from '../src/model/massing.js';
 import { askNumber } from './sections.js';
 import { addPath, simplify, toleranceOf, curveOf } from '../src/model/airpath.js';
 import { parseLength, lengthChar } from './units.js';
 
 const SNAP = 0.05; // m along a face
-const PLAN_ONLY = ['wall', 'cut', 'room', 'path']; // the tools that draw on a level: in a plan view only
+const PLAN_ONLY = ['wall', 'cut', 'room', 'path', 'roof']; // the tools that draw on a level: in a plan view only
 const CORNER_PX = 14; // a re-entrant corner this close on screen takes the cut
 
 export class ModelTools {
@@ -71,8 +76,8 @@ export class ModelTools {
   // wallProps() -> { asm, base, top, line, chain } for Draw wall.
   // wallThickness(asm) -> the assembly's thickness (m), for the wall drawn.
   // onWallLevels(base, top): a wall begun in a plan takes its level; the Place wall tab shows it.
-  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {}, imported = null, mergeMultiple = () => false, needPlan = () => {}, onCtx = () => {} }) {
-    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone, imported, mergeMultiple, needPlan, onCtx });
+  constructor(view, { massing, targetAt, onChange, onAdded, onTool = () => {}, keepSeams = () => true, onMessage = () => {}, wallProps = () => ({}), wallThickness = () => 0.2, onWallLevels = () => {}, alignMultiple = () => false, pathSmooth = () => 0.5, roomSnaps = () => ({ pts: [], segs: [] }), onDrawZone = () => {}, imported = null, mergeMultiple = () => false, needPlan = () => {}, onCtx = () => {}, roofSnaps = () => ({ pts: [], segs: [] }), onRoof = () => {}, onRoofLevel = () => {} }) {
+    Object.assign(this, { view, massing, targetAt, onChange, onAdded, onTool, keepSeams, onMessage, wallProps, wallThickness, onWallLevels, alignMultiple, pathSmooth, roomSnaps, onDrawZone, imported, mergeMultiple, needPlan, onCtx, roofSnaps, onRoof, onRoofLevel });
     this.picked = [];
     this.tool = null;
     this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -118,6 +123,7 @@ export class ModelTools {
     this.picked = [];
     this.wall = tool === 'wall' ? { start: null, chain: [], side: 1 } : null;
     this.room = tool === 'room' || tool === 'cut' ? { pts: [], level: null } : null;
+    this.roof = tool === 'roof' ? { eave: [], ridge: [], stage: 'eave', level: null } : null;
     this.first = null; // Corner, Extend: the wall picked first
     document.body.classList.add(dragged ? 'placedrag' : 'placing');
     const el = this.view.renderer.domElement;
@@ -131,6 +137,8 @@ export class ModelTools {
         // Wall over a plan: the wall stands on that plan's level, up to the next
         const L = c?.level?.();
         if (this.tool === 'wall' && Number.isInteger(L) && !this.wall?.start) this.onWallLevels(L, L + 1);
+        // Roof over a plan: its eave on that plan's level, its ridge the next (the storey becomes the roof's)
+        if (this.tool === 'roof' && Number.isInteger(L) && !this.roof?.eave.length) this.onRoofLevel(L);
         this.onCtx?.(c);
       }
       this.preview(e);
@@ -159,6 +167,15 @@ export class ModelTools {
       }
       if (e.key === 'Escape' && this.tool === 'wall' && this.wall?.typed) { e.stopImmediatePropagation(); this.wall.typed = ''; if (this.last) this.preview(this.last); return; }
       if (e.key === 'Enter' && this.tool === 'wall' && this.wall?.typed && this.last) { e.preventDefault(); e.stopImmediatePropagation(); this.wallClick(this.last); return; }
+      if (this.tool === 'roof' && (e.key === 'Enter' || e.key === 'Backspace' || (e.key === 'Escape' && (this.roof.eave.length || this.roof.ridge.length)))) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        const r = this.roof;
+        if (e.key === 'Enter') this.roofNext();
+        else if (e.key === 'Backspace') { if (r.stage === 'ridge' && r.ridge.length) r.ridge.pop(); else if (r.stage === 'ridge') r.stage = 'eave'; else r.eave.pop(); }
+        else this.roof = { eave: [], ridge: [], stage: 'eave', level: null };
+        if (this.last) this.preview(this.last);
+        return;
+      }
       if (this.tool === 'cut' && e.key === 'Escape' && this.room.pts.length) { e.stopImmediatePropagation(); this.room.pts = []; if (this.last) this.preview(this.last); return; }
       if (this.tool === 'room' && (e.key === 'Enter' || e.key === 'Backspace' || (e.key === 'Escape' && this.room.pts.length))) {
         e.preventDefault(); e.stopImmediatePropagation();
@@ -200,6 +217,7 @@ export class ModelTools {
     if (this.tool === 'path') { this.sketchStart(e); return; }
     if (this.tool === 'room') { this.roomClick(e); return; }
     if (this.tool === 'cut') { this.cutClick(e); return; }
+    if (this.tool === 'roof') { this.roofClick(e); return; }
     if (this.tool === 'push' && this.imported?.isOn()) { this.pressPushImported(e); return; }
     if (this.tool === 'push') { this.pressPush(e); return; }
     if (this.tool === 'merge' || this.tool === 'mergefaces') { this.pick(e); return; }
@@ -226,6 +244,7 @@ export class ModelTools {
     if (this.tool === 'path') return this.sketchAt(e);
     if (this.tool === 'room') return this.roomAt(e);
     if (this.tool === 'cut') return this.cutAt(e);
+    if (this.tool === 'roof') return this.roofAt(e);
     if (this.tool === 'push' && this.imported?.isOn()) return this.pushImportedAt(e);
     const m = this.massing(), t = m && this.tgt(e);
     if (!t) return null;
@@ -469,6 +488,82 @@ export class ModelTools {
     };
   }
 
+  // ---------- Roof (a capped loft trimming the zones it covers) ----------
+  // the corner the pointer gives: a zone's corner (10 px) or a point on a wall (8 px); drawing the ridge,
+  // also the eave boundary's corners, the middles of its edges and points on them (a gable); else Shift's
+  // 45° steps from the last corner; else where it is
+  roofPoint(e) {
+    const q = this.ctx?.pointAt(e), L = this.ctx?.level?.(), r = this.roof;
+    if (!q || !Number.isInteger(L)) return null;
+    const [x, y] = this.px(e), P = (p) => this.P([p[0], p[1], 0]), { pts, segs } = this.roofSnaps(L);
+    const allPts = [...pts], allSegs = [...segs];
+    if (r.stage === 'ridge') {
+      r.eave.forEach((a, i) => { const b = r.eave[(i + 1) % r.eave.length]; allPts.push(a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); allSegs.push([a, b]); });
+    }
+    let best = null;
+    for (const p of allPts) { const sp = P(p), d = Math.hypot(sp[0] - x, sp[1] - y); if (d < 10 && (!best || d < best.d)) best = { p, d, kind: 'end' }; }
+    if (!best) for (const [a, b] of allSegs) {
+      const A = P(a), B = P(b), dx = B[0] - A[0], dy = B[1] - A[1], l2 = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((x - A[0]) * dx + (y - A[1]) * dy) / l2)), d = Math.hypot(A[0] + dx * t - x, A[1] + dy * t - y);
+      if (d < 8 && (!best || d < best.d)) best = { p: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], d, kind: 'on' };
+    }
+    const list = r.stage === 'eave' ? r.eave : r.ridge, last = list[list.length - 1];
+    if (!best && e.shiftKey && last) {
+      const ang = Math.round(Math.atan2(q[1] - last[1], q[0] - last[0]) / (Math.PI / 4)) * (Math.PI / 4), len = Math.hypot(q[0] - last[0], q[1] - last[1]);
+      best = { p: [last[0] + Math.cos(ang) * len, last[1] + Math.sin(ang) * len], kind: 'angle' };
+    }
+    return best || { p: q, kind: null };
+  }
+  roofClick(e) {
+    const L = this.ctx?.level?.(), r = this.roof;
+    if (!Number.isInteger(L)) { this.onMessage('Draw the roof in a plan view.'); return; }
+    const pt = this.roofPoint(e);
+    if (!pt) return;
+    if (r.level !== null && r.level !== L) this.roof = { eave: [], ridge: [], stage: 'eave', level: null };
+    this.roof.level = L;
+    const list = r.stage === 'eave' ? r.eave : r.ridge, near = (a) => { const A = this.P([...a, 0]), B = this.P([...pt.p, 0]); return Math.hypot(A[0] - B[0], A[1] - B[1]) < 10; };
+    // the first corner clicked again: the outline closed (the eave boundary; or, drawing the ridge, a deck)
+    if (list.length >= 3 && near(list[0])) { this.roofNext(true); this.preview(e); return; }
+    list.push(pt.p);
+    this.preview(e);
+  }
+  // Enter (or the outline closed): the eave boundary done, on to the ridge; the ridge or deck done, the roof made
+  roofNext(closedDeck = false) {
+    const r = this.roof;
+    if (r.stage === 'eave') { if (r.eave.length >= 3) r.stage = 'ridge'; else this.onMessage('An eave boundary needs three corners or more.'); return; }
+    if (r.ridge.length < 2) { this.onMessage('Click the ridge\'s two ends, or a deck\'s corners.'); return; }
+    const ridge = r.ridge.length === 2 && !closedDeck ? { line: r.ridge.map((p) => [...p]) } : { poly: r.ridge.map((p) => [...p]) };
+    if (ridge.poly && ridge.poly.length < 3) { this.onMessage('A deck needs three corners or more.'); return; }
+    this.onRoof({ eave: r.eave.map((p) => [...p]), ridge, level: r.level });
+    this.roof = { eave: [], ridge: [], stage: 'eave', level: null };
+  }
+  roofAt(e) {
+    const r = this.roof, pt = this.roofPoint(e);
+    return {
+      what: '', mutate: null,
+      draw: () => {
+        if (!pt) return e ? this.noteAt(e, 'draw the roof in a plan view') : '';
+        const P = (p) => this.P([p[0], p[1], 0]), at = P(pt.p);
+        let g = '';
+        const E = r.stage === 'eave' ? [...r.eave, pt.p] : r.eave, Ep = E.map(P);
+        if (Ep.length > 2 && r.stage === 'ridge') g += poly(Ep, { fill: 'var(--glass)', op: 0.08 });
+        for (let i = 0; i + 1 < Ep.length; i++) g += line(Ep[i][0], Ep[i][1], Ep[i + 1][0], Ep[i + 1][1], { stroke: 'var(--glass)', w: 2, dash: '10 3 2 3' });
+        if (Ep.length > 2) g += line(Ep[Ep.length - 1][0], Ep[Ep.length - 1][1], Ep[0][0], Ep[0][1], { stroke: 'var(--glass)', w: r.stage === 'ridge' ? 2 : 1, dash: r.stage === 'ridge' ? '10 3 2 3' : '2 3' });
+        if (r.stage === 'ridge') {
+          const Rp = [...r.ridge, pt.p].map(P);
+          for (let i = 0; i + 1 < Rp.length; i++) g += line(Rp[i][0], Rp[i][1], Rp[i + 1][0], Rp[i + 1][1], { stroke: '#D9822B', w: 2.4 });
+          // the faces it would make, their edges in plan (from the ridge's ends to the eave's corners)
+          const ridge = r.ridge.length + 1 >= 2 ? [...r.ridge, pt.p] : null;
+          if (ridge && r.eave.length >= 3) for (const a of r.eave) {
+            const n = ridge.reduce((b, q) => (Math.hypot(a[0] - q[0], a[1] - q[1]) < Math.hypot(a[0] - b[0], a[1] - b[1]) ? q : b), ridge[0]), A = P(a), B = P(n);
+            g += line(A[0], A[1], B[0], B[1], { stroke: '#D9822B', w: 1, dash: '3 3' });
+          }
+        }
+        const note = r.stage === 'eave' ? (r.eave.length < 3 ? "click the eave boundary's corners" : 'click the first corner, or Enter, to close it') : r.ridge.length < 2 ? "click the ridge's ends (on the boundary: a gable), or a deck's corners" : 'Enter: a ridge; more corners and the first again: a deck';
+        return g + this.snapMark(at, pt.kind === 'angle' ? 'align' : pt.kind) + (e ? this.noteAt(e, note) : '');
+      },
+    };
+  }
+
   // ---------- Cut rooms with a line (an imported model: Draw wall, Split zone) ----------
   // in a plan, the wall's start and end clicked (snapping as Draw zone does); each room on the plan's
   // level the line runs right across is cut in two there
@@ -590,6 +685,13 @@ export class ModelTools {
   alignLines(m) {
     const L = this.ctx?.level?.(), on = (x) => !Number.isInteger(L) || (x.base <= L && x.top > L), out = [];
     m.zones.forEach((z, i) => { if (on(z)) z.plate.forEach((a, k) => out.push({ kind: 'face', zone: i, face: k, a, b: z.plate[(k + 1) % z.plate.length], z: m.levels[z.base].z })); });
+    for (const r of m.roofs || []) {
+      if (Number.isInteger(L) && (L < r.base - 1 || L >= r.top)) continue; // a roof shows in the plans of the storeys it caps and those it spans
+      const z = m.levels[r.base]?.z ?? 0;
+      r.eave.forEach((a, k) => out.push({ kind: 'roof', id: r.id, which: 'eave', k, a, b: r.eave[(k + 1) % r.eave.length], z }));
+      const R = r.ridge.line || r.ridge.poly;
+      for (let k = 0; k < (r.ridge.line ? 1 : R.length); k++) out.push({ kind: 'roof', id: r.id, which: 'ridge', k, a: R[k], b: R[(k + 1) % R.length], z });
+    }
     for (const w of m.walls || []) {
       const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
       if (!on(w) || len < 1e-6) continue;
@@ -625,6 +727,7 @@ export class ModelTools {
   // The move made: a zone's side pushed (with every zone sharing it, the walls on it and meeting it); a
   // drawn wall on a zone's side pushes that side; a drawn wall standing free moves.
   alignApply(m, tgt, v) {
+    if (tgt.kind === 'roof') return moveRoofEdge(m, tgt.id, tgt.which, tgt.k, v) !== false;
     let face = tgt.kind === 'face' ? [tgt.zone, tgt.face] : null;
     if (!face) {
       const j = m.walls.findIndex((w) => w.id === tgt.id);

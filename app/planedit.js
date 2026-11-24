@@ -25,6 +25,8 @@
 
 import { cutSolid, chain } from './caps.js';
 import { pathCurve, movePathPoint } from '../src/model/airpath.js';
+import { roofFaces } from '../src/model/roof.js';
+export const ROOF_COLOR = '#D9822B'; // a roof's ridge or deck, and its faces' edges
 export const PATH_COLOR = '#2E86AB'; // an airflow path, as drawn
 import { gripMark, label, line, poly, inside, segDist, CLICK_PX } from './handles.js';
 import { zoneLevels, turnPlan, faceAxes, faceLength, pushFace, pushWall, moveWallEnd, moveWall, unitLayout, bayExtents, setArraySpan, setCount, setSpacing, spreadSide, dragPitch } from '../src/model/massing.js';
@@ -218,6 +220,8 @@ export class PlanEdit {
     if (door) return { kind: 'door', name: door[0].name, item: door[0] };
     const path = this.pathAt(e);
     if (path) return path;
+    const roof = this.roofAt(e);
+    if (roof) return roof;
     const fw = c.free.find((w) => w.loops.some((L) => inside(L, q)) || near(w.seg) < NEAR_PX);
     if (fw) return { kind: 'wall', name: fw.name, item: fw };
     // a wall: in its cut (drawn thick) or near its line; of a wall shared by two zones, the one on the
@@ -290,7 +294,7 @@ export class PlanEdit {
     if (this.hover) { const f = this.find(this.hover.name); this.hover = f ? { ...f, name: this.hover.name } : null; }
     if (this.hover && this.hover.name !== sel && !this.api.tools.tool) g += this.outline(this.hover, { stroke: 'var(--glass)', w: 2.6, dash: '6 4' });
     this.grips = [];
-    g += this.pathsDrawn(sel);
+    g += this.roofsDrawn(sel) + this.pathsDrawn(sel);
     if (!this.drag) this.figs = null;
     const arrDrag = this.drag && (this.drag.span !== undefined || this.drag.fig || this.drag.pitch);
     if (!this.api.tools.tool) g += arrDrag ? this.dragDraw() : this.arrayFor(sel) + (this.drag ? this.dragDraw() : this.gripsFor(sel));
@@ -327,6 +331,48 @@ export class PlanEdit {
       if (on && !this.api.tools.tool) pts.forEach((q, i) => { const P = this.P(q); this.grips.push({ p: P, dir: [1, 0], path: p.id, idx: i }); g += gripMark(P[0], P[1], 4.5); });
     }
     return g;
+  }
+  // The roofs over this plan's storey (or rising through it): the eave boundary dash-dotted, the ridge or
+  // deck heavier, the edges between the roof's faces thin; the one selected heavier.
+  roofsHere() {
+    const m = this.api.massing(), L = this.ctx.level();
+    return (m?.roofs || []).filter((r) => Number.isInteger(L) && L >= r.base - 1 && L < r.top && m.levels[r.base] && m.levels[r.top]);
+  }
+  roofsDrawn(sel) {
+    const m = this.api.massing(), picked = new Set([sel, ...(this.api.selection?.() || [])]);
+    let g = '';
+    for (const r of this.roofsHere()) {
+      const on = picked.has(`roof:${r.id}`), hov = this.hover?.name === `roof:${r.id}`, P = (q) => this.P([q[0], q[1]]);
+      const z0 = m.levels[r.base].z, z1 = m.levels[r.top].z;
+      let faces = [];
+      try { faces = roofFaces(r.eave, z0, r.ridge, z1); } catch { /* drawn by its outlines alone */ }
+      const E = r.eave.map(P);
+      g += poly(E, { fill: ROOF_COLOR, op: on ? 0.1 : 0.04, stroke: 'none' });
+      for (const f of faces) {
+        if (f.upright) continue;
+        const F = f.pts.map(P);
+        for (let i = 0; i < F.length; i++) { const a = F[i], b = F[(i + 1) % F.length]; g += line(a[0], a[1], b[0], b[1], { stroke: ROOF_COLOR, w: 0.8, op: 0.7 }); }
+      }
+      E.forEach((a, i) => { const b = E[(i + 1) % E.length]; g += line(a[0], a[1], b[0], b[1], { stroke: ROOF_COLOR, w: on || hov ? 2.6 : 1.6, dash: '10 3 2 3' }); });
+      const R = (r.ridge.line || r.ridge.poly).map(P);
+      for (let i = 0; i + 1 < R.length + (r.ridge.poly ? 1 : 0); i++) { const a = R[i], b = R[(i + 1) % R.length]; g += line(a[0], a[1], b[0], b[1], { stroke: ROOF_COLOR, w: on || hov ? 3.2 : 2.2 }); }
+      const c = E.reduce((t, p) => [t[0] + p[0] / E.length, t[1] + p[1] / E.length], [0, 0]);
+      g += label(c[0], c[1] - 8, `Roof ${r.id}`, { size: 9, fill: ROOF_COLOR });
+    }
+    return g;
+  }
+  // the roof whose eave boundary, ridge or deck is under the pointer (within NEAR_PX), on this plan
+  roofAt(e) {
+    const [x, y] = this.px(e), P = (q) => this.P([q[0], q[1]]);
+    let best = null;
+    for (const r of this.roofsHere()) {
+      const lines = [r.eave, r.ridge.line || r.ridge.poly];
+      for (const pts of lines) {
+        const S = pts.map(P), n = pts === r.ridge.line ? 1 : S.length;
+        for (let i = 0; i < n; i++) { const d = segDist([x, y], S[i], S[(i + 1) % S.length]); if (d < NEAR_PX && (!best || d < best.d)) best = { d, id: r.id }; }
+      }
+    }
+    return best ? { kind: 'roof', name: `roof:${best.id}`, item: { id: best.id } } : null;
   }
   // the airflow path under the pointer (within NEAR_PX of its curve), on this level
   pathAt(e) {
@@ -430,6 +476,7 @@ export class PlanEdit {
     const w = c.windows.find((x) => x.name === name); if (w) return { kind: 'window', item: w };
     const dr = c.doors.find((x) => x.name === name); if (dr) return { kind: 'door', item: dr };
     if (String(name).startsWith('path:')) return { kind: 'path', item: { id: Number(name.slice(5)) } };
+    if (String(name).startsWith('roof:')) return { kind: 'roof', item: { id: Number(name.slice(5)) } };
     const s = c.walls.find((x) => x.name === name); if (s) return { kind: 'surface', item: s };
     const fw = c.free.find((x) => x.name === name); if (fw) return { kind: 'wall', item: fw };
     const z = c.zones.find((x) => x.name === name); if (z) return { kind: 'zone', item: z };
@@ -437,7 +484,7 @@ export class PlanEdit {
   }
   outline({ kind, item }, o) {
     const T = (p) => this.d.toPx(p[0], p[1]);
-    if (kind === 'path') return ''; // drawn heavier with its grips (pathsDrawn)
+    if (kind === 'path' || kind === 'roof') return ''; // drawn heavier (pathsDrawn, roofsDrawn)
     // an open door: its leaf where it has swung to
     if (kind === 'door') {
       const Lf = this.api.view.doorLeafNow?.(item.name), o3 = this.api.view.origin || [0, 0, 0];

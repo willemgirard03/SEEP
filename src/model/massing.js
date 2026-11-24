@@ -36,6 +36,8 @@ import pc from 'polygon-clipping';
 import { LAYER_FIELDS } from './constructions.js';
 import { pathOpenings, isPathOpening, setPathOpening, removePathOpening } from './airpath.js';
 import { glassWidth as unitWidth, glassHeights, setSize, setFigure, PRESETS, UNIT_KEYS } from './windows.js';
+import { roofFaces, applyRoofs, coverOf } from './roof.js';
+import { edit } from './edit.js';
 
 export const SIDES = ['S', 'E', 'N', 'W']; // a storey plate's sides, in the order its faces are numbered
 export const WINDOW_EDGE = 0.02; // m, kept between a window and its wall's edges or the next window
@@ -650,7 +652,68 @@ export function massingEpJSON(m, { weather = null, runPeriod = null, ep: from = 
     'Zone Infiltration Total Heat Loss Energy', 'Zone Infiltration Total Heat Gain Energy', 'Zone Ventilation Total Heat Loss Energy', 'Zone Ventilation Total Heat Gain Energy',
     'Zone Ventilation Air Change Rate', 'Zone Ideal Loads Outdoor Air Total Heating Energy', 'Zone Ideal Loads Outdoor Air Total Cooling Energy'];
   outputs.forEach((v, i) => { ep['Output:Variable'][`Output:Variable ${i + 1}`] = { key_value: '*', variable_name: v, reporting_frequency: 'Hourly' }; });
+  // the roofs: the zones they cover trimmed, their overhangs shading, the zones' faces matched again
+  const roofs = roofsOf(m);
+  if (roofs.length) {
+    const T = turnOf(m);
+    edit(ep, (tx) => applyRoofs(tx, roofs, zones.map((z) => ({ name: z.name, foot: z.plate.map(T), z0: z.z0, z1: z.z1 }))));
+  }
   return ep;
+}
+
+// ---------- roofs (roof.js) ----------
+// a plan point in the massing's own axes to the building's (the building turned by rot)
+function turnOf(m) {
+  const a = ((m.rot || 0) * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
+  return ([x, y]) => [x * c + y * sn, -x * sn + y * c];
+}
+// The massing's roofs, ready to apply: { id, eave, z0, z1, faces } in the building's axes.
+export function roofsOf(m) {
+  const T = turnOf(m), lv = m.levels;
+  return (m.roofs || []).filter((r) => lv[r.base] && lv[r.top] && r.top > r.base && r.eave.length >= 3).map((r) => {
+    const eave = r.eave.map(T), top = r.ridge.line ? { line: r.ridge.line.map(T) } : { poly: r.ridge.poly.map(T) };
+    const z0 = lv[r.base].z, z1 = lv[r.top].z;
+    return { id: r.id, eave, z0, z1, top, faces: roofFaces(eave, z0, top, z1) };
+  });
+}
+// The zones a roof covers only in part (each a conflict that refuses the edit making it): [names].
+export function roofConflicts(m) {
+  const out = [];
+  for (const r of m.roofs || []) {
+    if (!m.levels[r.base]) continue;
+    const ze = m.levels[r.base].z;
+    m.zones.forEach((z, i) => {
+      const [z0, z1] = zoneLevels(m, i);
+      if (z0 > ze + 1e-6 || z1 <= ze + 1e-6) return; // neither standing at the eave nor rising past it
+      if (coverOf(r.eave, z.plate) === 'part') out.push(zoneName(m, i));
+    });
+  }
+  return [...new Set(out)];
+}
+// A roof added: its eave boundary and ridge ({ line } or { poly }: a deck) in plan (the massing's axes),
+// the level its eave stands at (base) and the level its ridge or deck reaches (top), kept as a zone's.
+// the zones a roof cuts: standing at or below its eave, rising past it, wholly within its eave boundary
+export function roofCuts(m, id) {
+  const r = m.roofs?.find((x) => x.id === id);
+  if (!r || !m.levels[r.base]) return [];
+  const ze = m.levels[r.base].z;
+  return m.zones.flatMap((z, i) => { const [z0, z1] = zoneLevels(m, i); return z0 <= ze + 1e-6 && z1 > ze + 1e-6 && coverOf(r.eave, z.plate) === 'in' ? [zoneName(m, i)] : []; });
+}
+export function addRoof(m, { eave, ridge, base, top }) {
+  m.roofs ||= [];
+  const id = Math.max(0, ...m.roofs.map((r) => r.id)) + 1, r6 = (P) => P.map((p) => [R6(p[0]), R6(p[1])]);
+  m.roofs.push({ id, eave: r6(eave), ridge: ridge.line ? { line: r6(ridge.line) } : { poly: r6(ridge.poly) }, base, top });
+  return id;
+}
+export const roofOf = (m, id) => m.roofs?.find((r) => r.id === id) || null;
+export function deleteRoof(m, id) { if (m.roofs) m.roofs = m.roofs.filter((r) => r.id !== id); }
+// A roof's edge (its eave boundary's k-th, or its ridge's or deck's) moved by v (plan): Align's move.
+export function moveRoofEdge(m, id, which, k, v) {
+  const r = m.roofs?.find((x) => x.id === id);
+  if (!r) return false;
+  const P = which === 'eave' ? r.eave : r.ridge.line || r.ridge.poly, a = P[k], b = P[(k + 1) % P.length];
+  for (const p of r.ridge.line && which !== 'eave' ? P : [a, b]) { p[0] = R6(p[0] + v[0]); p[1] = R6(p[1] + v[1]); }
+  return true;
 }
 
 function ventilation(zone, set, o) {
@@ -666,7 +729,7 @@ function ventilation(zone, set, o) {
 const ZONE_OWN = (Z) => [['DesignSpecification:OutdoorAir', `${Z}MinFreshAir`], ['ZoneHVAC:IdealLoadsAirSystem', `${Z} Ideal Loads Air`],
   ['ZoneHVAC:EquipmentList', `${Z} Equipment`], ['NodeList', `${Z} Inlets`]];
 const zoneField = (o) => o && (o.zone_name ?? o.zone_or_zonelist_or_space_or_spacelist_name ?? o.zone_or_space_name ?? o.zone_or_zonelist_name);
-const GEOMETRY = ['Zone', 'BuildingSurface:Detailed', 'FenestrationSurface:Detailed', 'ZoneVentilation:WindandStackOpenArea'];
+const GEOMETRY = ['Zone', 'BuildingSurface:Detailed', 'FenestrationSurface:Detailed', 'ZoneVentilation:WindandStackOpenArea', 'Shading:Building:Detailed'];
 const KEEP_VENT = ['minimum_indoor_temperature', 'maximum_indoor_temperature', 'delta_temperature', 'minimum_outdoor_temperature', 'maximum_outdoor_temperature', 'maximum_wind_speed', 'opening_area_fraction_schedule_name'];
 
 // Rewrites a model's geometry from its massing, in an edit transaction (edit.js), keeping what was
@@ -1431,7 +1494,7 @@ export function insertStorey(m, s, where = 'above', copy = false) {
   names.splice(nAt, 0, levelName(nAt));
   m.levels.splice(at + 1, 0, { name: '', z: 0 });
   m.levels.forEach((lv, L) => { lv.name = names[L]; if (L > 0) lv.z = +(m.levels[L - 1].z + H[L - 1]).toFixed(6); });
-  for (const z of [...m.zones, ...(m.walls || [])]) { if (z.base >= at) z.base++; if (z.top > at) z.top++; }
+  for (const z of [...m.zones, ...(m.walls || []), ...(m.roofs || [])]) { if (z.base >= at) z.base++; if (z.top > at) z.top++; }
   for (const v of planViews(m)) if (v.level >= nAt) v.level++;
   renumber(m);
   if (copy) for (const z of own) m.zones.push({ ...structuredClone(z), id: nextZoneId(m), name: null, base: at, top: at + 1, copyFrom: zoneName(m, m.zones.indexOf(z)) });
@@ -1461,7 +1524,8 @@ export function removeStorey(m, s) {
   const h = heightOf(m, s);
   m.zones = m.zones.filter((z) => !(z.base === s && z.top === s + 1));
   if (m.walls) m.walls = m.walls.filter((w) => !(w.base === s && w.top === s + 1));
-  for (const z of [...m.zones, ...(m.walls || [])]) { if (z.base > s) z.base--; if (z.top > s) z.top--; }
+  for (const z of [...m.zones, ...(m.walls || []), ...(m.roofs || [])]) { if (z.base > s) z.base--; if (z.top > s) z.top--; }
+  if (m.roofs) m.roofs = m.roofs.filter((r) => r.top > r.base); // a roof left no height goes
   // level s now carries the storey that stood on level s + 1, with its name; the removed storey's plans go
   if (s + 2 < m.levels.length) m.levels[s].name = m.levels[s + 1].name;
   if (m.views) m.views = m.views.filter((v) => !(v.kind === 'plan' && v.level === s && s + 2 < m.levels.length));
