@@ -21,7 +21,7 @@ import { dateOf, hourIndex, outdoorAt, parseEPW } from '../src/model/weather.js'
 import { addWindow, openingProblem, wallExtent } from '../src/model/edit.js';
 import { addDoor, deleteDoor, addOpening, deleteOpening, massingOpening, setOpening, faceAxes as doorFaceAxes, massingGeometry as doorGeometry } from '../src/model/massing.js';
 import { removeUnit, removedOf, putBackUnits, explodeArray } from '../src/model/massing.js';
-import { addRoof, deleteRoof, roofOf, roofConflicts, roofsOf, roofCuts, insertStorey, moveRoofPoint } from '../src/model/massing.js';
+import { addRoof, deleteRoof, roofOf, roofConflicts, roofsOf, roofCuts, insertStorey, moveRoofPoint, moveRoofEdge } from '../src/model/massing.js';
 import { detectRoofs, retrimRoof, zoneShapes } from '../src/model/roofimp.js';
 import { roofFaces } from '../src/model/roof.js';
 import pc from 'polygon-clipping';
@@ -288,10 +288,10 @@ const tools = new ModelTools(view, {
       return name && importedWall(name);
     },
     push: (name, d) => pushImportedWall(name, d),
-    cutPreview: (a, b, L) => { const z = levelsNow()?.[L]?.z; return Number.isFinite(z) ? zonesCrossed(model, a, b, z + 0.1).flatMap((x) => x.part) : []; },
+    cutPreview: (a, b, L) => cutCrossed(a, b, L).flatMap((x) => x.part),
     cut: (a, b, L) => {
-      const z = levelsNow()?.[L]?.z, crossed = Number.isFinite(z) ? zonesCrossed(model, a, b, z + 0.1) : [];
-      if (!crossed.length) { popMessage('The wall runs right across no room on this level: draw it from one side of a room to the other.'); return; }
+      const crossed = cutCrossed(a, b, L);
+      if (!crossed.length) { popMessage('The wall runs right across no room between its base and top: draw it from one side of a room to the other.'); return; }
       const made = [];
       applyEdit((tx, m) => { for (const x of crossed) made.push(splitZone(tx, m, x.zone, a, b, { asm: $('wall-asm').value || null })); }, `${crossed.map((x) => x.zone).join(', ')} split by a wall`, { geometry: true });
       if (made.length) popMessage(`${crossed.map((x, i) => `${x.zone} → ${x.zone} and ${made[i]}`).join('; ')}`);
@@ -304,7 +304,8 @@ const tools = new ModelTools(view, {
   roofMode: () => ({ draw: $('roof-draw').querySelector('[aria-pressed="true"]')?.dataset.draw || 'line', chain: $('roof-chain').checked }),
   onRoofState: ({ part, eaveClosed }) => { $('roof-part').value = part; $('roof-part-l').hidden = !eaveClosed; queueMicrotask(placeToolset); },
   onRoofLevel: (L) => roofTab(true, L),
-  onRoof: ({ eave, ridge }) => {
+  onRoof: ({ eave, ridge, replace = null }) => {
+    if (replace !== null) { roofOutlines(replace, eave, ridge); return; }
     if (!massing) {
       // an imported model: the zones the roof covers trimmed in its own surfaces
       const lv = levelsNow(), z0 = lv[Number($('roof-eave').value)]?.z, z1 = lv[Number($('roof-top').value)]?.z;
@@ -1562,16 +1563,19 @@ function popContent(kind, item) {
       rows.push(`${r.ridge.line ? 'Ridge' : 'Deck'} · ${r.eave.length} eave edges${slopes.length ? ` · pitch ${slopes.map((d) => `${d}°`).join(', ')}` : ''}`,
         `<span class="muted" title="Read from the model's own roof surfaces: the zones whose tops they are follow the roof as it is edited">Covers ${esc(cut.join(', '))}</span>`);
       if (!r.fits) rows.push('<span class="muted" title="Made again from its eave boundary and its ridge or deck, it would not pass through all its surfaces\' corners">Not one loft: shown, not edited</span>');
-      else if (Number.isInteger(r.base) && Number.isInteger(r.top)) rows.push(
-        `<span class="barsel"><span class="tipped" title="The level its eaves are at">Eave</span><select data-act="roof-base" data-id="${r.id}">${opt(0, r.base)}</select></span>`,
-        `<span class="barsel"><span class="tipped" title="The level its ridge or deck is at">Ridge</span><select data-act="roof-top" data-id="${r.id}">${opt(r.base + 1, r.top)}</select></span>`);
+      else {
+        if (Number.isInteger(r.base) && Number.isInteger(r.top)) rows.push(
+          `<span class="barsel"><span class="tipped" title="The level its eaves are at">Eave</span><select data-act="roof-base" data-id="${r.id}">${opt(0, r.base)}</select></span>`,
+          `<span class="barsel"><span class="tipped" title="The level its ridge or deck is at">Ridge</span><select data-act="roof-top" data-id="${r.id}">${opt(r.base + 1, r.top)}</select></span>`);
+        rows.push(`<div class="poprow"><button type="button" class="pbtn" data-act="roof-edit" data-id="${r.id}" title="Back to drawing its eave boundary and ridge or deck, in a plan: draw over them, switch between them, Enter twice to put them back (Esc: as it was)">Edit boundaries</button></div>`);
+      }
       return { title, rows };
     }
     rows.push(`${r.ridge.line ? 'Ridge' : 'Deck'} · ${r.eave.length} eave edges${slopes.length ? ` · pitch ${slopes.map((d) => `${d}°`).join(', ')}` : ''}`,
       `<span class="muted" title="The zones standing within its eave boundary that rise past its eave: their tops follow the roof">${cut.length ? `Cuts ${esc(cut.join(', '))}` : 'Cuts no zone'}</span>`,
       `<span class="barsel"><span class="tipped" title="The level its eaves are at">Eave</span><select data-act="roof-base" data-id="${r.id}">${opt(0, r.base)}</select></span>`,
       `<span class="barsel"><span class="tipped" title="The level its ridge or deck is at">Ridge</span><select data-act="roof-top" data-id="${r.id}">${opt(r.base + 1, r.top)}</select></span>`,
-      `<div class="poprow"><button type="button" class="pbtn danger" data-act="roof-del" data-id="${r.id}" title="Take the roof out (Delete): the zones under it stand to their full height again; Ctrl+Z puts it back">Delete roof</button></div>`);
+      `<div class="poprow"><button type="button" class="pbtn" data-act="roof-edit" data-id="${r.id}" title="Back to drawing its eave boundary and ridge or deck, in a plan: draw over them, switch between them, Enter twice to put them back (Esc: as it was)">Edit boundaries</button><button type="button" class="pbtn danger" data-act="roof-del" data-id="${r.id}" title="Take the roof out (Delete): the zones under it stand to their full height again; Ctrl+Z puts it back">Delete roof</button></div>`);
   } else if (kind === 'path') {
     const p = massing && pathOf(massing, item.id);
     if (!p) return { title: 'Airflow path', rows: [] };
@@ -3440,6 +3444,8 @@ $('info').addEventListener('change', (e) => {
   massingChange((x) => { setPathSmooth(x, id, Number(t.value) / 100); }, 'airflow path smoothness set');
 });
 $('info').addEventListener('click', (e) => {
+  const re = e.target.closest('button[data-act="roof-edit"]');
+  if (re) { editRoofOutlines(Number(re.dataset.id)); return; }
   const rb = e.target.closest('button[data-act="roof-del"]');
   if (rb && massing) { const id = Number(rb.dataset.id); view.select(null); massingChange((x) => deleteRoof(x, id), 'roof deleted'); return; }
   const b = e.target.closest('button[data-act^="path-"]');
@@ -3611,6 +3617,7 @@ const ws = workspace({
     view, tools, massing: () => massing, selected: () => selected,
     roofs: () => roofList(), levelZ: (L) => levelsNow()?.[L]?.z,
     roofMove: (id, which, k, p) => roofMovePoint(id, which, k, p),
+    roofMoveEdge: (id, which, k, v) => roofMoveEdge(id, which, k, v),
     select: (name) => { selectNames(name ? [name] : []); },
     selectNames: (names, add) => selectNames(names, add),
     selection: () => selection,
@@ -3684,7 +3691,7 @@ impEdit = new ImportedHandles3D(view, { on: () => !massing && !!model, model: ()
 // a free wall's ends, dragged in 3D (wallends.js)
 wallEnds = new WallEnds3D(view, { massing: () => massing, selected: () => selected, change: massingChange, tools });
 roofGrips = new RoofGrips3D(view, {
-  massing: () => massing, roofs: () => roofList(), selected: () => selected, roofMove: (id, which, k, p) => roofMovePoint(id, which, k, p), tools,
+  massing: () => massing, roofs: () => roofList(), selected: () => selected, roofMove: (id, which, k, p) => roofMovePoint(id, which, k, p), roofMoveEdge: (id, which, k, v) => roofMoveEdge(id, which, k, v), tools,
   snaps: (z) => { const L = (levelsNow() || []).findIndex((l) => Math.abs(l.z - z) < 0.05); return roofFeet(L >= 0 ? Math.max(0, L - 1) : 0).flat(); },
 });
 ws.setLevels(levelEdits);
@@ -3769,7 +3776,7 @@ document.addEventListener('pointerdown', () => { if (tools.tool) queueMicrotask(
 // Wall's settings filled from the model while it is on: a massing's wall its assembly, levels, location
 // line and chaining; an imported model's (a wall cutting rooms in two, up their whole height) its
 // assembly alone
-const MASSING_ONLY = ['wall-base', 'wall-top', 'wall-line'].map((id) => $(id)?.closest('.barsel')).concat([$('wall-chain')?.closest('label')]).filter(Boolean);
+const MASSING_ONLY = ['wall-line'].map((id) => $(id)?.closest('.barsel')).concat([$('wall-chain')?.closest('label')]).filter(Boolean);
 function wallTab(on) {
   wallGroup.hidden = !on;
   for (const el of MASSING_ONLY) el.hidden = on !== 'massing';
@@ -3778,19 +3785,24 @@ function wallTab(on) {
     const walls = Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED') && !constructionProperties(ep, n)?.glazing && !/slab|floor|roof/i.test(n)).sort();
     const pick = walls.includes(cur) ? cur : usualOne;
     $('wall-asm').innerHTML = walls.map((n) => `<option${n === pick ? ' selected' : ''}>${esc(n)}</option>`).join('');
+    fillBase();
     return;
   }
   if (on) {
     const ep = model.epjson, cur = $('wall-asm').value || 'Generic Exterior Wall';
     const walls = Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED') && !constructionProperties(ep, n)?.glazing && !/slab|floor|roof/i.test(n)).sort();
     $('wall-asm').innerHTML = walls.map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
-    const lv = massing.levels, b = Math.min(Number($('wall-base').value) || 0, lv.length - 2);
-    $('wall-base').innerHTML = lv.slice(0, -1).map((l, L) => `<option value="${L}"${L === b ? ' selected' : ''}>${esc(l.name)}</option>`).join('');
-    fillTop();
+    fillBase();
   }
 }
+// Base: the levels but the top one (the plan's own when drawn over a plan); Top: those above it
+function fillBase() {
+  const lv = levelsNow() || [], b = Math.max(0, Math.min(Number($('wall-base').value) || 0, lv.length - 2));
+  $('wall-base').innerHTML = lv.slice(0, -1).map((l, L) => `<option value="${L}"${L === b ? ' selected' : ''}>${esc(l.name)}</option>`).join('');
+  fillTop();
+}
 function fillTop() {
-  const lv = massing.levels, b = Number($('wall-base').value), t = Math.max(Number($('wall-top').value) || 0, b + 1);
+  const lv = levelsNow() || [], b = Number($('wall-base').value), t = Math.max(Number($('wall-top').value) || 0, b + 1);
   $('wall-top').innerHTML = lv.map((l, L) => (L > b ? `<option value="${L}"${L === Math.min(t, lv.length - 1) ? ' selected' : ''}>${esc(l.name)}</option>` : '')).join('');
 }
 $('wall-base').addEventListener('change', fillTop);
@@ -3847,6 +3859,41 @@ function roofList() {
   return impRoofCache.list.map((r) => ({ ...r, base: at(r.z0), top: at(r.z1), imported: true }));
 }
 const roofById = (id) => roofList().find((r) => r.id === id) || null;
+// An imported model's Draw wall: the rooms it runs right across on each level from its Base up to (not
+// including) its Top (the plan's storey unless set otherwise), each once
+function cutCrossed(a, b, L) {
+  const lv = levelsNow() || [], base = Number($('wall-base').value), top = Number($('wall-top').value);
+  const from = Number.isInteger(base) && lv[base] ? base : L, to = Number.isInteger(top) && top > from ? top : from + 1, out = [], seen = new Set();
+  for (let i = from; i < to && i < lv.length; i++) for (const x of zonesCrossed(model, a, b, lv[i].z + 0.1)) if (!seen.has(x.zone)) { seen.add(x.zone); out.push(x); }
+  return out;
+}
+// a roof's eave boundary and ridge or deck replaced (Edit boundaries), its levels the settings bar's
+function roofOutlines(id, eave, ridge) {
+  const lv = levelsNow() || [], base = Number($('roof-eave').value), top = Number($('roof-top').value);
+  if (massing) return massingChange((m) => { const r = roofOf(m, id); if (!r) return false; const r6 = (P) => P.map((p) => [+p[0].toFixed(6), +p[1].toFixed(6)]); r.eave = r6(eave); r.ridge = ridge.line ? { line: r6(ridge.line) } : { poly: r6(ridge.poly) }; if (lv[base] && lv[top] && top > base) { r.base = base; r.top = top; } }, `roof ${id}'s outlines redrawn`);
+  return roofEdit(id, { eave, ridge, ...(lv[base] && lv[top] && top > base ? { z0: lv[base].z, z1: lv[top].z } : {}) }, `roof ${id}'s outlines redrawn`);
+}
+// Edit boundaries: the Roof tool back on the roof's own outlines, its levels set
+function editRoofOutlines(id) {
+  const r = roofById(id);
+  if (!r) return;
+  if (r.imported && !r.fits) { popMessage(`Roof ${id}'s surfaces do not make one loft, so its outlines are not edited.`); return; }
+  view.select(null);
+  setPlacing?.(null);
+  tools.start('roof');
+  tools.roofLoad(r);
+  if (Number.isInteger(r.base) && Number.isInteger(r.top)) { $('roof-eave').value = String(r.base); fillRoofTop(r.top); }
+  popMessage(`Roof ${id}: its outlines to draw over in a plan. Enter twice puts them back; Esc leaves it as it was.`);
+}
+// a roof's edge moved by v (plan): its two corners (a ridge line: both its ends)
+function roofMoveEdge(id, which, k, v) {
+  if (massing) return roofEdit(id, (m) => (moveRoofEdge(m, id, which, k, v) ? undefined : false), 'roof edge moved');
+  const r = roofById(id);
+  if (!r) return false;
+  const P = which === 'eave' ? r.eave : r.ridge.line || r.ridge.poly, whole = which === 'ridge' && r.ridge.line, k2 = (k + 1) % P.length;
+  const Q = P.map((q, i) => (whole || i === k || i === k2 ? [q[0] + v[0], q[1] + v[1]] : q));
+  return roofEdit(id, which === 'eave' ? { eave: Q } : { ridge: r.ridge.line ? { line: Q } : { poly: Q } }, 'roof edge moved');
+}
 // the roof a surface is part of (a massing's roof pieces are named for it), and a roof's surfaces
 function roofOfSurface(name) {
   if (massing) { const m = /:roof(\d+)\./.exec(name); return m ? Number(m[1]) : null; }

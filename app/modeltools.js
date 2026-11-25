@@ -173,6 +173,7 @@ export class ModelTools {
     this.roof = null;
     if (tool === 'roof') this.roofReset();
     this.first = null; // Corner, Extend: the wall picked first
+    this.ctx = null; // the plan under the pointer found again, so the tool takes that plan's level
     document.body.classList.add(dragged ? 'placedrag' : 'placing');
     const el = this.view.renderer.domElement;
     const move = (e) => {
@@ -184,7 +185,7 @@ export class ModelTools {
         this.out.innerHTML = ''; this.ctx = c;
         // Wall over a plan: the wall stands on that plan's level, up to the next
         const L = c?.level?.();
-        if (this.tool === 'wall' && Number.isInteger(L) && !this.wall?.start) this.onWallLevels(L, L + 1);
+        if ((this.tool === 'wall' && !this.wall?.start) || (this.tool === 'cut' && this.asked === 'wall' && !this.room?.pts.length)) if (Number.isInteger(L)) this.onWallLevels(L, L + 1);
         // Roof over a plan: its eave on that plan's level, its ridge the next (the storey becomes the roof's)
         if (this.tool === 'roof' && Number.isInteger(L) && !this.roof?.eave.segs.length && !this.roof?.eave.run) this.onRoofLevel(L);
         this.onCtx?.(c);
@@ -271,7 +272,7 @@ export class ModelTools {
   stop() {
     if (!this.tool) return;
     this.off?.();
-    this.tool = null; this.plan = null; this.alignRef = null; this.sketch = null;
+    this.tool = null; this.plan = null; this.alignRef = null; this.sketch = null; this.roof = null;
     document.body.classList.remove('placedrag', 'placing');
     this.svg.innerHTML = '';
     for (const c of this.contexts) c.svg.innerHTML = '';
@@ -540,6 +541,16 @@ export class ModelTools {
   // again ends the tool; Enter ends the line being drawn, Enter again makes the roof.
   static roofPart() { return { segs: [], run: null, hist: [] }; }
   roofReset(level = null) { this.roof = { level, part: 'eave', eave: ModelTools.roofPart(), ridge: ModelTools.roofPart(), offer: null }; this.roofState(); }
+  // Edit boundaries (a roof's pop-up): its eave boundary and ridge or deck as segments to draw over;
+  // Enter twice puts them back in the roof (`editing`), Esc leaves it as it was
+  roofLoad(r) {
+    const segs = (P, closedRing) => P.map((a, i) => [[...a], [...P[(i + 1) % P.length]]]).slice(0, closedRing ? P.length : P.length - 1);
+    this.roofReset();
+    Object.assign(this.roof, { editing: r.id, part: 'eave' });
+    this.roof.eave.segs = segs(r.eave, true);
+    this.roof.ridge.segs = r.ridge.line ? segs(r.ridge.line, false) : segs(r.ridge.poly, true);
+    this.roofState();
+  }
   roofState() { const r = this.roof; if (r) this.onRoofState({ part: r.part, eaveClosed: !!roofLoop(r.eave.segs), drawn: !!(r.eave.segs.length || r.ridge.segs.length || r.eave.run || r.ridge.run) }); }
   // which outline the clicks draw (the settings bar's Drawing)
   roofPartSet(part) { if (!this.roof) return; this.roof.part = part; this.roof.offer = null; this.roofState(); if (this.last) this.preview(this.last); }
@@ -579,6 +590,14 @@ export class ModelTools {
     }
     return best?.s || null;
   }
+  // a rectangle from corner a to the opposite corner c, square to the plan as drawn (the north chosen
+  // for it up: the building's or true north); null when it has no width or depth
+  rectOf(a, c) {
+    const [u, v] = this.ctx?.axes?.() || [[1, 0], [0, 1]], d = [c[0] - a[0], c[1] - a[1]], du = d[0] * u[0] + d[1] * u[1], dv = d[0] * v[0] + d[1] * v[1];
+    if (Math.abs(du) < 1e-3 || Math.abs(dv) < 1e-3) return null;
+    const b = [a[0] + u[0] * du, a[1] + u[1] * du], e = [a[0] + v[0] * dv, a[1] + v[1] * dv];
+    return [[...a], b, [...c], e];
+  }
   roofSave(S) { S.hist.push({ segs: S.segs.map((s) => s.map((p) => [...p])), run: S.run && [...S.run] }); }
   roofClick(e) {
     const L = this.ctx?.level?.();
@@ -586,8 +605,9 @@ export class ModelTools {
     if (this.roof.level !== null && this.roof.level !== L) this.roofReset();
     this.roof.level = L;
     const r = this.roof, S = r[r.part], mode = this.roofMode();
-    // the eave boundary closed and drawn again: a new one
-    if (r.part === 'eave' && !S.run && roofLoop(S.segs)) { this.roofSave(S); S.segs = []; }
+    // an outline already whole (the eave boundary closed; a ridge or deck made) drawn again: a new one
+    // (Ctrl+Z brings the old back)
+    if (!S.run && (r.part === 'eave' ? roofLoop(S.segs) : roofRidge(S.segs))) { this.roofSave(S); S.segs = []; }
     if (mode.draw === 'walls') {
       const take = r.offer || (this.roofWallAt(e) && [this.roofWallAt(e)]);
       if (!take) return;
@@ -601,8 +621,8 @@ export class ModelTools {
       this.roofSave(S);
       if (!S.run) S.run = [...pt.p];
       else if (mode.draw === 'rect') {
-        const [a, c] = [S.run, pt.p];
-        if (Math.abs(c[0] - a[0]) > 1e-3 && Math.abs(c[1] - a[1]) > 1e-3) { const b = [c[0], a[1]], d = [a[0], c[1]]; S.segs.push([a, b], [b, [...c]], [[...c], d], [d, a]); }
+        const [a, c] = [S.run, pt.p], q = this.rectOf(a, c);
+        if (q) S.segs.push([q[0], q[1]], [q[1], q[2]], [q[2], q[3]], [q[3], q[0]]);
         S.run = null;
       } else {
         if (Math.hypot(pt.p[0] - S.run[0], pt.p[1] - S.run[1]) > 1e-3) S.segs.push([S.run, [...pt.p]]);
@@ -632,7 +652,8 @@ export class ModelTools {
     if (!eave) { this.onMessage('Close the eave boundary first: its segments must make one loop.'); return; }
     const ridge = roofRidge(r.ridge.segs);
     if (!ridge) { this.onMessage(r.ridge.segs.length ? 'The ridge must be one straight line, or a deck one closed outline.' : 'Draw the ridge (a line) or a deck (a closed outline) inside the eave boundary.'); return; }
-    this.onRoof({ eave, ridge, level: r.level });
+    this.onRoof({ eave, ridge, level: r.level, replace: r.editing ?? null });
+    if (r.editing !== undefined && r.editing !== null) { this.stop(); return; }
     this.roofReset();
   }
   roofKey(e) {
@@ -667,7 +688,7 @@ export class ModelTools {
         for (const [a, b] of r.ridge.segs) g += seg(a, b, { stroke: '#D9822B', w: on('ridge') ? 2.6 : 1.8 });
         const S = r[r.part], col = r.part === 'eave' ? 'var(--glass)' : '#D9822B';
         if (S.run && pt) {
-          if (mode.draw === 'rect') { const a = S.run, c = pt.p; g += poly([a, [c[0], a[1]], c, [a[0], c[1]]].map(P), { fill: 'none', stroke: col, w: 1.4, dash: '4 3' }); }
+          if (mode.draw === 'rect') { const q = this.rectOf(S.run, pt.p); if (q) g += poly(q.map(P), { fill: 'none', stroke: col, w: 1.4, dash: '4 3' }); }
           else g += seg(S.run, pt.p, { stroke: col, w: 1.4, dash: '4 3' });
         }
         if (r.offer) for (const [a, b] of r.offer) g += seg(a, b, { stroke: col, w: 4, op: 0.6 });

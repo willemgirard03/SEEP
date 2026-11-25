@@ -53,6 +53,8 @@ export class PlanEdit {
       // the level this plan is cut above (walls drawn here stand on it)
       pickAt: (e) => this.pickAt(e),
       level: () => { const v = this.d.item; return v?.kind === 'plan' && Number.isInteger(v.level) ? v.level : null; },
+      // the drawing's right and up, in the plan's own axes (as turned for the north chosen)
+      axes: () => { const p = (x, y) => this.atPx(x, y), o = p(0, 0), r = p(100, 0), L = Math.hypot(r[0] - o[0], r[1] - o[1]) || 1, u = [(r[0] - o[0]) / L, (r[1] - o[1]) / L]; return [u, [-u[1], u[0]]]; },
     };
     this.unregister = api.tools.register(this.ctx);
     // Tab over a wall: the walls closing the smallest loop through it offered, Tab again all the walls
@@ -260,6 +262,11 @@ export class PlanEdit {
     const m = this.api.massing(), o3 = this.api.view.origin || [0, 0, 0], [x, y] = turnPlan([p[0], p[1]], m?.rot || 0);
     return this.d.toPx(x - o3[0], y - o3[1]);
   }
+  // the massing point at a pixel of the drawing (its plan's own axes)
+  atPx(x, y) {
+    const m = this.api.massing(), o3 = this.api.view.origin || [0, 0, 0], [u, v] = this.d.fromPx(x, y);
+    return turnPlan([u + o3[0], v + o3[1]], -(m?.rot || 0));
+  }
   // the massing point under the pointer (its plan's own axes)
   toMassing(e) {
     const m = this.api.massing(), o3 = this.api.view.origin || [0, 0, 0], [x, y] = this.px(e), [u, v] = this.d.fromPx(x, y);
@@ -356,14 +363,21 @@ export class PlanEdit {
   roofsHere() {
     const L = this.ctx.level(), z = this.api.levelZ?.(L);
     if (!Number.isInteger(L)) return [];
-    return (this.api.roofs?.() || []).filter((r) => (Number.isInteger(r.base) && Number.isInteger(r.top) ? L >= r.base - 1 && L < r.top : Number.isFinite(z) && z < r.z1 && z > r.z0 - 6));
+    const editing = this.api.tools.roof?.editing;
+    return (this.api.roofs?.() || []).filter((r) => r.id !== editing).filter((r) => (Number.isInteger(r.base) && Number.isInteger(r.top) ? L >= r.base - 1 && L < r.top : Number.isFinite(z) && z < r.z1 && z > r.z0 - 6));
   }
   roofsDrawn(sel) {
     const picked = new Set([sel, ...(this.api.selection?.() || [])]);
     let g = '';
     for (const r0 of this.roofsHere()) {
       // a corner being dragged: drawn where it goes
-      const dr = this.drag?.roof === r0.id && this.drag.q ? this.drag : null, moved = (which, P) => (dr?.which === which ? P.map((q, i) => (i === dr.idx ? dr.q : q)) : P);
+      const dr = this.drag?.roof === r0.id && (this.drag.q || this.drag.v) ? this.drag : null;
+      const moved = (which, P) => {
+        if (dr?.which !== which) return P;
+        if (dr.edge === undefined) return P.map((q, i) => (i === dr.idx ? dr.q : q));
+        const whole = which === 'ridge' && r0.ridge.line, k2 = (dr.edge + 1) % P.length;
+        return P.map((q, i) => (whole || i === dr.edge || i === k2 ? [q[0] + dr.v[0], q[1] + dr.v[1]] : q));
+      };
       const r = { ...r0, eave: moved('eave', r0.eave), ridge: r0.ridge.line ? { line: moved('ridge', r0.ridge.line) } : { poly: moved('ridge', r0.ridge.poly) } };
       const on = picked.has(`roof:${r.id}`), hov = this.hover?.name === `roof:${r.id}`, P = (q) => this.P([q[0], q[1]]);
       let faces = [];
@@ -382,11 +396,37 @@ export class PlanEdit {
       g += label(c[0], c[1] - 8, `Roof ${r.id}`, { size: 9, fill: ROOF_COLOR });
       // selected: a grip on each corner of its eave boundary and its ridge or deck, dragged to move it
       if (on && !this.api.tools.tool && r.fits !== false) {
-        for (const [which, pts] of [['eave', r.eave], ['ridge', r.ridge.line || r.ridge.poly]]) pts.forEach((q, i) => { const A = P(q); this.grips.push({ p: A, dir: [1, 0], roof: r.id, which, idx: i }); g += gripMark(A[0], A[1], 4.5); });
-        if (dr?.kind) g += this.api.tools.snapMark(P(dr.q), dr.kind);
+        for (const [which, pts] of [['eave', r.eave], ['ridge', r.ridge.line || r.ridge.poly]]) {
+          pts.forEach((q, i) => { const A = P(q); this.grips.push({ p: A, dir: [1, 0], roof: r.id, which, idx: i }); g += gripMark(A[0], A[1], 4.5); });
+          // each edge: a grip at its middle, pushing it square to itself (a ridge line: moving it whole)
+          const n = which === 'ridge' && r.ridge.line ? 1 : pts.length;
+          for (let k = 0; k < n; k++) { const a = pts[k], b = pts[(k + 1) % pts.length], M = P([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); this.grips.push({ p: M, dir: [1, 0], roof: r.id, which, edge: k }); g += `<rect x="${(M[0] - 3.5).toFixed(1)}" y="${(M[1] - 3.5).toFixed(1)}" width="7" height="7" transform="rotate(45 ${M[0].toFixed(1)} ${M[1].toFixed(1)})" fill="var(--panel)" stroke="var(--glass)" stroke-width="1.4"/>`; }
+        }
+        if (dr?.kind && dr.q) g += this.api.tools.snapMark(P(dr.q), dr.kind);
       }
     }
     return g;
+  }
+  // a roof's edge dragged: square to itself (a ridge line: any way), in 10 mm steps, onto a zone's side
+  // parallel to it within 10 px
+  roofDragEdge(e, r) {
+    const roof = (this.api.roofs?.() || []).find((x) => x.id === r.roof), pts = roof && (r.which === 'eave' ? roof.eave : roof.ridge.line || roof.ridge.poly);
+    if (!pts) return [0, 0];
+    if (!r.q0) r.q0 = this.toMassing({ clientX: r.x0, clientY: r.y0 });
+    const q = this.toMassing(e), d = [q[0] - r.q0[0], q[1] - r.q0[1]], a = pts[r.edge], b = pts[(r.edge + 1) % pts.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    if (r.which === 'ridge' && roof.ridge.line) return d.map((x) => Math.round(x / 0.01) * 0.01);
+    const n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
+    let t = Math.round((d[0] * n[0] + d[1] * n[1]) / 0.01) * 0.01;
+    const px = (p) => this.P([p[0], p[1]]), A = px(a), An = px([a[0] + n[0], a[1] + n[1]]), perM = Math.hypot(An[0] - A[0], An[1] - A[1]) || 1;
+    let best = null;
+    for (const [s0, s1] of this.api.tools.roofSnaps?.(this.ctx.level())?.segs || []) {
+      const sl = Math.hypot(s1[0] - s0[0], s1[1] - s0[1]) || 1;
+      if (Math.abs(((s1[0] - s0[0]) * n[0] + (s1[1] - s0[1]) * n[1]) / sl) > 1e-3) continue; // not parallel
+      const off = (s0[0] - a[0]) * n[0] + (s0[1] - a[1]) * n[1], dpx = Math.abs(off - t) * perM;
+      if (dpx < 10 && (!best || dpx < best.dpx)) best = { off, dpx };
+    }
+    if (best) t = best.off;
+    return [n[0] * t, n[1] * t];
   }
   // a roof's corner dragged: onto a zone's corner or another of the roof's (10 px), else in 10 mm steps
   roofDragPoint(e, r) {
@@ -801,6 +841,7 @@ export class PlanEdit {
         this.paint();
         return;
       }
+      if (r.roof !== undefined && r.edge !== undefined) { r.v = this.roofDragEdge(e, r); this.paint(); return; }
       if (r.roof !== undefined) { const s = this.roofDragPoint(e, r); r.q = s.q; r.kind = s.kind; this.paint(); return; }
       if (r.path !== undefined) { r.q = this.toMassing(e); this.paint(); return; }
       if (r.end) {
@@ -929,7 +970,8 @@ export class PlanEdit {
         return;
       }
       if (r.roof !== undefined) {
-        if (r.moved && r.q) this.api.roofMove?.(r.roof, r.which, r.idx, r.q);
+        if (r.moved && r.edge !== undefined && r.v && Math.hypot(...r.v) > 1e-6) this.api.roofMoveEdge?.(r.roof, r.which, r.edge, r.v);
+        else if (r.moved && r.q && r.edge === undefined) this.api.roofMove?.(r.roof, r.which, r.idx, r.q);
         this.paint();
         return;
       }
