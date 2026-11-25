@@ -41,7 +41,9 @@ export function rampTemperature(t, lo, hi, out = new THREE.Color()) {
 // gradient (fillRamp, partRamp: a name in ramps.js, null for the data's own; fillFlip, partFlip: run
 // high to low), its range (fillRange, partRange: [lo, hi], or null for the data's own default, as
 // 19 to 23 degC; Sync in the pop-up sets it to what the cut shows) and the fill's opacity.
-export const AIR_DEFAULT = { field: 'temperature', fillRamp: null, fillFlip: false, fillRange: null, fillOpacity: 0.82, particles: true, color: 'temperature', partRamp: null, partFlip: false, partRange: null, partOpacity: 1, density: 1, speed: 1, beyond: false };
+export const AIR_DEFAULT = { field: 'temperature', fillRamp: null, fillFlip: false, fillRange: null, fillOpacity: 0.82, particles: true, color: 'temperature', partRamp: null, partFlip: false, partRange: null, partOpacity: 1, density: 1, speed: 1, beyond: false, display: 'gradient', arrows: false };
+// display: 'gradient' (values interpolated between cell centres, smooth) or 'cells' (each cell its own
+// value, as the solver holds it: one cell, one value). arrows: each cell's velocity along the plane.
 // a plane's fill or particles' gradient, its own or its data's
 export const rampOf = (a, which) => (which === 'fill' ? a.fillRamp || DEFAULT_RAMP[a.field] : a.partRamp || DEFAULT_RAMP[a.color]) || 'coolwarm';
 
@@ -117,19 +119,23 @@ export class FieldSlices {
     }
     const gmin = box.min, gmax = box.max;
     for (const p of planes) p.slice = null;
+    const arrowPlanes = [];
     planes.forEach((p, i) => {
-      const { field, particles } = p.air;
-      if (p.off || (!field && !particles)) return;
+      const { field, particles, arrows } = p.air, cells = p.air.display === 'cells';
+      p.arrows = null;
+      if (p.off || (!field && !particles && !arrows)) return;
       const f = frameOf(p);
       // The plane's bounds cropped to the grid's box, along u and v.
       const [u0, u1, v0, v1] = crop(p.b, f, gmin, gmax);
       if (!(u1 > u0 && v1 > v0)) return;
       const start = f.o.clone().addScaledVector(f.u, u0).addScaledVector(f.v, v0).addScaledVector(f.n, -0.02);
-      const value = field ? (x, y, z) => sample.value(field, x, y, z) : () => 0;
-      const s = this.paint(sample, value, start, f.u, f.v, u1 - u0, v1 - v0, grid.h / 2, i, !!field);
+      // Cells: each cell's own value, sampled finer (a quarter cell) so the cells' edges come out square
+      const value = !field ? () => 0 : cells && sample.cellValue ? (x, y, z) => sample.cellValue(field, x, y, z) : (x, y, z) => sample.value(field, x, y, z);
+      const s = this.paint(sample, value, start, f.u, f.v, u1 - u0, v1 - v0, cells ? grid.h / 4 : grid.h / 2, i, !!field, cells);
+      if (arrows && sample.cellVelocity) arrowPlanes.push({ p, i, f, start, su: u1 - u0, sv: v1 - v0 });
       // the slice as drawn (its colours filled in below), for the views linked to this plane: the same
       // texture, at the same place (view coordinates: start + u x + v y, x and y in texels x step)
-      if (s && field) p.slice = { data: s.texture.image.data, W: s.W, H: s.H, step: s.step, start: start.clone(), u: f.u.clone(), v: f.v.clone(), stamp: performance.now() };
+      if (s && field) p.slice = { data: s.texture.image.data, W: s.W, H: s.H, step: s.step, cells, start: start.clone(), u: f.u.clone(), v: f.v.clone(), stamp: performance.now() };
       // the particles' data on the slice, where it is not the fill's: sampled every other point
       let part = null;
       const by = p.air.color;
@@ -145,7 +151,7 @@ export class FieldSlices {
           }
         }
       }
-      if (s) out.push({ ...s, field, plane: p, part });
+      if (s && (field || particles)) out.push({ ...s, field, plane: p, part });
       if (particles) this.trailsFor(p, i, f, [u0, u1, v0, v1], s, grid.h / 2);
     });
     // Each kind of data's lowest and highest on all the cuts showing it (fills and particles alike),
@@ -175,17 +181,72 @@ export class FieldSlices {
       s.texture.needsUpdate = true;
       if (s.material) s.material.opacity = s.plane.air.fillOpacity ?? FILL; // the fill's own opacity
     }
-    this.visible = out.length > 0;
+    if (arrowPlanes.length) this.arrows(sample, grid, arrowPlanes);
+    this.visible = out.length > 0 || arrowPlanes.length > 0;
     v.render();
     this.onDrawn?.();
     void colour;
     return out.map((s) => s.plane);
   }
 
+  // Arrows: one per room-air cell each plane passes through, at the cell's centre brought onto the
+  // plane, along the cell's velocity as it lies in the plane (the part across the plane is not drawn;
+  // the probe gives all three). Lengths in proportion to speed, the fastest on all the planes shown
+  // taking 0.9 of a cell. Each plane gets p.arrows = { segs (view coordinates, pairs of points), top
+  // (m/s of the longest) } for the plan and section views linked to it.
+  arrows(sample, grid, list) {
+    const o = this.view.origin, h = grid.h, found = [];
+    let top = 0;
+    for (const { p, i, f, start, su, sv } of list) {
+      const seen = new Set(), items = [];
+      const W = Math.ceil(su / (h / 2)), H = Math.ceil(sv / (h / 2));
+      for (let j = 0; j < H; j++) for (let k = 0; k < W; k++) {
+        const q = start.clone().addScaledVector(f.u, (k + 0.5) * h / 2).addScaledVector(f.v, (j + 0.5) * h / 2);
+        const x = q.x + o[0], y = q.y + o[1], z = q.z + o[2];
+        const c = sample.cellCentreAt(x, y, z);
+        if (!c) continue;
+        const key = c.map((a) => Math.round(a / h * 2)).join(',');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        // the centre brought onto the plane, just in front of its slice
+        const m = new THREE.Vector3(c[0] - o[0], c[1] - o[1], c[2] - o[2]);
+        m.addScaledVector(f.n, -m.clone().sub(f.o).dot(f.n) - 0.01);
+        const v = new THREE.Vector3(...sample.cellVelocity(x, y, z));
+        v.addScaledVector(f.n, -v.dot(f.n));
+        const sp = v.length();
+        if (sp > top) top = sp;
+        items.push([m, v, sp]);
+      }
+      found.push({ p, i, f, items });
+    }
+    for (const { p, i, f, items } of found) {
+      const segs = [];
+      for (const [m, v, sp] of items) {
+        const len = top > 0 ? (0.9 * h * sp) / top : 0;
+        if (len < 0.04 * h) continue; // too slow to draw a direction
+        const d = v.clone().normalize(), side = d.clone().cross(f.n).normalize();
+        const a = m.clone().addScaledVector(d, -len / 2), b = m.clone().addScaledVector(d, len / 2);
+        const head = Math.min(0.3 * len, 0.25 * h);
+        const l = b.clone().addScaledVector(d, -head).addScaledVector(side, head * 0.45);
+        const r = b.clone().addScaledVector(d, -head).addScaledVector(side, -head * 0.45);
+        segs.push(a, b, b, l, b, r);
+      }
+      p.arrows = { segs, top };
+      if (!segs.length) continue;
+      const material = new THREE.LineBasicMaterial({ color: '#18211F', transparent: true, opacity: 0.9 });
+      this.view.sections.patch(material, i);
+      const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(segs), material);
+      lines.renderOrder = 3;
+      lines.userData.plane = i;
+      lines.userData.arrows = true;
+      this.group.add(lines);
+    }
+  }
+
   // A plane's fill shown at another opacity, without sampling it again (as its opacity is dragged).
   setOpacity(p, k) {
     const i = this.view.sections.planes.indexOf(p);
-    for (const m of this.group.children) if (m.userData.plane === i) m.material.opacity = k;
+    for (const m of this.group.children) if (m.userData.plane === i && !m.userData.arrows) m.material.opacity = k;
     this.onDrawn?.();
     this.view.render();
   }
@@ -199,7 +260,7 @@ export class FieldSlices {
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), v.camera);
     let best = null;
     for (const p of v.sections.planes) {
-      if (p.off || (!p.air.field && !p.air.particles)) continue;
+      if (p.off || (!p.air.field && !p.air.particles && !p.air.arrows)) continue;
       const f = frameOf(p), plane = new THREE.Plane().setFromNormalAndCoplanarPoint(f.n, f.o);
       if (ray.ray.direction.dot(f.n) >= 0) continue; // its cut is seen only from the side it removes
       const at = ray.ray.intersectPlane(plane, new THREE.Vector3());
@@ -254,10 +315,15 @@ export class FieldSlices {
   // is known of the zone.
   probeHTML({ point, plane }) {
     const s = this.sample;
-    const [x, y, z] = point, vel = s.velocity(x, y, z);
-    const parts = { temperature: `${s.temperature(x, y, z).toFixed(1)} °C`, speed: `${Math.hypot(...vel).toFixed(2)} m/s`, co2: `${Math.round(s.co2(x, y, z))} ppm` };
+    const [x, y, z] = point;
+    // Cells: the cell's own values; Gradient: the values interpolated at the point
+    const cells = plane.air.display === 'cells' && s.cellValue;
+    const vel = cells ? s.cellVelocity(x, y, z) : s.velocity(x, y, z);
+    const T = cells ? s.cellValue('temperature', x, y, z) : s.temperature(x, y, z), C = cells ? s.cellValue('co2', x, y, z) : s.co2(x, y, z);
+    const parts = { temperature: `${T.toFixed(1)} °C`, speed: `${Math.hypot(...vel).toFixed(2)} m/s`, co2: `${Math.round(C)} ppm` };
     const first = plane.air.field || 'temperature';
     let html = `<b>${parts[first]}</b>${Object.entries(parts).filter(([k]) => k !== first).map(([, t]) => ` · ${t}`).join('')}`;
+    html += `<br><span class="probezone">${cells ? 'This cell' : 'At this point, between cell centres'}${plane.air.arrows || cells ? ` · velocity ${vel.map((a) => a.toFixed(2)).join(', ')} m/s (x, y, z)` : ''}</span>`;
     // the zone the point is in: its air on average, and what is known of it
     const zi = s.zoneAt?.(x, y, z) ?? -1, zm = zi >= 0 && s.zoneMean(zi);
     if (zm) {
@@ -276,7 +342,7 @@ export class FieldSlices {
   // One slice: a rectangle from `start` along unit vectors u and w (view coordinates), sized su x sw,
   // sampled every step; plane index i (its own cut does not remove it). coloured: false for a slice
   // that only hides what is behind it.
-  paint(sample, value, start, u, w, su, sw, step, i, coloured) {
+  paint(sample, value, start, u, w, su, sw, step, i, coloured, cells = false) {
     const o = this.view.origin;
     const W = Math.max(2, Math.ceil(su / step)), H = Math.max(2, Math.ceil(sw / step));
     const values = new Array(W * H);
@@ -288,7 +354,7 @@ export class FieldSlices {
       }
     }
     const texture = new THREE.DataTexture(new Uint8Array(W * H * 4), W, H, THREE.RGBAFormat);
-    texture.magFilter = coloured ? THREE.LinearFilter : THREE.NearestFilter;
+    texture.magFilter = coloured && !cells ? THREE.LinearFilter : THREE.NearestFilter;
     texture.colorSpace = THREE.SRGBColorSpace;
     const corner = (a, b) => start.clone().addScaledVector(u, a).addScaledVector(w, b);
     const [c0, c1, c2, c3] = [corner(0, 0), corner(W * step, 0), corner(W * step, H * step), corner(0, H * step)];

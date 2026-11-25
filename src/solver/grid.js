@@ -123,15 +123,25 @@ export class GridFlow {
     if (copy) { this.inflowGhosts(); return; }
     this.connect();
     this.gains(hour);
-    // Surfaces with a known inside temperature (conditions.surfaceT, by surface or window name, any
-    // case) exchange heat with the air beside them through their faces.
+    // Surfaces give the air beside them heat, through their faces: EnergyPlus's own convection from each
+    // (conditions.surfaceHeat, W into the air, by surface or window name, any case), spread over the
+    // cells beside it in proportion to the faces it covers; or, where that is not given, at a fixed
+    // coefficient from a known inside temperature (conditions.surfaceT; SURFACE_COEFFICIENT, the
+    // tool's own). A window open to the air (its faces carry flow) gives none.
     const st = conditions.surfaceT || {}, upper = Object.fromEntries(Object.entries(st).map(([k, v]) => [k.toUpperCase(), v]));
+    const sq = conditions.surfaceHeat || {}, upperQ = Object.fromEntries(Object.entries(sq).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => [k.toUpperCase(), v]));
     this.surfaceFaces = [];
+    this.surfaceHeat = [];
+    const heated = new Map();
     for (const [key, name] of prep.surfaceOf || []) {
-      const t = upper[name.toUpperCase()];
-      if (t === undefined || t === null || this.kind[key] !== WALL) continue;
+      if (this.kind[key] !== WALL) continue;
+      const N = name.toUpperCase();
+      if (upperQ[N] !== undefined) { if (!heated.has(N)) heated.set(N, []); heated.get(N).push((key / 6) | 0); continue; }
+      const t = upper[N];
+      if (t === undefined || t === null) continue;
       this.surfaceFaces.push({ c: (key / 6) | 0, t });
     }
+    for (const [N, cells] of heated) for (const c of cells) this.surfaceHeat.push({ c, w: upperQ[N] / cells.length });
   }
 
   // Regions of cells joined by open faces (rooms joined by open doors); each region's set flows are
@@ -371,21 +381,27 @@ export class GridFlow {
   velocityAt(p) { return [this.component(0, p[0], p[1], p[2]), this.component(1, p[0], p[1], p[2]), this.component(2, p[0], p[1], p[2])]; }
 
   // Temperature at (x, y, z): trilinear over fluid cell centres and the outdoor air beyond inflows.
-  temperatureAt(x, y, z) {
-    if (Array.isArray(x)) [x, y, z] = x;
-    return this.scalarAt(this.T, this.ghostT, this.outdoorT, x, y, z);
+  // also: another zone whose cells may be read besides the point's own (see scalarAt).
+  temperatureAt(x, y, z, also = -1) {
+    if (Array.isArray(x)) { also = y ?? -1; [x, y, z] = x; }
+    return this.scalarAt(this.T, this.ghostT, this.outdoorT, x, y, z, also);
   }
 
   // CO2 at (x, y, z), ppm, the same way.
-  co2At(x, y, z) {
-    if (Array.isArray(x)) [x, y, z] = x;
-    return this.scalarAt(this.C, this.ghostC, this.co2?.outdoor ?? 400, x, y, z);
+  co2At(x, y, z, also = -1) {
+    if (Array.isArray(x)) { also = y ?? -1; [x, y, z] = x; }
+    return this.scalarAt(this.C, this.ghostC, this.co2?.outdoor ?? 400, x, y, z, also);
   }
 
   // A field held at cell centres (T, with ghost values beyond inflows) at (x, y, z): trilinear over the
-  // fluid cells and ghosts around the point; `far` where there are none.
-  scalarAt(T, ghost, far, x, y, z) {
+  // fluid cells and ghosts around the point; `far` where there are none. Only cells of the zone the point
+  // lies in (and of zone `also`, if given) are read: walls, floors and ceilings have no thickness in
+  // the cells, and reading across them let heat and CO2 through them (25 Nov 2026, METHODS.md).
+  scalarAt(T, ghost, far, x, y, z, also = -1) {
     const g = this.g, Z = g.zone;
+    const ci = Math.floor((x - g.min[0]) / g.h), cj = Math.floor((y - g.min[1]) / g.h), ck = Math.floor((z - g.min[2]) / g.h);
+    const home = ci >= 0 && cj >= 0 && ck >= 0 && ci < g.nx && cj < g.ny && ck < g.nz ? Z[ci + g.nx * (cj + g.ny * ck)] : -1;
+    const any = home < 0 && also < 0; // outside every room, with no zone to keep to: as before
     const fx = (x - g.min[0]) / g.h - 0.5, fy = (y - g.min[1]) / g.h - 0.5, fz = (z - g.min[2]) / g.h - 0.5;
     const i0 = Math.floor(fx), j0 = Math.floor(fy), k0 = Math.floor(fz);
     const tx = fx - i0, ty = fy - j0, tz = fz - k0;
@@ -400,6 +416,7 @@ export class GridFlow {
           const i = i0 + di;
           if (i < 0 || i >= g.nx) continue;
           const c = i + g.nx * (j + g.ny * k);
+          if (!any && Z[c] >= 0 && Z[c] !== home && Z[c] !== also) continue;
           const t = Z[c] >= 0 ? T[c] : ghost[c];
           if (Number.isNaN(t)) continue;
           const w = (di ? tx : 1 - tx) * (dj ? ty : 1 - ty) * (dk ? tz : 1 - tz);
@@ -457,8 +474,11 @@ export class GridFlow {
         const fx = cx + (a === 0 ? h / 2 : 0), fy = cy + (a === 1 ? h / 2 : 0), fz = cz + (a === 2 ? h / 2 : 0);
         U2[a][c] = this.component(a, fx - vx * dt, fy - vy * dt, fz - vz * dt);
       }
-      T2[c] = this.temperatureAt(cx - CC[c * 3] * dt, cy - CC[c * 3 + 1] * dt, cz - CC[c * 3 + 2] * dt);
-      if (C2) C2[c] = this.co2At(cx - CC[c * 3] * dt, cy - CC[c * 3 + 1] * dt, cz - CC[c * 3 + 2] * dt);
+      // read from this cell's own zone and the zone the air came from (through an open door), not
+      // through walls, floors and ceilings from rooms beside, above or below
+      const zc = g.zone[c];
+      T2[c] = this.temperatureAt(cx - CC[c * 3] * dt, cy - CC[c * 3 + 1] * dt, cz - CC[c * 3 + 2] * dt, zc);
+      if (C2) C2[c] = this.co2At(cx - CC[c * 3] * dt, cy - CC[c * 3 + 1] * dt, cz - CC[c * 3 + 2] * dt, zc);
     }
     this.U = U2;
     this.T = T2;
@@ -474,6 +494,8 @@ export class GridFlow {
     // Heat to or from surfaces with known temperatures, through the faces they cover.
     const k = 1 - Math.exp(-(SURFACE_COEFFICIENT * dt) / (RHO * CP * h));
     for (const f of this.surfaceFaces || []) this.T[f.c] += (f.t - this.T[f.c]) * k;
+    const perW = dt / (RHO * CP * h ** 3);
+    for (const s of this.surfaceHeat || []) this.T[s.c] += s.w * perW;
     // Turbulent mixing, when on (otherwise the only spreading is the carrying step's own).
     if (this.turbulence) this.diffuse(dt);
     // 3. Each zone's mean temperature drawn to its known value; the pattern within it kept.

@@ -10,7 +10,7 @@ import { flowStreams } from '../src/solver/paths.js';
 import { voxelize, prepareRoomFlow, roomFlow } from '../src/solver/roomflow.js';
 import { GridFlow } from '../src/solver/grid.js';
 import { co2Generation, outdoorAirSupply, outdoorCO2, stepCO2 } from '../src/solver/co2.js';
-import { cellAt } from '../src/solver/roomflow.js';
+import { cellAt, cellCentre } from '../src/solver/roomflow.js';
 import { gridFrame, inGridFrame, toGrid, fromGrid } from '../src/solver/frame.js';
 import { FieldSlices, rampTemperature, AIR_DEFAULT } from './slices.js';
 import { standardPressure } from '../src/solver/air.js';
@@ -29,7 +29,7 @@ import { pushSurface, addZoneTo, splitZone, moveCorner, moveLevels, zonesCrossed
 import { ImportedHandles3D } from './impedit.js';
 import { ASSEMBLY_SETS, CLASS_KEY, TYPICAL_ASSEMBLIES, addTypicalAssembly } from '../src/model/assemblies.js';
 import { pathOf, pathCurve, pathOpenings, setPathSmooth, deletePath, applyPath, releasePathOpening, isPathOpening } from '../src/model/airpath.js';
-import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, resultsTiming } from '../src/model/results.js';
+import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, surfaceHeatAtTime, resultsTiming } from '../src/model/results.js';
 import { SASH_TYPES, sashAngle, freeFraction } from '../src/model/sash.js';
 import { daylightSavingDays, hourlyValues } from '../src/model/schedules.js';
 import { unitNormal } from '../src/model/geometry.js';
@@ -465,7 +465,7 @@ function drawSlices(now = false) {
   // While a baked day plays, its blended fields; otherwise the live room air.
   const simulated = $('room-air').value === 'grid';
   const grid = liveGrid(), field = liveField();
-  const any = view.sections.planes.some((p) => p.air.field || p.air.particles);
+  const any = view.sections.planes.some((p) => p.air.field || p.air.particles || p.air.arrows);
   if (!any || !model || !rooms || (simulated ? !gridLive : !field)) { slices.hide(); sliceRanges = {}; legend(); return; }
   const wait = 300 - (performance.now() - sliceLast);
   if (!now && wait > 0) { clearTimeout(sliceTimer); sliceTimer = setTimeout(() => drawSlices(true), wait); return; }
@@ -478,6 +478,25 @@ function drawSlices(now = false) {
   const temperature = simulated ? (x, y, z) => grid.temperatureAt(...L(x, y, z)) : (x, y, z) => airflow.conditions.zones[g.zones[g.zone[cellAt(g, L(x, y, z))]]]?.t ?? 20;
   const co2 = (x, y, z) => co2Near(L(x, y, z));
   const value = (kind, x, y, z) => (kind === 'speed' ? Math.hypot(...velocity(x, y, z)) : kind === 'co2' ? co2(x, y, z) : temperature(x, y, z));
+  // The cell's own values, as the solver holds them (no interpolation between cells): temperature and
+  // CO2 at its centre, its velocity the mean of its opposite faces' (the solver's own cell-centred
+  // velocity, as in its carrying step). For Cells fills, arrows and the probe on them.
+  const cellOf = (x, y, z) => { const c = cellAt(g, L(x, y, z)); return c >= 0 && g.zone[c] >= 0 ? c : -1; };
+  const cellVelocity = (x, y, z) => {
+    const c = cellOf(x, y, z);
+    if (c < 0) return [0, 0, 0];
+    if (!simulated) return fromGrid(F, [field.velocity[3 * c], field.velocity[3 * c + 1], field.velocity[3 * c + 2]]);
+    return fromGrid(F, [0, 1, 2].map((a) => 0.5 * (grid.FV[c * 6 + 2 * a] + grid.FV[c * 6 + 2 * a + 1])));
+  };
+  const cellValue = (kind, x, y, z) => {
+    const c = cellOf(x, y, z);
+    if (c < 0) return null;
+    if (kind === 'speed') return Math.hypot(...cellVelocity(x, y, z));
+    if (kind === 'co2') return simulated && grid.co2 ? grid.C[c] : co2(x, y, z);
+    return simulated ? grid.T[c] : temperature(x, y, z);
+  };
+  // the cell's centre, in model coordinates
+  const cellCentreAt = (x, y, z) => { const c = cellOf(x, y, z); return c < 0 ? null : fromGrid(F, cellCentre(g, c)); };
   // The zone a point is in, and each zone's air on average (all of it, not just the cut), worked out
   // once per drawing when first asked; and what is known of the zone: its temperature as the results
   // (or the Indoor setting) give it, its CO2 by the results where they report it, and by the tool's own
@@ -509,7 +528,7 @@ function drawSlices(now = false) {
     const H = airflow.hourAt, r = results && zoneAtTime(results, name, airflow.H ?? H + 0.5);
     return { t: airflow.conditions.zones[name]?.t ?? null, fromResults: !!r, co2Results: r?.co2 ?? null, co2Tool: airflow.co2?.[name] ?? null };
   };
-  sliceRanges = slices.update({ inside: fluid, value, velocity, temperature, co2, zoneAt, zoneMean, zoneKnown }, null, g);
+  sliceRanges = slices.update({ inside: fluid, value, velocity, temperature, co2, cellValue, cellVelocity, cellCentreAt, zoneAt, zoneMean, zoneKnown }, null, g);
   legend();
 }
 let net = null, airflow = null; // the network for the loaded model, and its latest solution
@@ -692,6 +711,15 @@ function solveAir() {
     for (const name of [...Object.keys(model.surfaces), ...Object.keys(model.windows)]) {
       const t = surfaceAtTime(results, name, H);
       if (t !== null) conditions.surfaceT[name] = t;
+    }
+  }
+  // and the heat each gives the air beside it, as EnergyPlus works it out (Surface heat: EnergyPlus),
+  // where the results have it; the room air uses its inside temperature at a fixed coefficient otherwise
+  conditions.surfaceHeat = {};
+  if ($('surface-heat').value === 'energyplus' && results?.surfaceHeat) {
+    for (const name of [...Object.keys(model.surfaces), ...Object.keys(model.windows)]) {
+      const q = surfaceHeatAtTime(results, name, H);
+      if (q !== null) conditions.surfaceHeat[name] = q;
     }
   }
   const solution = solveNetwork(net, conditions);
@@ -1670,7 +1698,9 @@ function airRows(p, plane) {
   const fields = [['', 'None'], ['temperature', 'Temperature'], ['speed', 'Speed'], ['co2', 'CO₂']];
   return [
     `<span class="popkv"><span class="tipped" title="Fill the cut where it passes through rooms with the air's temperature, speed or CO2, at the opacity beside (drag it left or right, or type it). Point at the cut to read the values there, and its zone's averages.">Clip fill</span><span class="popv"><select class="popsel" data-air="field">${opt(fields, a.field)}</select>${a.field ? ` <input class="popnum short scrubnum" data-air="fillOpacity" data-min="5" data-max="100" value="${Math.round((a.fillOpacity ?? 0.82) * 100)}" title="Opacity: drag left or right, or type">%` : ''}</span></span>`,
+    ...(a.field ? [`<span class="popkv"><span class="tipped" title="Gradient: values blended between the centres of the room air's cells, so the fill is smooth and a point reads between cells. Cells: each cell filled with its own value, as the solver holds it, and a point reads its cell's value.">Show</span><span class="popv"><select class="popsel" data-air="display">${opt([['gradient', 'Gradient'], ['cells', 'Cells']], a.display || 'gradient')}</select></span></span>`] : []),
     ...(a.field ? gradientRows('fill', a.field, p.shown?.fill) : []),
+    `<label class="chk" title="An arrow in each room-air cell the cut passes through, along the cell's own velocity as it lies in the cut (air crossing the cut is not drawn; point at a cell for all three parts). Lengths in proportion to speed: the fastest on all the cuts showing arrows is 0.9 of a cell."><input type="checkbox" data-air="arrows"${a.arrows ? ' checked' : ''}> Cell arrows</label>`,
     popSec('Particle data', 'Particles moving with the air within this plane, trailing, as in a 2D section: its own, apart from the 3D particles'),
     `<span class="popkv"><span class="tipped" title="Particles in this plane, coloured by the air's temperature, speed or CO2 where each is, or plain black, at the opacity beside (drag it left or right, or type it); None: no particles in it">Clip particles</span><span class="popv"><select class="popsel" data-air="color">${opt([['none', 'None'], ['temperature', 'Temperature'], ['speed', 'Speed'], ['co2', 'CO₂'], ['plain', 'Plain (black)']], a.particles ? a.color : 'none')}</select>${a.particles ? ` <input class="popnum short scrubnum" data-air="partOpacity" data-min="5" data-max="100" value="${Math.round((a.partOpacity ?? 1) * 100)}" title="Opacity: drag left or right, or type">%` : ''}</span></span>`,
     ...(a.particles && a.color !== 'plain' ? gradientRows('part', a.color, p.shown?.part) : []),
@@ -1705,6 +1735,7 @@ function onAir(e) {
     if (e.type === 'input') { slices.setOpacity?.(p, a.fillOpacity); return; } // as it is dragged: the fill alone
   }
   else if (key === 'beyond') { a.beyond = t.checked; view.sections.changed(); }
+  else if (key === 'arrows') a.arrows = t.checked;
   else if (key === 'density') a.density = Math.max(0, Math.min(1, Number(t.value)));
   else if (key === 'speed') a.speed = Number(t.value);
   else a[key] = t.value;
@@ -2492,6 +2523,7 @@ $('room-quality').addEventListener('change', (e) => setQuality(e.target.value));
 $('air-step').addEventListener('change', () => { gridPace = null; if (play) play.regime = null; else worker?.postMessage({ type: 'live', mode: 'free', cap: quality().cap, rate: heldRate() }); playControls(); });
 // Turbulence: the worker switches at once, and the air settles again under it
 const turbulenceOn = () => $('turbulence').value === 'chen';
+$('surface-heat').addEventListener('change', () => solveAir());
 $('turbulence').addEventListener('change', () => { gridPace = null; worker?.postMessage({ type: 'turbulence', on: turbulenceOn() }); if (play) play.regime = null; airCorner(); });
 // The held time's speed while its air settles: as fast as the computer can (null), or real time (1);
 // settled, it runs in real time.

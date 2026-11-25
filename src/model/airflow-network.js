@@ -257,7 +257,7 @@ export function toAirflowNetwork(model, options = {}) {
   const frequency = o.reporting || 'Hourly';
   const outputs = { ...ep['Output:Variable'] };
   const zoneFine = frequency === 'Timestep' ? ['Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air CO2 Concentration'] : [];
-  for (const v of new Set([...NETWORK_OUTPUTS, ...(o.checkOutputs ? CHECK_OUTPUTS : []), ...(o.surfaceTemperatures ? ['Surface Inside Face Temperature'] : []), ...zoneFine])) {
+  for (const v of new Set([...NETWORK_OUTPUTS, ...(o.checkOutputs ? CHECK_OUTPUTS : []), ...(o.surfaceTemperatures ? ['Surface Inside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate'] : []), ...zoneFine])) {
     outputs[`AFN check ${v}`] = { key_value: '*', variable_name: v, reporting_frequency: frequency };
   }
   ep['Output:Variable'] = outputs;

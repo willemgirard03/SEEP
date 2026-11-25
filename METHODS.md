@@ -70,6 +70,7 @@ Steps 1 and 2 decide how much air enters and how warm each room is on average. S
 | The grid laid along the building's walls: the cells' axes turned about the vertical by the walls' prevailing direction. Each horizontal wall run's angle is taken four times over, weighted by its length and averaged as a unit vector, so walls at right angles count as one direction. The solver works in those axes; the model and network are turned into them, and points and velocities are turned back for drawing. No turn below 0.25° | **own** | test: Emmenweid 2226 turns 5.89°, and once turned its walls lie on the axes; air conserved | `src/solver/frame.js` |
 | Boussinesq buoyancy, against each connected region's mean temperature | standard; the choice of reference temperature is **own** | test: a heated floor raises a plume and a warm layer | `GridFlow.step` (step 4) |
 | Each zone's mean temperature drawn to EnergyPlus's value with a 30 s time constant (`HOLD_TIME`), the pattern within it kept; CO₂ likewise | **own**: makes EnergyPlus the heat balance, and the solver only the pattern within it | — | `GridFlow.step` (step 3), `stepCO2` |
+| Surface heat (Run ▸ Surface heat: EnergyPlus, the default; 25 Nov 2026): each surface's and window's convection to the air as EnergyPlus reports it ("Surface Inside Face Convection Heat Gain Rate", negated: it is the surface's gain), spread evenly over the cell faces it covers, from reruns that write it; surfaces without it fall back to the row below. An open window's faces carry flow and take none | EnergyPlus 23.1 output; sign checked against inside surface and zone air temperatures (section 7) | measured (section 7) | `GridFlow.setConditions`, `surfaceHeat`; `src/model/results.js` (`surfaceHeatAtTime`) |
 | Surface heat exchange at EnergyPlus's inside surface temperatures, with a fixed coefficient of 3 W/m²K | **own** simplification; the value is a typical natural-convection coefficient (not from a source) | test: a cold wall makes a down-draught | `SURFACE_COEFFICIENT` |
 | Heat from people and equipment spread through the occupied height (0.1–1.8 m), lights in the top cells, all convective | **own** assumption (an upper bound on the plumes) | — | `GridFlow.gains` |
 | Air over a hopper sash turned up at 45° | **own** approximation, still to check against CFD | test: hopper and awning directions | `GridFlow.step` |
@@ -117,6 +118,31 @@ What has been checked:
   | 8 K | 0.54 | 0.44 | | |
 
   (grid flow ÷ network flow, each direction). The cause: the grid stratifies each room strongly (at 4 K, 0.25 m: 17.4 → 30.9 °C floor to ceiling in the warm room), so the air either side of the door differs by only 0.5–0.9 K, not the 4 K held. The network assumes each room is well mixed. Neither is checked against measurement here; the size of that stratification, made with no heat sources and each room's mean held by a uniform shift (`HOLD_TIME`, **own**), is itself in doubt. Until it is checked, the network's door flows are the defensible ones. Script: `tools/check_door_exchange.mjs`.
+
+- **The hopper's 45° turn** (24 Nov 2026). Same two rooms, Room's 1 × 1 m window a hopper open 25°, 5 °C outdoors, Room held at 21 °C, no gains, no wind; mean of 180–300 s of air, in Room's occupied zone (0.1–1.8 m, beyond 1 m from the window wall):
+
+  | | 0.5 m, turn on | 0.5 m, turn off | 0.25 m, turn on | 0.25 m, turn off |
+  | --- | --- | --- | --- | --- |
+  | mean speed (m/s) | 0.039 | 0.042 | 0.030 | 0.055 |
+  | mean below 0.5 m (°C) | 14.4 | 16.3 | 12.9 | 13.9 |
+
+  The turn moves the result by about as much as halving the cell size does, and makes the floor colder, against what a hopper is for. At these cell sizes it is not a defensible correction. The floor 7–8 K below the room's mean also comes from the mean being held by a uniform shift: the heat that keeps the room at 21 °C is added to every cell alike, not where it enters.
+
+- **How much of each room's heat the uniform shift supplies** (24 Nov 2026, `tools/check_heat_shares.mjs`). Emmenweid 2226, the tool's July week rerun (`runs/live/2026-11-13T23-15-54-692Z`, EnergyPlus inside surface temperatures for 166 surfaces), Vancouver weather, 0.5 m cells, 300 s of air to settle and 120 s averaged. The shift's share of all heat into and out of the room air (gains, surfaces, shift, air carried in and out; the last taken as what balances the rest):
+  - 12 July, 14:00-15:00 (21.5 °C outdoors, 77 openings open): **32%** of the building's. In 2F_Office_8 it takes out 19.0 kW against 11.6 kW of gains (48%).
+  - 12 July, 03:00-04:00 (14.9 °C, night ventilation): **46%**. In GF_Office_2_1 it puts in 52.5 kW against 56.2 kW carried out by the air; the surfaces at 3 W/m²K give 2.9 kW.
+
+  First reading (24 Nov), corrected 25 Nov: I took the night-time shift to stand in for heat the building's mass gives back through its surfaces. EnergyPlus's own surface convection (below) is small, and GF_Office_2_1's windows were shut at that hour (about 0.3 m³/s through its doors, worth about 1 kW), so most of that heat was not going anywhere physical: it was crossing walls and floors in the solver's interpolation (next item).
+
+- **EnergyPlus surface heat, and heat read through walls** (25 Nov 2026). The July week rerun again with "Surface Inside Face Convection Heat Gain Rate" (`runs/live/2026-11-25-surfaceheat`). That output is the surface's own gain: in 19,151 of 19,410 surface-hours where surface and room air differ by more than 0.3 K, its negative has the sign of (surface − air), so the tool keeps heat into the air as its negative. Its implied film coefficients: 0.67 / 1.14 / 2.00 W/m²K (10% / median / 90%), below the tool's fixed 3. The shift's share (`tools/check_heat_shares.mjs`), building, sum of |W|:
+
+  | | 15:00 shift (share) | 04:00 shift (share) |
+  | --- | --- | --- |
+  | surfaces at 3 W/m²K (tool) | 32.5 kW (32%) | 102.7 kW (46%) |
+  | surfaces from EnergyPlus | 38.7 kW (35%) | 117.7 kW (49%) |
+  | EnergyPlus surfaces, and temperature read only within the point's own zone (the solver since 25 Nov 2026: also the zone of the cell being carried into, so air through an open door keeps its temperature) | 18.2 kW (29%) | 24.8 kW (42%) |
+
+  Until 25 Nov 2026 the carrying step read temperature (and CO₂) trilinearly from the 8 cells around a point, whichever zone they belonged to (`GridFlow.scalarAt`), so heat crossed walls, floors and ceilings between rooms, which have no thickness in the cells. That leak was most of the shift (fixed: **own** rule, see the table above): 4.7 times less at night without it. What is left (GF_Office_2_1 still needs 13.6 kW at 04:00, against about 1 kW of real exchange) is not explained yet; the carrying step does not conserve heat exactly, which is a candidate.
 
 What has not been checked yet:
 - The room air solver against measurements or against full CFD. The planned comparisons:

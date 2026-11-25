@@ -12,7 +12,7 @@ const WANTED = [
   'Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air Relative Humidity',
   'Zone Ventilation Total Heat Loss Energy', 'Zone Ventilation Total Heat Gain Energy',
   'AFN Zone Ventilation Air Change Rate', 'AFN Surface Venting Window or Door Opening Factor',
-  'Surface Inside Face Temperature', 'Zone Air CO2 Concentration',
+  'Surface Inside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Air CO2 Concentration',
 ];
 export const keepZoneResults = (key, variable) => WANTED.includes(variable);
 
@@ -78,15 +78,20 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
   }
   // An airflow network run also reports how far each window and door was open, hour by hour; the
   // tool's reruns, every surface's inside temperature.
-  const windows = {}, surfaces = {};
+  // And (reruns since 25 Nov 2026) each surface's convection to the air beside it: EnergyPlus's
+  // "Surface Inside Face Convection Heat Gain Rate" (W), the surface's own gain, so heat into the air
+  // is its negative; kept as heat into the air (surfaceHeat).
+  const windows = {}, surfaces = {}, surfaceHeat = {};
+  const intoAir = (f) => f.map((x) => (x === null ? null : -x));
   for (const key of eso.series.keys()) {
     const [name, variable] = key.split('|');
     if (variable === 'AFN Surface Venting Window or Door Opening Factor') { const f = hourly(eso, variable, name, hours); if (f) windows[name] = f; }
     if (variable === 'Surface Inside Face Temperature') { const f = hourly(eso, variable, name, hours); if (f) surfaces[name] = f; }
+    if (variable === 'Surface Inside Face Convection Heat Gain Rate') { const f = hourly(eso, variable, name, hours); if (f) surfaceHeat[name] = intoAir(f); }
   }
-  const out = { zones, windows, surfaces, hours, missing };
+  const out = { zones, windows, surfaces, surfaceHeat, hours, missing };
   if (step < 60) {
-    const per = Math.round(60 / step), fz = {}, fw = {}, fs = {};
+    const per = Math.round(60 / step), fz = {}, fw = {}, fs = {}, fq = {};
     for (const name of Object.keys(zones)) {
       const t = stepped(eso, 'Zone Mean Air Temperature', name, hours, per);
       if (!t) continue;
@@ -105,8 +110,9 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
       const [name, variable] = key.split('|');
       if (variable === 'AFN Surface Venting Window or Door Opening Factor') { const f = stepped(eso, variable, name, hours, per); if (f) fw[name] = f; }
       if (variable === 'Surface Inside Face Temperature') { const f = stepped(eso, variable, name, hours, per); if (f) fs[name] = f; }
+      if (variable === 'Surface Inside Face Convection Heat Gain Rate') { const f = stepped(eso, variable, name, hours, per); if (f) fq[name] = intoAir(f); }
     }
-    if (Object.keys(fz).length) out.fine = { per, hours, zones: fz, windows: fw, surfaces: fs };
+    if (Object.keys(fz).length) out.fine = { per, hours, zones: fz, windows: fw, surfaces: fs, surfaceHeat: fq };
   }
   return out;
 }
@@ -137,7 +143,7 @@ export function mergeResults(year, part, start) {
   };
   // a part's finer steps, from its start (they replace any earlier rerun's)
   const fine = part.fine ? { ...part.fine, start } : year.fine;
-  return { ...year, zones, windows: lay(part.windows, year.windows), surfaces: lay(part.surfaces, year.surfaces), fine };
+  return { ...year, zones, windows: lay(part.windows, year.windows), surfaces: lay(part.surfaces, year.surfaces), surfaceHeat: lay(part.surfaceHeat, year.surfaceHeat), fine };
 }
 
 // ---------- the results at a moment ----------
@@ -208,6 +214,12 @@ export function ventShare(results, zone, H, span = 0) {
 export function surfaceAtTime(results, name, H) {
   const N = String(name).toUpperCase();
   return lerpAt(results, results.surfaces?.[N], results.fine?.surfaces?.[N], H);
+}
+
+// A surface's convection into the air beside it at moment H (W, EnergyPlus's), or null if not reported.
+export function surfaceHeatAtTime(results, name, H) {
+  const N = String(name).toUpperCase();
+  return lerpAt(results, results.surfaceHeat?.[N], results.fine?.surfaceHeat?.[N], H);
 }
 
 // One zone's conditions at an hour index (0 to 8759); pressure (Pa) for humidity from relative humidity.
