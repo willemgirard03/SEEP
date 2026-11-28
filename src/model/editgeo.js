@@ -438,7 +438,7 @@ function fixZoneFigures(tx, zones) {
 const COPY_TYPES = ['People', 'Lights', 'ElectricEquipment', 'ZoneInfiltration:DesignFlowRate', 'ZoneVentilation:WindandStackOpenArea', 'ZoneVentilation:DesignFlowRate'];
 const NOT_SETTINGS = ['Zone', 'BuildingSurface:Detailed', 'FenestrationSurface:Detailed', 'Space', 'ZoneList'];
 const zoneField = (o) => o && (o.zone_or_zonelist_or_space_or_spacelist_name ?? o.zone_or_space_name ?? o.zone_or_zonelist_name ?? o.zone_name);
-function copyZoneSettings(tx, from, to) {
+export function copyZoneSettings(tx, from, to) {
   const ep = tx.epjson, longer = Object.keys(ep.Zone || {}).filter((z) => z !== from && z.includes(from));
   const mentions = (x) => typeof x === 'string' && x.includes(from) && !longer.some((z) => x.includes(z));
   const conn = Object.values(ep['ZoneHVAC:EquipmentConnections'] || {}).find((o) => o.zone_name === from);

@@ -1361,16 +1361,31 @@ findRunner().then(async () => {
 // A runner started after the page opened is found when the page is next looked at.
 addEventListener('focus', () => { if (!runner || runnerBase) findRunner(); });
 
-const load = (file) => loadText(file.name, () => file.text());
+const load = (file) => loadText(file.name, () => (/\.3dm$/i.test(file.name) ? file.arrayBuffer() : file.text()));
+// Rhino's .3dm reader (rhino3dm, from its CDN), loaded the first time a .3dm is opened
+let rhinoReady = null;
+const rhinoModule = () => (rhinoReady ||= import('rhino3dm').then((m) => m.default()));
+$('rhino-example').addEventListener('click', () => loadText('pancake-slab.3dm', () => fetch('../data/rhino/pancake-slab.3dm').then((r) => { if (!r.ok) throw new Error(`not found (${r.status})`); return r.arrayBuffer(); })));
 
 async function loadText(name, read) {
   $('status').textContent = `Reading ${name}…`;
   massing = null; $('massing').hidden = true; $('mass-open').hidden = false; massEdit.stop(); tools.stop(); toolMode(true);
+  let readNote = null;
   try {
     const text = await read();
     let epjson;
-    // an .idf (EnergyPlus's text input) read into epJSON first, by EnergyPlus's own field order
-    if (/\.idf$/i.test(name) || !/^\s*\{/.test(text)) {
+    // a Rhino model: its closed solids rooms, its loose surfaces windows, doors or interior walls
+    // (src/model/read3dm.js, fromrooms.js)
+    if (/\.3dm$/i.test(name)) {
+      $('status').textContent = `Reading ${name} (loading Rhino's reader)…`;
+      const [rhino, { read3dm }, { buildFromRooms }] = await Promise.all([rhinoModule(), import('../src/model/read3dm.js'), import('../src/model/fromrooms.js')]);
+      const r = read3dm(rhino, new Uint8Array(text)), b = buildFromRooms(r);
+      epjson = b.epjson;
+      const n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`, rep = b.report;
+      readNote = `From Rhino (${r.unit.toLowerCase()}): ${n(r.rooms.length, 'room')} as ${n(rep.zones.length, 'zone')}, ${n(rep.windows, 'window')}, ${n(rep.doors, 'door')}`
+        + (rep.partitions.length ? `, ${n(rep.partitions.length, 'room')} divided by a surface` : '')
+        + (rep.ignored.length + r.skipped.length ? `; left out: ${[...rep.ignored, ...r.skipped].join(', ')}` : '');
+    } else if (/\.idf$/i.test(name) || !/^\s*\{/.test(text)) {
       const [{ parseIDF }, idd] = await Promise.all([import('../src/model/idf.js'), import('../src/model/idd-fields.js').then((x) => x.default)]);
       const r = parseIDF(text, idd);
       if (!r.count) throw new Error('no EnergyPlus objects found in it');
@@ -1390,6 +1405,7 @@ async function loadText(name, read) {
   $('export').disabled = false;
   $('export-idf').disabled = false;
   render(model);
+  if (readNote) popMessage(readNote);
 }
 
 // The examples: the bundled ones (data/index.json: a model, its results and a weather file, so the
