@@ -27,7 +27,62 @@ export const NETWORK_DEFAULTS = {
   doorLeakage50: 30,
   flowExponent: 0.65,
   doors: true, // add interior doors between rooms and circulation
+  // System-less buildings (PLAN.md, Designing with people, section 8): no ideal-loads units, fresh air
+  // by windows (and doors of rooms without windows) opened by CO2 and by the area-rate tracer, and an
+  // exhaust fan in toilets. false keeps the model's own systems.
+  systemLess: true,
 };
+
+// Fresh-air control, all the tool's own choices (METHODS.md):
+// - a window starts to open co2Band ppm below a room's CO2 limit and is fully open at it, so a room that
+//   can reach its limit holds below it (ASHRAE's rates are minimums);
+// - likewise from areaBand below the area-rate tracer's limit of 1 (1 = the room receives exactly
+//   Ra x floor area of outdoor air, in steady state);
+// - toilets (by name) get `exhaust` m3/s of continuous exhaust, an editable figure until ASHRAE 62.1
+//   Table 6.5 is to hand; a toilet with no outside wall or roof cannot have one in the network (it would
+//   need a duct) and is listed instead;
+// - rooms without ASHRAE rates in the model take office space's (rp 2.5 L/s per person, ra 0.3 L/s per
+//   m2, ASHRAE 62.1-2013 Table 6.2.2.1).
+export const FRESH_AIR = { co2Band: 200, areaBand: 0.3, exhaust: 0.025, rp: 2.5, ra: 0.3 };
+export const isToilet = (name) => /toilet|\bwc\b|washroom|restroom|lavator|bath|shower/i.test(name);
+
+// Each zone's fresh-air targets: ASHRAE 62.1 rates from the model's DesignSpecification:OutdoorAir
+// (through Sizing:Zone, as ClimateStudio writes them), else office space's; the design head count from
+// its People; each person's CO2 (m3/s, EnergyPlus's 3.82e-8 m3/s per W of activity); and the CO2 rise
+// at which the room receives exactly Rp x people + Ra x area in steady state: dC = people x G / that
+// flow (a mass balance). schedule: when the room counts as occupied (its People schedule, else the
+// building's: the schedule of the zone with the most people).
+export function freshAirTargets(model) {
+  const ep = model.epjson, specs = ep['DesignSpecification:OutdoorAir'] || {};
+  const specOf = {};
+  for (const sz of Object.values(ep['Sizing:Zone'] || {})) if (specs[sz.design_specification_outdoor_air_object_name]) specOf[sz.zone_or_zonelist_name] = specs[sz.design_specification_outdoor_air_object_name];
+  const out = {};
+  let main = null;
+  for (const z of Object.values(model.zones)) {
+    const area = z.floorArea.value, sp = specOf[z.name];
+    const rp = sp ? (sp.outdoor_air_flow_per_person ?? 0) * 1000 : FRESH_AIR.rp, ra = sp ? (sp.outdoor_air_flow_per_zone_floor_area ?? 0) * 1000 : FRESH_AIR.ra;
+    const people = z.people ? z.people.density.value * area : 0;
+    const g = z.people ? (z.people.activityLevel?.value ?? 120) * z.people.co2GenerationRate.value : 0;
+    const flow = (rp * people + ra * area) / 1000;
+    out[z.name] = { rp, ra, area, people, co2PerPerson: g, dC: people > 0 && flow > 0 ? (people * g / flow) * 1e6 : null, schedule: people > 0 ? z.people.schedule : null, fromModel: !!sp };
+    if (people > 0 && (!main || people > out[main].people)) main = z.name;
+  }
+  for (const t of Object.values(out)) if (!t.schedule && main) t.schedule = out[main].schedule;
+  return out;
+}
+
+// Toilets' exhaust: { [zone]: { flow (m3/s), surface: the outside wall or roof it leaves through, or
+// null when the zone has none } }.
+export function exhaustOf(model, flow = FRESH_AIR.exhaust) {
+  const out = {};
+  for (const z of Object.values(model.zones)) {
+    if (!isToilet(z.name)) continue;
+    const outside = z.surfaces.map((n) => model.surfaces[n]).filter((s) => s?.boundary === 'Outdoors');
+    const pick = outside.find((s) => /roof/i.test(s.surfaceType)) || outside[0];
+    out[z.name] = { flow, surface: pick ? pick.name : null };
+  }
+  return out;
+}
 
 const RHO = 1.2041; // kg/m3, air at 20 degC
 // Mass flow coefficient at 1 Pa (kg/s/Pa^n) from a volume flow at 50 Pa (m3/h).
@@ -94,7 +149,18 @@ export function networkElements(model, options = {}) {
   }
   if (o.states) for (const l of links) if (l.type === 'opening' && l.name in o.states) l.control = o.states[l.name] ? 'open' : 'closed';
   if (o.openFactors) for (const l of links) if (l.type === 'opening' && l.name in o.openFactors) l.openFactor = o.openFactors[l.name];
+  addExhaust(model, links, o);
   return { zones: Object.keys(model.zones), links, doors, options: o };
+}
+
+// A system-less model's toilet exhaust: the crack of the outside wall or roof it leaves through becomes a
+// fan (type 'fan': a fixed outflow, flow kg/s, while on; the crack when off).
+function addExhaust(model, links, o) {
+  if (!o.systemLess) return;
+  for (const [zone, e] of Object.entries(o.exhaust || exhaustOf(model))) {
+    const l = e.surface && links.find((k) => k.type === 'crack' && k.name === e.surface && k.from === zone);
+    if (l) Object.assign(l, { type: 'fan', flow: e.flow * RHO, exhaustOf: zone });
+  }
 }
 
 // The airflow network a model already has (AirflowNetwork:MultiZone:Surface and its components), as
@@ -129,6 +195,7 @@ export function modelNetwork(model, o = NETWORK_DEFAULTS) {
   }
   if (o.states) for (const l of links) if (l.type === 'opening' && l.name in o.states) l.control = o.states[l.name] ? 'open' : 'closed';
   if (o.openFactors) for (const l of links) if (l.type === 'opening' && l.name in o.openFactors) l.openFactor = o.openFactors[l.name];
+  addExhaust(model, links, o);
   const sc = Object.values(ep['AirflowNetwork:SimulationControl'] || {})[0];
   const axis = sc && sc.wind_pressure_coefficient_type !== 'Input'
     ? { azimuth: sc.azimuth_angle_of_long_axis_of_building ?? 0, ratio: sc.ratio_of_building_width_along_short_axis_to_width_along_long_axis ?? 1 } : null;
@@ -165,6 +232,7 @@ const NETWORK_OUTPUTS = [
 export function toAirflowNetwork(model, options = {}) {
   const { links, doors, options: o } = networkElements(model, options);
   const ep = structuredClone(model.epjson);
+  for (const k of Object.keys(ep)) if (k.startsWith('NVV:')) delete ep[k]; // the tool's own data (export-epjson.js stripToolData)
   // Simple airflow objects are replaced by the network.
   delete ep['ZoneVentilation:WindandStackOpenArea'];
   delete ep['ZoneInfiltration:DesignFlowRate'];
@@ -208,8 +276,14 @@ export function toAirflowNetwork(model, options = {}) {
   }
   ep['AirflowNetwork:MultiZone:Zone'] = zones;
 
-  const cracks = {}, openings = {}, detailed = {}, surfaces = {};
+  const cracks = {}, openings = {}, detailed = {}, surfaces = {}, exhaustFans = {};
+  if (o.systemLess) removeSystems(ep);
   for (const l of links) {
+    if (l.type === 'fan') {
+      exhaustFans[`AFN Exhaust ${l.exhaustOf}`] = { air_mass_flow_coefficient_when_the_zone_exhaust_fan_is_off_at_reference_conditions: l.coefficient, air_mass_flow_exponent_when_the_zone_exhaust_fan_is_off: l.exponent, reference_crack_conditions: 'AFN Reference Conditions' };
+      surfaces[`AFN Surface ${l.name}`] = { surface_name: l.name, leakage_component_name: `AFN Exhaust ${l.exhaustOf}`, window_door_opening_factor_or_crack_factor: 1 };
+      continue;
+    }
     if (l.type === 'crack') {
       cracks[`AFN Crack ${l.name}`] = { air_mass_flow_coefficient_at_reference_conditions: l.coefficient, air_mass_flow_exponent: l.exponent, reference_crack_conditions: 'AFN Reference Conditions' };
       surfaces[`AFN Surface ${l.name}`] = { surface_name: l.name, leakage_component_name: `AFN Crack ${l.name}`, window_door_opening_factor_or_crack_factor: 1 };
@@ -247,7 +321,11 @@ export function toAirflowNetwork(model, options = {}) {
     };
   }
   if (doors.some((d) => !d.own)) writeDoors(ep, doors.filter((d) => !d.own));
-  if (o.gradual) gradualVenting(ep, model, links, surfaces, setpointOf);
+  if (o.systemLess) {
+    freshAirControl(ep, model, links, surfaces, setpointOf, o);
+    writeExhaust(ep, links);
+    if (Object.keys(exhaustFans).length) ep['AirflowNetwork:MultiZone:Component:ZoneExhaustFan'] = exhaustFans;
+  } else if (o.gradual) gradualVenting(ep, model, links, surfaces, setpointOf);
   ep['AirflowNetwork:MultiZone:Surface:Crack'] = cracks;
   ep['AirflowNetwork:MultiZone:Component:SimpleOpening'] = openings;
   if (Object.keys(detailed).length) ep['AirflowNetwork:MultiZone:Component:DetailedOpening'] = detailed;
@@ -257,11 +335,11 @@ export function toAirflowNetwork(model, options = {}) {
   const frequency = o.reporting || 'Hourly';
   const outputs = { ...ep['Output:Variable'] };
   const zoneFine = frequency === 'Timestep' ? ['Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air CO2 Concentration'] : [];
-  for (const v of new Set([...NETWORK_OUTPUTS, ...(o.checkOutputs ? CHECK_OUTPUTS : []), ...(o.surfaceTemperatures ? ['Surface Inside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate'] : []), ...zoneFine])) {
+  for (const v of new Set([...NETWORK_OUTPUTS, ...(o.checkOutputs ? CHECK_OUTPUTS : []), ...(o.surfaceTemperatures ? ['Surface Inside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate'] : []), ...(o.systemLess ? ['Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration'] : []), ...zoneFine])) {
     outputs[`AFN check ${v}`] = { key_value: '*', variable_name: v, reporting_frequency: frequency };
   }
   ep['Output:Variable'] = outputs;
-  if (o.skipSizing) skipSizing(ep);
+  if (o.skipSizing && !o.systemLess) skipSizing(ep);
   if (o.timestepsPerHour) {
     const [name, t] = Object.entries(ep.Timestep || { 'Timestep 1': { number_of_timesteps_per_hour: 6 } })[0];
     ep.Timestep = { [name]: { ...t, number_of_timesteps_per_hour: Math.max(t.number_of_timesteps_per_hour ?? 6, o.timestepsPerHour) } };
@@ -360,4 +438,128 @@ function writeDoors(ep, doors) {
     write(d.partnerName, d.partnerSurface, d.name, d.partnerVertices, d.partnerZone);
   }
   ep['FenestrationSurface:Detailed'] = fen;
+}
+
+// System-less: the model's heating, cooling and ventilation equipment taken out - ClimateStudio's
+// ideal-loads units (which supply mechanical outdoor air even with heating and cooling off), their
+// equipment lists, connections and node lists, thermostats and humidistats, and zone sizing, which only
+// sizes that equipment.
+function removeSystems(ep) {
+  for (const k of ['ZoneHVAC:IdealLoadsAirSystem', 'ZoneHVAC:EquipmentList', 'ZoneHVAC:EquipmentConnections', 'ZoneControl:Thermostat', 'ZoneControl:Humidistat',
+    'ThermostatSetpoint:DualSetpoint', 'ThermostatSetpoint:SingleHeating', 'ThermostatSetpoint:SingleCooling', 'ThermostatSetpoint:SingleHeatingOrCooling',
+    'Sizing:Zone', 'Sizing:Parameters', 'DesignSpecification:OutdoorAir', 'DesignSpecification:ZoneAirDistribution', 'NodeList', 'OutdoorAir:NodeList', 'OutdoorAir:Node']) delete ep[k];
+  for (const k of Object.keys(ep)) if (k.startsWith('SizingPeriod:')) delete ep[k];
+  for (const c of Object.values(ep.SimulationControl || {})) {
+    Object.assign(c, { do_zone_sizing_calculation: 'No', do_system_sizing_calculation: 'No', do_plant_sizing_calculation: 'No', run_simulation_for_sizing_periods: 'No' });
+  }
+  // the model's own EMS sensors may read the units' outputs; they go with them
+  const sensors = ep['EnergyManagementSystem:Sensor'] || {};
+  for (const [k, v] of Object.entries(sensors)) if (/ideal loads/i.test(String(v.output_variable_or_output_meter_name))) delete sensors[k];
+}
+
+// Toilets' exhaust fans: a Fan:ZoneExhaust on a zone exhaust node of the zone's own equipment list, run
+// continuously (the tool's choice; ASHRAE 62.1 6.5 asks for exhaust while occupied).
+function writeExhaust(ep, links) {
+  const fans = links.filter((l) => l.type === 'fan');
+  if (!fans.length) return;
+  ep['Schedule:Constant'] = { ...ep['Schedule:Constant'], 'AFN Always On': { hourly_value: 1 } };
+  const fanObj = {}, lists = {}, conns = {};
+  for (const l of fans) {
+    const z = l.exhaustOf, name = `AFN Exhaust ${z}`;
+    fanObj[name] = { availability_schedule_name: 'AFN Always On', fan_total_efficiency: 0.5, pressure_rise: 100, maximum_flow_rate: l.flow / RHO, air_inlet_node_name: `${z} AFN Exhaust Node`, air_outlet_node_name: `${z} AFN Exhaust Outlet`, end_use_subcategory: 'Toilet exhaust' };
+    lists[`${z} AFN Equipment`] = { load_distribution_scheme: 'SequentialLoad', equipment: [{ zone_equipment_object_type: 'Fan:ZoneExhaust', zone_equipment_name: name, zone_equipment_cooling_sequence: 1, zone_equipment_heating_or_no_load_sequence: 1 }] };
+    conns[`${z} AFN Connections`] = { zone_name: z, zone_conditioning_equipment_list_name: `${z} AFN Equipment`, zone_air_exhaust_node_or_nodelist_name: `${z} AFN Exhaust Node`, zone_air_node_name: `${z} AFN Air Node` };
+  }
+  ep['Fan:ZoneExhaust'] = { ...ep['Fan:ZoneExhaust'], ...fanObj };
+  ep['ZoneHVAC:EquipmentList'] = { ...ep['ZoneHVAC:EquipmentList'], ...lists };
+  ep['ZoneHVAC:EquipmentConnections'] = { ...ep['ZoneHVAC:EquipmentConnections'], ...conns };
+}
+
+// Fresh air by CO2 and by the area-rate tracer, with the temperature venting, in one EMS program run at
+// the start of every timestep (as gradualVenting). For each zone, while it is occupied:
+//   fC = (CO2 - (outdoor CO2 + dC - co2Band)) / co2Band, fA = (tracer - (1 - areaBand)) / areaBand,
+// each kept within 0 and 1; fT is the temperature venting (gradual or open/shut, warmer than outdoors and
+// allowed by its schedule, as before). Its windows open to their full factor x max(fT, fC, fA). A zone
+// without windows (not a toilet, which has its exhaust) opens its doors that would otherwise stay shut by
+// max(fC, fA). The tracer is EnergyPlus's generic contaminant: each zone gives off Ra x area x 1e-6 m3/s,
+// so it settles at 1 ppm when the zone receives exactly Ra x area of outdoor air; outdoors it is 0.
+function freshAirControl(ep, model, links, surfaces, setpointOf, o) {
+  const targets = freshAirTargets(model);
+  const co2Band = o.co2Band ?? FRESH_AIR.co2Band, areaBand = o.areaBand ?? FRESH_AIR.areaBand;
+  const cb = Object.values(ep.ZoneAirContaminantBalance || {})[0] || {};
+  const co2Out = cb.outdoor_carbon_dioxide_schedule_name || 'AFN CO2 Outdoor';
+  ep['Schedule:Constant'] = { ...ep['Schedule:Constant'], 'AFN Always On': { hourly_value: 1 }, 'AFN Generic Outdoor': { hourly_value: 0 }, ...(cb.outdoor_carbon_dioxide_schedule_name ? {} : { 'AFN CO2 Outdoor': { hourly_value: 400 } }) };
+  ep.ZoneAirContaminantBalance = { 'ZoneAirContaminantBalance 1': { carbon_dioxide_concentration: 'Yes', outdoor_carbon_dioxide_schedule_name: co2Out, generic_contaminant_concentration: 'Yes', outdoor_generic_contaminant_schedule_name: 'AFN Generic Outdoor' } };
+  const sensors = {}, actuators = {}, lines = [];
+  const clamp = (v) => [`IF ${v} > 1`, `SET ${v} = 1`, 'ENDIF', `IF ${v} < 0`, `SET ${v} = 0`, 'ENDIF'];
+  sensors.AFN_Tout = { output_variable_or_output_meter_index_key_name: 'Environment', output_variable_or_output_meter_name: 'Site Outdoor Air Drybulb Temperature' };
+  sensors.AFN_Cout = { output_variable_or_output_meter_index_key_name: co2Out, output_variable_or_output_meter_name: 'Schedule Value' };
+  // Occupied: each occupancy schedule read (AFN_Ok), and a 0/1 schedule set from it every timestep
+  // ('AFN Occupied k'), which also switches the area-rate tracer on: ASHRAE asks for Ra x area while a
+  // room is occupied, so the tracer is given off only then (otherwise it builds up overnight and opens
+  // every window wide at the first occupied hour).
+  const occSensor = {}, occFlag = {}, constants = {};
+  for (const t of Object.values(targets)) {
+    if (!t.schedule || occSensor[t.schedule]) continue;
+    const k = Object.keys(occSensor).length;
+    occSensor[t.schedule] = `AFN_O${k}`;
+    occFlag[t.schedule] = `AFN Occupied ${k}`;
+    sensors[`AFN_O${k}`] = { output_variable_or_output_meter_index_key_name: t.schedule, output_variable_or_output_meter_name: 'Schedule Value' };
+    constants[`AFN Occupied ${k}`] = { hourly_value: 1 };
+    actuators[`AFN_S${k}`] = { actuated_component_unique_name: `AFN Occupied ${k}`, actuated_component_type: 'Schedule:Constant', actuated_component_control_type: 'Schedule Value' };
+    lines.push(`SET AFN_S${k} = 0`, `IF AFN_O${k} > 0`, `SET AFN_S${k} = 1`, 'ENDIF');
+  }
+  ep['Schedule:Constant'] = { ...ep['Schedule:Constant'], ...constants };
+  const sources = {};
+  for (const [z, t] of Object.entries(targets)) {
+    if (t.ra > 0) sources[`AFN Area Tracer ${z}`] = { zone_name: z, design_generation_rate: (t.ra / 1000) * t.area * 1e-6, generation_schedule_name: t.schedule ? occFlag[t.schedule] : 'AFN Always On', design_removal_coefficient: 0, removal_schedule_name: 'AFN Always On' };
+  }
+  ep['ZoneContaminantSourceAndSink:Generic:Constant'] = { ...ep['ZoneContaminantSourceAndSink:Generic:Constant'], ...sources };
+  const zoneF = {}, windowed = new Set();
+  Object.values(model.zones).forEach((z, i) => {
+    const t = targets[z.name];
+    const wins = links.filter((l) => !l.door && l.type === 'opening' && l.control === 'zone' && l.from === z.name);
+    if (wins.length) windowed.add(z.name);
+    if (!wins.length && isToilet(z.name)) return;
+    sensors[`AFN_C${i}`] = { output_variable_or_output_meter_index_key_name: z.name, output_variable_or_output_meter_name: 'Zone Air CO2 Concentration' };
+    sensors[`AFN_G${i}`] = { output_variable_or_output_meter_index_key_name: z.name, output_variable_or_output_meter_name: 'Zone Air Generic Air Contaminant Concentration' };
+    const occ = t.schedule ? occSensor[t.schedule] : null;
+    lines.push('SET AFN_fC = 0', 'SET AFN_fA = 0', 'SET AFN_fT = 0');
+    if (occ) lines.push(`IF ${occ} > 0`);
+    if (t.dC !== null) lines.push(`SET AFN_fC = (AFN_C${i} - (AFN_Cout + ${t.dC.toFixed(1)} - ${co2Band})) / ${co2Band}`, ...clamp('AFN_fC'));
+    if (t.ra > 0) lines.push(`SET AFN_fA = (AFN_G${i} - (1 - ${areaBand})) / ${areaBand}`, ...clamp('AFN_fA'));
+    if (occ) lines.push('ENDIF');
+    if (wins.length && z.ventilation) {
+      sensors[`AFN_T${i}`] = { output_variable_or_output_meter_index_key_name: z.name, output_variable_or_output_meter_name: 'Zone Mean Air Temperature' };
+      if (o.gradual) lines.push(`SET AFN_fT = (AFN_T${i} - ${setpointOf(z)}) / ${GRADUAL_BAND}`, ...clamp('AFN_fT'));
+      else lines.push(`IF AFN_T${i} > ${setpointOf(z)}`, 'SET AFN_fT = 1', 'ENDIF');
+      lines.push(`IF AFN_T${i} <= AFN_Tout`, 'SET AFN_fT = 0', 'ENDIF');
+      if (z.ventilation.schedule) {
+        sensors[`AFN_A${i}`] = { output_variable_or_output_meter_index_key_name: z.ventilation.schedule, output_variable_or_output_meter_name: 'Schedule Value' };
+        lines.push(`IF AFN_A${i} <= 0`, 'SET AFN_fT = 0', 'ENDIF');
+      }
+    }
+    lines.push(`SET AFN_F${i} = @Max (@Max AFN_fT AFN_fC) AFN_fA`);
+    zoneF[z.name] = `AFN_F${i}`;
+    for (const l of wins) {
+      const s = surfaces[`AFN Surface ${l.name}`], name = `AFN_W${Object.keys(actuators).length}`;
+      actuators[name] = { actuated_component_unique_name: l.name, actuated_component_type: 'AirFlow Network Window/Door Opening', actuated_component_control_type: 'Venting Opening Factor' };
+      lines.push(`SET ${name} = ${s.window_door_opening_factor_or_crack_factor} * AFN_F${i}`);
+    }
+  });
+  // doors of rooms without windows, where they would otherwise stay shut
+  for (const l of links) {
+    if (!l.door || l.type !== 'opening' || l.control !== 'closed' || !l.to) continue;
+    const fs = [l.from, l.to].filter((z) => zoneF[z] && !windowed.has(z)).map((z) => zoneF[z]);
+    if (!fs.length) continue;
+    surfaces[`AFN Surface ${l.name}`].ventilation_control_mode = 'Constant';
+    const name = `AFN_W${Object.keys(actuators).length}`;
+    actuators[name] = { actuated_component_unique_name: l.name, actuated_component_type: 'AirFlow Network Window/Door Opening', actuated_component_control_type: 'Venting Opening Factor' };
+    lines.push(`SET ${name} = ${l.openFactor} * ${fs.length > 1 ? `(@Max ${fs[0]} ${fs[1]})` : fs[0]}`);
+  }
+  if (!lines.length) return;
+  ep['EnergyManagementSystem:Sensor'] = { ...ep['EnergyManagementSystem:Sensor'], ...sensors };
+  ep['EnergyManagementSystem:Actuator'] = { ...ep['EnergyManagementSystem:Actuator'], ...actuators };
+  ep['EnergyManagementSystem:Program'] = { ...ep['EnergyManagementSystem:Program'], AFN_FreshAir: { lines: lines.map((program_line) => ({ program_line })) } };
+  ep['EnergyManagementSystem:ProgramCallingManager'] = { ...ep['EnergyManagementSystem:ProgramCallingManager'], 'AFN Fresh Air': { energyplus_model_calling_point: 'BeginTimestepBeforePredictor', programs: [{ program_name: 'AFN_FreshAir' }] } };
 }

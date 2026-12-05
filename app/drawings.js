@@ -155,7 +155,7 @@ export function onPlane(g, q) {
 }
 
 // The drawing as SVG for a view w x h px, its middle at (cx, cy) metres, s px to the metre. marks:
-// { labels: [[u, v, text]], levels: [[v, name, figure]] } in metres on the plane.
+// { labels: [[u, v, text, note]], labelTurn (degrees), levels: [[v, name, figure]] } in metres on the plane.
 export function drawSVG(g, { w, h, cx, cy, s }, marks = {}) {
   const X = (u) => r1(w / 2 + (u - cx) * s), Y = (v) => r1(h / 2 - (v - cy) * s);
   const path = (loops) => loops.map((L) => `M${L.map(([u, v]) => `${X(u)} ${Y(v)}`).join('L')}Z`).join('');
@@ -182,10 +182,16 @@ export function drawSVG(g, { w, h, cx, cy, s }, marks = {}) {
   // size against the walls as the drawing zooms; never thinner than 2.2 px. --shade with an ink edge
   const pane = Math.max(2.2, 0.06 * s), core = Math.max(0.8, pane - 1.6);
   if (g.glass.length) out += `<path d="${segs(g.glass)}" fill="none" stroke="var(--ink)" stroke-width="${pane.toFixed(2)}" stroke-linecap="butt"/><path d="${segs(g.glass)}" fill="none" stroke="var(--shade)" stroke-width="${core.toFixed(2)}" stroke-linecap="butt"/>`;
-  for (const [u, v, text] of marks.labels || []) {
-    const x = X(u), y = Y(v), tw = text.length * 9 * 0.58 + 6;
-    out += `<rect x="${r1(x - tw / 2)}" y="${r1(y - 7.5)}" width="${r1(tw)}" height="13" fill="var(--panel)" opacity="0.85"/><text x="${x}" y="${r1(y + 3)}" text-anchor="middle" font-size="9" fill="var(--ink2)" font-family="var(--sans)">${esc(text)}</text>`;
+  // the zones' names (marks.labelOpacity: the plan's Zone names layer, 0-1)
+  if (marks.labels?.length) out += `<g opacity="${marks.labelOpacity ?? 1}">`;
+  // each upright for the north put up the view (marks.labelTurn, degrees: the drawing's own turn undone),
+  // its note under it (marks.labels' fourth item: the zone's peak occupancy)
+  for (const [u, v, text, note] of marks.labels || []) {
+    const x = X(u), y = Y(v), tw = Math.max(text.length * 9 * 0.58, note ? note.length * 8 * 0.58 : 0) + 6, h = note ? 24 : 13;
+    out += `<g${marks.labelTurn ? ` transform="rotate(${marks.labelTurn.toFixed(2)} ${r1(x)} ${r1(y)})"` : ''}><rect x="${r1(x - tw / 2)}" y="${r1(y - 7.5)}" width="${r1(tw)}" height="${h}" fill="var(--panel)" opacity="0.85"/><text x="${x}" y="${r1(y + 3)}" text-anchor="middle" font-size="9" fill="var(--ink2)" font-family="var(--sans)">${esc(text)}</text>`
+      + (note ? `<text x="${x}" y="${r1(y + 14)}" text-anchor="middle" font-size="8" fill="var(--ink3)" font-family="var(--mono)">${esc(note)}</text>` : '') + '</g>';
   }
+  if (marks.labels?.length) out += '</g>';
   if (!g.box) out += `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="var(--ink3)">The cut passes nothing of the building</text>`;
   return out + `<rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" fill="none" stroke="var(--rule2)" stroke-width="0.6"/></svg>`;
 }

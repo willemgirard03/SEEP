@@ -34,9 +34,9 @@ export const VENT_BANDS = [
 
 // The layers, each with its strength (multiplied by the sky's own opacity) and whether it starts on.
 export const SKY_LAYERS = {
-  grid: { name: 'Rings and meridians', on: true },
-  paths: { name: 'Sun paths', on: true },
-  hours: { name: 'Hour lines', on: true },
+  grid: { name: 'Rings and meridians', on: false },
+  paths: { name: 'Sun paths', on: false },
+  hours: { name: 'Hour lines', on: false },
   dots: { name: 'Weather hours', on: false },
   compass: { name: 'Compass', on: true },
 };
@@ -87,6 +87,7 @@ export class SkyDome {
     this.shown = true; this.opacity = 0.5; this.sunShown = true; this.labels = true; this.sunLabels = true; this.shadows = true;
     this.layers = Object.fromEntries(Object.entries(SKY_LAYERS).map(([k, l]) => [k, l.on]));
     this.layerOpacity = {}; this.sunOpacity = 1; // each layer's opacity (times the sky's), and the sun's
+    this.labelOpacity = 1; this.sunLabelOpacity = 1; // the sky's labels', and the sun's
     this.state = null; // { R, north, doy, hour, weather, limits }
     this.group = new THREE.Group();
     this.group.userData.noSection = true;
@@ -225,6 +226,7 @@ export class SkyDome {
     this.group.updateMatrixWorld();
     const R = s.R, out = [], P = this.P, on = (k) => this.shown && this.layers[k];
     const tag = (p, t, o) => { const q = P(p); if (q) out.push(label(q[0], q[1], t, o)); };
+    out.push(`<g opacity="${this.labelOpacity}">`); // the sky's labels
     if (this.labels && on('grid')) {
       // Each altitude ring named at the side of the view.
       for (const a of [30, 60]) {
@@ -240,11 +242,12 @@ export class SkyDome {
     }
     if (this.labels && on('hours')) for (const h of this.hours || []) if (h.tag && h.h % 2 === 0) tag(h.tag, `${h.h}h`, { size: 7.5, fill: 'var(--ink3)', bg: 0.75 });
     if (this.labels && on('paths')) for (const p of this.seasons || []) if (p.noon) tag(p.noon, p.label, { size: 8.5, fill: 'var(--poche)' });
+    out.push('</g>');
     this.marks = {};
     if (this.sunShown) {
       out.push(`<g opacity="${this.sunOpacity}">`);
       const { m, d } = monthDayOf(s.doy), mid = this.day?.flat().reduce((a, p) => (p[2] > a[2] ? p : a), [0, 0, -1]);
-      if (this.sunLabels && mid && mid[2] > 0) tag(mid, `${MONTHS[m - 1]} ${d} path`, { size: 8.5, fill: 'var(--sun)' });
+      if (this.sunLabels && mid && mid[2] > 0) { out.push(`<g opacity="${this.sunLabelOpacity}">`); tag(mid, `${MONTHS[m - 1]} ${d} path`, { size: 8.5, fill: 'var(--sun)' }); out.push('</g>'); }
       const sun = this.sunAt();
       if (sun.alt > 0) {
         // the ray stops where it meets the building
@@ -255,7 +258,7 @@ export class SkyDome {
           out.push(line(q[0], q[1], o[0] - u[0] * 2, o[1] - u[1] * 2, { stroke: 'var(--sun)', w: 1.1 }), head(o[0], o[1], u[0], u[1], 'var(--sun)', 7, 3));
           out.push(circle(q[0], q[1], 11, { fill: 'var(--sun)', opacity: 0.18 }), circle(q[0], q[1], 7, { fill: 'var(--sun)', stroke: 'var(--panel)', 'stroke-width': 1.2 }));
           // Azimuth from due south, east negative, as sun charts give it.
-          if (this.sunLabels) out.push(label(q[0], q[1] - 14, `β ${sun.alt.toFixed(1)}° · az ${wrap180(sun.az - 180).toFixed(1)}°`, { size: 9, fill: 'var(--ink2)' }));
+          if (this.sunLabels) out.push(`<g opacity="${this.sunLabelOpacity}">${label(q[0], q[1] - 14, `β ${sun.alt.toFixed(1)}° · az ${wrap180(sun.az - 180).toFixed(1)}°`, { size: 9, fill: 'var(--ink2)' })}</g>`);
           this.marks.sun = q; this.marks.ray = [q, o];
         }
       }

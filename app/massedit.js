@@ -30,7 +30,7 @@
 
 import * as THREE from 'three';
 import { askNumber } from './sections.js';
-import { AXIS, CLICK_PX, gripMark, gripAt, cursorFor, dragLength, dragAngle, angleOf, dragOnPlane, screenDir, dim, label, line, head, path, poly, circle, arrayBracket } from './handles.js';
+import { AXIS, CLICK_PX, handlesOn, gripMark, gripAt, cursorFor, dragLength, dragAngle, angleOf, dragOnPlane, screenDir, dim, label, line, head, path, poly, circle, arrayBracket } from './handles.js';
 import { isSeam, slideSeam, moveZone, turnPlan, bayExtents, setArraySpan, zoneFrame, pushFace, pushWall, moveStorey, turnZone, unitLayout, unitOf, windowHeights, setCount, setSpacing, spreadSide, dragPitch, sideWindows, faceLength, zoneHeight, faceBearing, compassWord } from '../src/model/massing.js';
 
 // A face named for the way it looks ('south face'), or the roof or floor.
@@ -100,7 +100,7 @@ export class MassingEditor {
     Object.assign(this.svg.style, { left: `${cr.left - kr.left}px`, top: `${cr.top - kr.top}px`, width: `${cr.width}px`, height: `${cr.height}px` });
     const P = this.P, grips = [];
     let g = m ? this.brokenWindows().map((v) => poly(v.map(P), { stroke: 'var(--sun)', w: 1.2, dash: '3 2' })).join('') : '';
-    if (!this.target || !m) {
+    if (!this.target || !m || !handlesOn()) {
       this.grips = [];
       if (this.shown !== g) this.svg.innerHTML = this.shown = g;
       return;

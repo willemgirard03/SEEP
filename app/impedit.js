@@ -9,7 +9,7 @@
 // wall or the floor's outline is drawn where it will be.
 
 import * as THREE from 'three';
-import { gripMark, line, label, poly, screenDir, CLICK_PX } from './handles.js';
+import { gripMark, line, label, poly, screenDir, CLICK_PX, handlesOn } from './handles.js';
 import { askNumber } from './sections.js';
 
 const STEP = 0.05;
@@ -55,7 +55,7 @@ export class ImportedHandles3D {
     Object.assign(this.svg.style, { left: `${cr.left - kr.left}px`, top: `${cr.top - kr.top}px`, width: `${cr.width}px`, height: `${cr.height}px` });
     const t = this.targets(), d = this.drag, P = this.P;
     this.grips = [];
-    if (!t) { if (this.shown !== '') this.svg.innerHTML = this.shown = ''; return; }
+    if (!t || !handlesOn()) { if (this.shown !== '') this.svg.innerHTML = this.shown = ''; return; }
     let g = '';
     if (d?.wall && d.moved) {
       const w = d.wall, at = (p) => P([p[0] + w.n[0] * d.d, p[1] + w.n[1] * d.d, p[2]]);

@@ -38,7 +38,7 @@ let clock = null; // held, at a set speed: { wall (ms), air (s), rate } it runs 
 self.onmessage = ({ data: m }) => {
   if (m.type === 'model') {
     const model = importEpJSON(m.epjson);
-    net = buildNetwork(model);
+    net = buildNetwork(model, { systemLess: m.systemLess !== false });
     // the cells laid along the building's walls, as the page's (frame.js)
     const t = inGridFrame(model, net, gridFrame(model));
     grid = new GridFlow(prepareRoomFlow(voxelize(t.model, { cell: m.cell ?? 0.5 }), t.net, t.model), t.model);

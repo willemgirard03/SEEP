@@ -1,0 +1,52 @@
+// Fresh air in system-less buildings (PLAN.md section 8): the outdoor-air share through other rooms,
+// and the rerun's tracers, control program and exhaust fan.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { outdoorAirByZone, requiredOutdoorAir } from '../src/solver/freshair.js';
+import { readFileSync, existsSync } from 'node:fs';
+
+test('outdoor air: a room fed through another room inherits its staleness', () => {
+  // outdoors -> A (2 kg/s); A -> B (1), A -> C (1); B and C -> outdoors. Each needs 500 L/s.
+  const net = { zones: ['A', 'B', 'C'], links: [{ n: 0, m: -1 }, { n: 0, m: 1 }, { n: 1, m: -1 }, { n: 0, m: 2 }, { n: 2, m: -1 }] };
+  const solution = { links: [
+    { forward: 0, backward: 2 }, { forward: 1, backward: 0 }, { forward: 1, backward: 0 }, { forward: 1, backward: 0 }, { forward: 1, backward: 0 },
+  ] };
+  const r = outdoorAirByZone(net, solution, [500, 500, 500]);
+  // A: 2 kg/s = 1667 L/s of outdoor air for 500 L/s needed: level 0.3
+  assert.ok(Math.abs(r[0].level - 0.3) < 1e-9);
+  // B: 833 L/s of A's air at 0.3, plus its own 500: level 0.9, effectively 556 L/s, not the 833 that flow through
+  assert.ok(Math.abs(r[1].level - 0.9) < 1e-9 && Math.abs(r[1].effective - 500 / 0.9) < 1e-6);
+  // air circling between two rooms with no way to outdoors is not ventilation
+  const loop = outdoorAirByZone({ zones: ['X', 'Y'], links: [{ n: 0, m: 1 }] }, { links: [{ forward: 1, backward: 1 }] }, [10, 10]);
+  assert.equal(loop[0].level, Infinity);
+  assert.equal(loop[0].effective, 0);
+  assert.equal(requiredOutdoorAir({ rp: 2.5, ra: 0.3, area: 100 }, 5, true), 42.5);
+  assert.equal(requiredOutdoorAir({ rp: 2.5, ra: 0.3, area: 100 }, 5, false), 0);
+});
+
+const EM = 'data/Emmenweid 2226.epJSON';
+test('system-less rerun: no ideal loads, both tracers, a control program, exhaust in the toilet with a roof', { skip: existsSync(EM) ? false : 'no Emmenweid' }, async () => {
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { toAirflowNetwork, freshAirTargets, exhaustOf } = await import('../src/model/airflow-network.js');
+  const model = importEpJSON(JSON.parse(readFileSync(EM, 'utf8')));
+  const ep = toAirflowNetwork(model, { runPeriod: [1, 13, 1, 19] });
+  assert.equal(ep['ZoneHVAC:IdealLoadsAirSystem'], undefined);
+  assert.equal(ep['ZoneControl:Thermostat'], undefined);
+  const cb = Object.values(ep.ZoneAirContaminantBalance)[0];
+  assert.equal(cb.carbon_dioxide_concentration, 'Yes');
+  assert.equal(cb.generic_contaminant_concentration, 'Yes');
+  const t = freshAirTargets(model);
+  // office space: 2.36 L/s per person and 0.30 L/s per m2 from the model (ClimateStudio's), a CO2 rise from the mass balance
+  assert.ok(Math.abs(t.GF_Office_1_0.rp - 2.36) < 0.01 && Math.abs(t.GF_Office_1_0.ra - 0.305) < 0.01);
+  const src = ep['ZoneContaminantSourceAndSink:Generic:Constant']['AFN Area Tracer GF_Office_1_0'];
+  assert.ok(Math.abs(src.design_generation_rate - t.GF_Office_1_0.ra / 1000 * t.GF_Office_1_0.area * 1e-6) < 1e-15);
+  assert.ok(ep['EnergyManagementSystem:Program'].AFN_FreshAir.lines.length > 50);
+  const ex = exhaustOf(model);
+  assert.equal(ex['2F_Toilet_11'].surface, '2F_Toilet_11:f5', 'the upstairs toilet leaves through its roof');
+  assert.equal(ex.GF_Toilet_7.surface, null, 'the ground-floor toilet has no outside wall or roof');
+  assert.deepEqual(Object.keys(ep['Fan:ZoneExhaust']), ['AFN Exhaust 2F_Toilet_11']);
+  // the model's own systems back when asked
+  const own = toAirflowNetwork(model, { runPeriod: [1, 13, 1, 19], systemLess: false });
+  assert.ok(own['ZoneHVAC:IdealLoadsAirSystem']);
+  assert.equal(own['Fan:ZoneExhaust'], undefined);
+});

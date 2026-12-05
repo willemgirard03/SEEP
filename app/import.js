@@ -1,9 +1,21 @@
 import * as THREE from 'three';
 import { importEpJSON, MODEL_VERSION } from '../src/model/import-epjson.js';
 import { exportEpJSON, serializeEpJSON } from '../src/model/export-epjson.js';
-import { frameOf } from './sections.js';
+import { frameOf, askNumber } from './sections.js';
 import { View3D, fade, TYPE_COLORS, PROBLEM, OPEN_WINDOW, zoneColor, pressureColor, NO_PRESSURE, co2Color, CO2_SCALE, peopleColor } from './view3d.js';
-import { footprintAxis, toAirflowNetwork } from '../src/model/airflow-network.js';
+import { footprintAxis, toAirflowNetwork, freshAirTargets, isToilet } from '../src/model/airflow-network.js';
+import { outdoorAirByZone, requiredOutdoorAir } from '../src/solver/freshair.js';
+import { newOccupancy, scatter, floorsAt, fittings, ACTIVITIES, wattsOf, heatByZone, outline, centreOf, moveShape, turnShape, insidePoly, polyArea, layoutAxis, anchorOf, justSign, countOf, loopsOf, insideShape, shapeArea, kept, linesOf, insetLoops, boxIn, layerOf, overlapCount, placesOf, presentOf, measuredOf, weldPolys, rng, presetOf, applyPreset, setPreset, duplicatePreset, seatsOf, setFloorsOf, footprintOf } from '../src/model/occupancy.js';
+import { ObjLibrary } from './objlib.js';
+import { mountScheduleEditor, refreshScheduleEditor } from './schededit.js';
+import { landFluid } from './landfluid.js';
+import { loadSchedules } from '../src/model/schedrules.js';
+import { SETS, prototypeSchedules, findPrototype, prototypeName, prototypeNote, addPrototype } from '../src/model/prototypes.js';
+import { ASHRAE_62_1, VBBL_2025, ashraePeople, vbblPeople, USE_TYPE, AIR_TYPE } from '../src/model/occupancies.js';
+import { importHelp } from './importhelp.js';
+import { applyMeasured } from '../src/model/loads.js';
+import { OccupancyView } from './occupancy3d.js';
+import { label as svgLabel, gripMark, floorGumball, segDist, line as svgLine, handlesOn, setHandlesOn } from './handles.js';
 import { interiorDoors, DOOR } from '../src/model/interior-doors.js';
 import { buildNetwork, solveNetwork } from '../src/solver/network.js';
 import { flowStreams } from '../src/solver/paths.js';
@@ -25,18 +37,18 @@ import { addRoof, deleteRoof, roofOf, roofConflicts, roofsOf, roofCuts, insertSt
 import { detectRoofs, retrimRoof, zoneShapes } from '../src/model/roofimp.js';
 import { roofFaces } from '../src/model/roof.js';
 import pc from 'polygon-clipping';
-import { pushSurface, addZoneTo, splitZone, moveCorner, moveLevels, zonesCrossed } from '../src/model/editgeo.js';
+import { pushSurface, addZoneTo, splitZone, moveCorner, moveLevels, zonesCrossed, mergeZonesIn, mergeSurfacesIn } from '../src/model/editgeo.js';
 import { ImportedHandles3D } from './impedit.js';
 import { ASSEMBLY_SETS, CLASS_KEY, TYPICAL_ASSEMBLIES, addTypicalAssembly } from '../src/model/assemblies.js';
 import { pathOf, pathCurve, pathOpenings, setPathSmooth, deletePath, applyPath, releasePathOpening, isPathOpening } from '../src/model/airpath.js';
 import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, surfaceHeatAtTime, resultsTiming } from '../src/model/results.js';
 import { SASH_TYPES, sashAngle, freeFraction } from '../src/model/sash.js';
-import { daylightSavingDays, hourlyValues } from '../src/model/schedules.js';
+import { daylightSavingDays, hourlyValues, weekdayOn } from '../src/model/schedules.js';
 import { unitNormal } from '../src/model/geometry.js';
 import { constructionProperties } from '../src/model/constructions.js';
 import {
   edit, windowRect, rectProblem, clampRect, setWindowRect, setSurfaceConstruction, copyConstruction, setLayer, addLayer, removeLayer,
-  moveLayer, layersOf, baseConstruction, materialType, setZoneSetting, zoneSettings, schedulesOfType, MATERIAL_FIELDS, MATERIAL_KINDS,
+  moveLayer, layersOf, baseConstruction, materialType, setZoneSetting, zoneSettings, schedulesOfType, MATERIAL_FIELDS, MATERIAL_KINDS, freeName as freeEpName,
   setMaterialField, newMaterial, newConstruction, rename, removeMaterial, removeConstruction, materialUses, constructionUses,
 } from '../src/model/edit.js';
 import { HoverPick } from './hover.js';
@@ -60,6 +72,7 @@ import { LevelEdits, LevelMarks3D } from './levels.js';
 import { viewsBar } from './viewsbar.js';
 import { MassingEditor } from './massedit.js';
 import { ModelTools } from './modeltools.js';
+import { installDevHooks } from './devhooks.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -79,6 +92,59 @@ function cell(v, digits) {
 let model = null;
 $('version').textContent = MODEL_VERSION;
 const view = new View3D($('viewer'), { onSelect: showInfo });
+// People and lights drawn into rooms (a draft: src/model/occupancy.js; the tools at the end of this
+// file). Kept beside the model, not yet written to it, to EnergyPlus or to the room air.
+let occ = newOccupancy();
+let occShown = false;
+const occView = new OccupancyView(view);
+const occCache = new Map();
+function peopleOf(c) {
+  const key = JSON.stringify([c.shape, c.count, c.posture, c.seed, c.z, c.buffer]);
+  const hit = occCache.get(c.id);
+  if (hit && hit.key === key) return hit.r;
+  const r = scatter(c, floorsAt(model, c.z));
+  occCache.set(c.id, { key, r });
+  return r;
+}
+// Who is shown: each zone's target people (Full), or the share of it its occupancy schedule gives at the
+// hour shown (By schedule), in the places drawn (occupancy.js presentOf). occPresent: the keys of the
+// places taken.
+// The schedule whose editor shows in a zone's pop-up and the Zones window: 'occ', 'lights' or 'equip'.
+let schedOpen = 'occ';
+let occFill = 'schedule', occHour = 0, occPresent = null, occPresentKey = '';
+const occFraction = (zone) => { const z = model?.zones[zone]; return z?.people ? scheduleValues(z.people.schedule)?.[occHour] ?? 1 : 1; };
+const occPlacesNow = () => placesOf(occ, peopleOf, (z) => floorsAt(model, z));
+// A zone's targets (its settings): people (density x floor area; null without a People object) and
+// lighting watts (null without Lights).
+const occTargetPeople = (zone) => { const z = model?.zones[zone]; return z?.people?.density?.value != null ? z.people.density.value * z.floorArea.value : null; };
+const occTargetLights = (zone) => { const z = model?.zones[zone]; return z?.lights?.powerDensity?.value != null ? z.lights.powerDensity.value * z.floorArea.value : null; };
+// Who is present: of the target (Full: all of it; By schedule: its share now), in the places drawn
+// (occupancy.js presentOf: seats first, a piece whole before the next, then crowds' places).
+const occPresentNow = (all = occPlacesNow()) => presentOf(all, occFill === 'schedule' ? occFraction : () => 1, (z) => { const t = occTargetPeople(z); return t == null ? null : Math.round(t); });
+function occFigures(st = occ) {
+  if (st !== occ) return [];
+  const all = occPlacesNow(), r = occPresentNow(all);
+  occPresent = r.keys;
+  return all.filter((p) => occPresent.has(p.key));
+}
+function occDraw() { occView.update(occ, occFigures, selected); occPresentKey = occPresent ? [...occPresent].join() : ''; ws.selection(); }
+// the hour shown changed (solveAir): redrawn only when who is present has changed
+function occHourNow(hourAt) {
+  occHour = hourAt;
+  if (occFill !== 'schedule' || !(occ.crowds.length || occ.furniture.length)) return;
+  const key = [...occPresentNow().keys].join();
+  if (key !== occPresentKey) occDraw();
+}
+// the 3D view resolves the names of people and lights for the selection
+{
+  const baseFind = view.find.bind(view);
+  view.find = (name) => {
+    const m = /^(crowd|light|furn):(\d+)$/.exec(String(name || ''));
+    if (!m) return baseFind(name);
+    const it = occListOf(m[1]).find((x) => x.id === Number(m[2]));
+    return it ? { kind: m[1], item: { ...it, name }, polys: [] } : null;
+  };
+}
 view.showFrameRate();
 const air = new AirflowParticles(view);
 const slices = new FieldSlices(view);
@@ -288,6 +354,24 @@ const tools = new ModelTools(view, {
       return name && importedWall(name);
     },
     push: (name, d) => pushImportedWall(name, d),
+    // Merge zones: the zone under the pointer (in a plan the room it is in, or a wall of it; in 3D a
+    // surface of it), and its surfaces to outline ({ type, poly })
+    zoneAt: (e, ctx) => {
+      const h = ctx ? ctx.pickAt?.(e) : view.hitAt(e);
+      let name = !h ? null : h.kind === 'zone' ? h.name : h.kind === 'surface' ? model.surfaces[ctx ? h.name : h.item.name]?.zone : null;
+      // in a plan, over people, furniture or a light: the room they stand in
+      if (!name && ctx && Number.isInteger(ctx.level?.())) { const q = ctx.pointAt?.(e); name = q ? floorsAt(model, occLevelZ(ctx.level())).find((f) => insidePoly(f.poly, q))?.zone : null; }
+      return name && model.zones[name] ? name : null;
+    },
+    zoneSurfaces: (name) => (model.zones[name]?.surfaces || []).map((n) => model.surfaces[n]).filter(Boolean).map((s) => ({ type: s.surfaceType, poly: s.vertices })),
+    // Merge surfaces, Remove seam: the zone surface under the pointer ({ name, zone, poly, type })
+    surfaceAt: (e, ctx) => {
+      const h = ctx ? ctx.pickAt?.(e) : view.hitAt(e), name = h?.kind === 'surface' ? (ctx ? h.name : h.item.name) : null, s = name && model.surfaces[name];
+      return s?.zone ? { name, zone: s.zone, poly: s.vertices, type: s.surfaceType } : null;
+    },
+    seamsOf: (name) => importedSeams(name),
+    mergeZones: (keep, others) => applyEdit((tx, m) => mergeZonesIn(tx, m, keep, others), `${others.join(', ')} merged into ${keep}`, { geometry: true }),
+    mergeSurfaces: (names) => applyEdit((tx, m) => mergeSurfacesIn(tx, m, names), `${names.length} surfaces merged`, { geometry: true }),
     cutPreview: (a, b, L) => cutCrossed(a, b, L).flatMap((x) => x.part),
     cut: (a, b, L) => {
       const crossed = cutCrossed(a, b, L);
@@ -350,20 +434,26 @@ const tools = new ModelTools(view, {
   wallProps: () => ({ asm: $('wall-asm').value, base: Number($('wall-base').value), top: Number($('wall-top').value), line: $('wall-line').value, chain: $('wall-chain').checked }),
   onTool: (tool) => {
     keepToolset();
+    document.body.classList.remove('bedit'); // a boundary edited sets it again once its tool is on
     const asked = tool && (tools.asked || tool);
     for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', String(!!asked && b.dataset.tool === asked));
-    $('keep-seams-l').hidden = tool !== 'merge';
+    $('keep-seams-l').hidden = tool !== 'merge' || !massing; // an imported model's zones have no seams to keep
     $('align-multi-l').hidden = tool !== 'align';
     $('merge-multi-l').hidden = tool !== 'merge' && tool !== 'mergefaces';
     $('draw-zone').setAttribute('aria-pressed', String(tool === 'room'));
     $('path-smooth-l').hidden = tool !== 'path';
+    occBoundaryBar(tool);
+    lightGroup.hidden = tool !== 'light';
+    furnGroup.hidden = tool !== 'furniture';
+    occLibShow();
+    if (!tool) queueMicrotask(() => ws.selection()); // a tool done: the plans drawn again (a crowd's or light's grips come back)
     wallTab(tool === 'wall' && !!massing ? 'massing' : tool === 'cut' && tools.asked === 'wall' ? 'imported' : null);
     roofTab(tool === 'roof');
     queueMicrotask(placeToolset);
     if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[asked] || TOOL_COMMAND[tool]); }
   },
 });
-for (const b of document.querySelectorAll('#model-tools [data-tool], #create-tools [data-tool]')) {
+for (const b of document.querySelectorAll('#model-tools [data-tool], #create-tools [data-tool], #populate-tools [data-tool]')) {
   // Add zone is dragged in, or clicked and then placed; Split zone stays on until Esc or a second click
   b.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !massing || b.dataset.tool !== 'add') return;
@@ -380,6 +470,7 @@ for (const b of document.querySelectorAll('#model-tools [data-tool], #create-too
   b.addEventListener('click', () => {
     if (b.dataset.dragged) { delete b.dataset.dragged; return; }
     if (!massing && !model) return;
+    if (boundOp(b.dataset.tool)) return;
     if (tools.tool === b.dataset.tool) tools.stop(); else { setPlacing(null); tools.start(b.dataset.tool); }
   });
 }
@@ -417,7 +508,7 @@ for (const el of document.querySelectorAll('[data-labels]')) el.addEventListener
 // its group's. The sky's go to the sky; the rest fade their objects as each frame is drawn.
 const opacity = (k) => Math.max(0, Math.min(100, Number($(`op-${k}`)?.value ?? 100))) / 100;
 function layerOpacity() {
-  sky.set({ opacity: opacity('sky'), sunOpacity: opacity('sun'), layerOpacity: Object.fromEntries(['paths', 'hours', 'grid', 'compass', 'dots'].map((k) => [k, opacity(`sky-${k}`)])) });
+  sky.set({ opacity: opacity('sky'), sunOpacity: opacity('sun'), labelOpacity: opacity('labels-sky'), sunLabelOpacity: opacity('labels-sun'), layerOpacity: Object.fromEntries(['paths', 'hours', 'grid', 'compass', 'dots'].map((k) => [k, opacity(`sky-${k}`)])) });
   view.render();
 }
 function fadeLayers() {
@@ -425,11 +516,26 @@ function fadeLayers() {
   fade(view.shading, opacity('shading'));
   fade(view.skin, opacity('sun') * opacity('shadows')); fade(view.ground, opacity('sun') * opacity('shadows'));
   fade(view.overlay, opacity('rose'));
+  for (const o of view.overlay?.children || []) if (o.isSprite) fade(o, opacity('rose') * opacity('labels-rose')); // the rose's labels
   fade(hover.outline, opacity('labels'));
   hover.layer.style.opacity = String(opacity('labels'));
+  hover.tag.style.opacity = String(opacity('labels-preview')); // the name beside what a click would select
   if (levelMarks?.svg) levelMarks.svg.style.opacity = String(opacity('levels'));
 }
 for (const el of document.querySelectorAll('[id^="op-"]')) el.addEventListener('input', layerOpacity);
+// A dropdown menu opened: held within the window, moved in from its right edge and scrolling when it is
+// taller (Layers in a short view).
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!d.matches?.('details.dd') || !d.open) return;
+  const m = d.querySelector(':scope > .ddmenu');
+  if (!m) return;
+  m.style.maxHeight = ''; m.style.overflowY = ''; m.style.left = '';
+  const over = m.getBoundingClientRect().right - (innerWidth - 8);
+  if (over > 0) m.style.left = `${-over}px`; // kept within the window's right edge
+  const room = innerHeight - m.getBoundingClientRect().top - 12;
+  if (m.scrollHeight > room) { m.style.maxHeight = `${Math.max(160, room)}px`; m.style.overflowY = 'auto'; }
+}, true);
 // A layer's opacity figure: dragged left or right (1% a pixel), or clicked to type it.
 for (const fig of document.querySelectorAll('.lop[data-op]')) {
   const input = fig.querySelector('input'), show = () => { fig.firstChild.textContent = `${input.value}%`; };
@@ -566,7 +672,7 @@ function startGrid(m) {
     $('room-air-status').title = `How fast this computer works the room air out: seconds of air a second, at the step it is taking now (not a playback speed: held at an hour, the settled air runs in real time; as the day plays, see Speed). Simulated air time ${fmt(data.time, 0)} s; this step ${fmt(data.ms, 0)} ms for ${fmt(data.dt, 2)} s of air, ${data.iterations} pressure iterations. `
       + (walls ? `Walls, floors and windows warm or cool the air at the inside temperatures of the results (${walls} surfaces).` : 'Surfaces neither warm nor cool the air: the results have no surface temperatures; a rerun adds them.');
   };
-  worker.postMessage({ type: 'model', epjson: m.epjson, cell: roomCell(), turbulence: turbulenceOn() });
+  worker.postMessage({ type: 'model', epjson: m.epjson, cell: roomCell(), turbulence: turbulenceOn(), systemLess: systemLessOn() });
   worker.postMessage({ type: 'live', mode: 'free', rate: heldRate() });
   gridPace = null; gridState = null;
   if (play) { play.regime = null; play.warming = true; } // the new worker told how to keep up, its air settled first
@@ -678,7 +784,7 @@ function co2History(hourAt, solutionNow, site, outdoorNow) {
     const outdoor = k && weather ? outdoorAt(weather, Math.floor(i / 24) + 1, (i % 24) + 1) : outdoorNow;
     const solution = k ? solveNetwork(net, conditionsAt(i, outdoor, site)) : solutionNow;
     const co = outdoorCO2(model, i);
-    const generation = co2Generation(model, net.zones, i), supply = outdoorAirSupply(model, net.zones, i, site.elevation);
+    const generation = co2Generation(model, net.zones, i), supply = systemLessOn() ? net.zones.map(() => 0) : outdoorAirSupply(model, net.zones, i, site.elevation);
     C ??= net.zones.map(() => co);
     if (k) { C = stepCO2(net, solution, C, 3600, volumes, generation, co, supply); continue; }
     // The hour picked, in 10-minute steps, averaged.
@@ -704,6 +810,7 @@ function solveAir() {
   };
   const conditions = conditionsAt(hourAt, outdoor, site, H, playAt ? (play?.stepMin ?? 10) / 60 : 0);
   view.setPeople(peopleNow(hourAt), peopleTop());
+  occHourNow(hourAt);
   const mode = $('windows').value;
   // Surfaces' inside temperatures this hour, where the results have them (the tool's reruns do).
   conditions.surfaceT = {};
@@ -821,21 +928,27 @@ $('air-density').addEventListener('input', (e) => {
 function drawRose() {
   if (!model) return;
   updateSky();
-  if (!weather || !$('show-rose').checked) { view.setGroundOverlay(null); legend(); return; }
+  // the rose (Layers: Wind rose, off to start) needs a weather file; this hour's wind (its gust and
+  // cloud, the wind's handle) shows with or without it
+  const roseOn = !!weather && $('show-rose').checked, gustOn = $('show-gust').checked;
+  if (!roseOn && !gustOn) { view.setGroundOverlay(null); legend(); return; }
   const month = dateOf(Number($('day').value)).month;
   const radius = view.footprintRadius() * 1.05, northAxis = model.site.northAxis;
   const wind = { direction: Number($('wind-dir').value), speed: Number($('wind').value) };
-  // The rose is built once for a month; a change of wind redraws only its arrow.
-  const key = `${weather.fileName}|${weather.location?.name}|${month}|${radius}|${northAxis}`, rose = view.overlay;
+  // The rose is built once for a month; a change of wind redraws only its gust.
+  const key = `${roseOn ? `${weather.fileName}|${weather.location?.name}|${month}` : 'gust'}|${radius}|${northAxis}`, rose = view.overlay;
   if (rose?.userData.key === key) {
     for (const o of rose.children.filter((c) => c.userData.windArrow)) { o.traverse((x) => { x.geometry?.dispose(); x.material?.dispose(); }); rose.remove(o); }
-    const arrow = windArrow(wind, { radius, northAxis });
+    const arrow = gustOn && windArrow(wind, { radius, northAxis });
     if (arrow) rose.add(arrow);
     view.render();
   } else {
-    const data = windRoseData(weather.hours.filter((h) => h.month === month));
-    const ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || '#1D2124';
-    const group = windRoseGroup(data, { radius, northAxis, ink, wind });
+    let group;
+    if (roseOn) {
+      const data = windRoseData(weather.hours.filter((h) => h.month === month));
+      const ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || '#1D2124';
+      group = windRoseGroup(data, { radius, northAxis, ink, wind: gustOn ? wind : null });
+    } else { group = new THREE.Group(); const arrow = windArrow(wind, { radius, northAxis }); if (arrow) group.add(arrow); }
     group.userData.key = key;
     view.setGroundOverlay(group);
   }
@@ -846,6 +959,32 @@ function drawRose() {
   legend();
 }
 $('show-rose').addEventListener('change', drawRose);
+$('show-gust').addEventListener('change', drawRose);
+// Pointing at the wind rose or this hour's arrow: what it shows, in a tip by the pointer (the legend
+// keeps only colour scales).
+{
+  const tip = document.createElement('div'), ray = new THREE.Raycaster(), POINTS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  tip.className = 'windtip'; tip.hidden = true; document.body.appendChild(tip);
+  const band = (b) => (SPEED_BANDS[b] === Infinity ? `over ${SPEED_BANDS[b - 1]} m/s` : `${b ? SPEED_BANDS[b - 1] : 0}–${SPEED_BANDS[b]} m/s`);
+  const el = view.renderer.domElement;
+  el.addEventListener('pointermove', (e) => {
+    const rose = view.overlay;
+    if (e.buttons || !rose || !rose.visible || tools.tool) { tip.hidden = true; return; }
+    const r = el.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), view.camera);
+    let text = '';
+    for (const h of ray.intersectObjects(rose.children, true)) {
+      let o = h.object;
+      while (o && !o.userData.petal && !o.userData.windArrow) o = o.parent;
+      if (o?.userData.windArrow) { const w = o.userData.wind; text = `This hour: ${fmt(w.speed, 1)} m/s from ${Math.round(w.direction)}° (${POINTS[Math.round(w.direction / 22.5) % 16]})`; break; }
+      if (o?.userData.petal) { const p = o.userData.petal; text = `From ${POINTS[p.sector]}: ${band(p.band)}, ${fmt(100 * p.share, 1)}% of ${MONTHS[dateOf(Number($('day').value)).month - 1]}'s hours`; break; }
+    }
+    tip.hidden = !text;
+    if (text) { tip.textContent = text; tip.style.left = `${e.clientX + 14}px`; tip.style.top = `${e.clientY + 14}px`; }
+  });
+  el.addEventListener('pointerleave', () => { tip.hidden = true; });
+}
 
 // The wind arrow's handle, dragged in the view as the sun is in the Solar Shading Explorer: round the
 // building it sets the direction the wind comes from, in or out the speed (the tail's distance from
@@ -857,7 +996,7 @@ $('show-rose').addEventListener('change', drawRose);
     if (!knob || !view.overlay.visible) return null;
     const r = canvas.getBoundingClientRect(), p = knob.getWorldPosition(new THREE.Vector3()).project(view.camera);
     const d = Math.hypot((p.x + 1) / 2 * r.width - (e.clientX - r.left), (1 - p.y) / 2 * r.height - (e.clientY - r.top));
-    return d < 14 ? knob : null;
+    return d < 22 ? knob : null;
   };
   let drag = null, hovering = false;
   canvas.addEventListener('pointerdown', (e) => {
@@ -931,8 +1070,10 @@ async function rerun(year = false) {
   const step = year ? 60 : runStep();
   const epjson = toAirflowNetwork(model, {
     states: linkStates(), openFactors, sashes: pivoted, runPeriod: [da.month, da.day, db.month, db.day], skipSizing: true, surfaceTemperatures: true,
-    gradual: $('run-gradual').checked, ...(step < 60 ? { reporting: 'Timestep', timestepsPerHour: 6 } : {}),
+    gradual: $('run-gradual').checked, systemLess: systemLessOn(), ...(step < 60 ? { reporting: 'Timestep', timestepsPerHour: 6 } : {}),
   });
+  // the people and lights drawn: each zone's measured loads (where none are drawn, its target)
+  applyMeasured(epjson, occMeasuredNow());
   rerunning = true;
   updateRun();
   $('stale').hidden = false;
@@ -1122,7 +1263,8 @@ function co2Message(hourAt, targets, site) {
   return {
     targets, outdoor: outdoorCO2(model, hourAt),
     generation: Object.fromEntries(net.zones.map((z, i) => [z, co2Generation(model, net.zones, hourAt)[i]])),
-    supply: Object.fromEntries(outdoorAirSupply(model, net.zones, hourAt, site.elevation).map((m, i) => [net.zones[i], m])),
+    // a system-less building has no mechanical outdoor air (its ideal-loads units are taken out)
+    supply: systemLessOn() ? {} : Object.fromEntries(outdoorAirSupply(model, net.zones, hourAt, site.elevation).map((m, i) => [net.zones[i], m])),
   };
 }
 // The rooms divided into the room air's cells, laid along the building's walls (src/solver/frame.js):
@@ -1191,7 +1333,9 @@ function applyHour() {
   const clock = dst && day - 1 >= dst[0] && day - 1 <= dst[1] ? ` (${interpolating() ? hm(c + 60) : `${hm(c + 60)}–${hm(c + 120)}`} daylight time)` : '';
   const when = interpolating() ? `${hm(c)}${clock}` : `${hm(c)}–${hm(c + 60)}${clock}`;
   interpolationMark(c);
-  $('day-value').textContent = weather || results ? dateOf(day).label : '';
+  // the date with its weekday, as the model's run period counts them (the schedules' calendar year)
+  const wd = model ? weekdayOn(model.epjson, day - 1) : null;
+  $('day-value').textContent = weather || results ? `${dateOf(day).label}${wd ? ` (${wd[0].toUpperCase()}${wd.slice(1, 3)})` : ''}` : '';
   if (!weather) {
     $('when').textContent = results ? when : '';
     $('when').title = '';
@@ -1401,7 +1545,7 @@ async function loadText(name, read) {
     return;
   }
   $('status').textContent = '';
-  document.title = `${name} · Natural Ventilation Visualizer`;
+  document.title = `${name} · Seep`;
   $('export').disabled = false;
   $('export-idf').disabled = false;
   render(model);
@@ -1417,6 +1561,7 @@ Promise.all([fetch('/examples/').then((r) => (r.ok ? r.json() : [])).catch(() =>
   if (!list.length) return;
   $('examples').hidden = false;
   $('examples').innerHTML = list.map((e, i) => `<button class="minibtn" data-i="${i}" title="${esc(e.file)}">${esc(e.label)}</button>`).join(' ');
+  $('land-examples').insertAdjacentHTML('afterbegin', list.map((e, i) => `<button type="button" class="ddbtn" data-land="${i}" title="${esc(e.file)}">${esc(e.label)}</button>`).join(''));
   $('examples').addEventListener('click', (ev) => {
     const e = list[ev.target.dataset?.i];
     if (e) loadText(e.file, () => fetch(e.url).then((r) => r.text())).then(() => offerResults(e.id));
@@ -1428,6 +1573,28 @@ Promise.all([fetch('/examples/').then((r) => (r.ok ? r.json() : [])).catch(() =>
 // name it. The pop-up keeps beside its selection on screen, clear of it, as the view turns, until it
 // is dragged somewhere; then it stays there while the same thing is selected.
 let popKey = null, popMin = false, layersOpen = false, popPinned = false, popShut = null; // popShut: the selection whose pop-up was closed
+// The pop-ups of geometry (what can be edited in the view): each opens with Show edit handles.
+function geometryPop(kind) { return ['surface', 'window', 'roof', 'zone', 'wall', 'door', 'path', 'crowd', 'light', 'furn'].includes(kind); }
+// Show edit handles is each thing's own: as last set for it, else on for an array of lights or
+// furniture and off for the rest (a selection is then only looked at).
+const handlesFor = new Map();
+const handlesDefault = (kind) => kind === 'light' || kind === 'furn';
+// every view's grips drawn again, or taken away: the 3D overlays now, the plans' with the selection
+function redrawHandles() {
+  winEdit.draw(false); massEdit.draw(false); wallEnds?.draw(); impEdit?.draw(); roofGrips?.draw();
+  view.render(); ws.selection(); occDraw();
+}
+// the handles as the thing selected has them
+function syncHandles(kind) {
+  const on = handlesFor.get(selected) ?? handlesDefault(kind);
+  if (on !== handlesOn()) { setHandlesOn(on); queueMicrotask(redrawHandles); }
+}
+$('info').addEventListener('change', (e) => {
+  if (!e.target.matches?.('[data-pop-handles]')) return;
+  handlesFor.set(selected, e.target.checked);
+  setHandlesOn(e.target.checked);
+  redrawHandles();
+});
 function showInfo(found) {
   const box = $('info');
   // A room picked while a deleted wall asks which room's settings to keep: that one.
@@ -1451,6 +1618,9 @@ function showInfo(found) {
   const mt = massing && massingTarget(found);
   if (mt) massEdit.start(mt); else massEdit.stop();
   if (found?.kind !== 'plane' && found?.kind !== 'viewair') selected = found?.item?.name ?? null;
+  queueMicrotask(() => occLibShow()); // the library beside a light or piece of furniture selected
+  // people and lights: the one selected shown in the selection's colour in 3D
+  queueMicrotask(() => { const on = /^(crowd|light|furn):/.test(String(selected || '')); if (on || occShown) { occShown = on; occView.update(occ, occFigures, selected); } });
   queueMicrotask(() => { ws.selection(); impEdit?.draw(); });
   // a window selected: its sill, head and jambs get handles in 3D at once (Delete takes it out)
   if (winEdit.active && !(found?.kind === 'window' && found.item.name === winEdit.name)) winEdit.stop();
@@ -1487,12 +1657,17 @@ function showInfo(found) {
     return;
   }
   const { title, rows } = popContent(kind, item);
+  if (geometryPop(kind)) syncHandles(kind);
+  // another kind of thing: the pop-up back to its own size (a size dragged out is kept while it shows the same kind)
+  if (box.dataset.kind !== kind) { box.style.width = box.style.height = ''; box.classList.remove('sized'); }
   box.dataset.kind = kind;
   box.innerHTML = `<div class="pophd" title="Drag to move"><span class="popttl">${title}</span><span class="popbtns">`
     + `<button type="button" data-pop="min" title="${popMin ? 'Show the details' : 'Fold the details away'}">${popMin ? '▸' : '–'}</button>`
     + '<button type="button" data-pop="close" title="Close this pop-up; the selection stays (Esc deselects)">×</button></span></div>'
+    + (geometryPop(kind) ? `<label class="chk pophandles" title="The grips, gumballs and figures to drag or type on what is selected, in 3D and in plans; off, it is only looked at"><input type="checkbox" data-pop-handles${handlesOn() ? ' checked' : ''}> Show edit handles</label>` : '')
     + `<div class="popbody"${popMin ? ' hidden' : ''}>${rows.map((r) => (r.startsWith('<div') ? r : `<div>${r}</div>`)).join('')}</div>`;
   box.hidden = false;
+  occScheduleMount(box);
   if (key !== popKey) { popKey = key; popPinned = false; placePop(); }
 }
 
@@ -1502,8 +1677,28 @@ let drawnPick = null, popInPlan = false;
 function placePop() {
   const box = $('info');
   if (popInPlan && drawnPick) {
-    // over the plan, beside the pick, kept inside the plan
+    // beside what is selected as the plan draws it (right of it, left, below, above), where it covers
+    // least of it
     const r = drawnPick.el.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+    const d = ws.drawings().find((x) => x.host === drawnPick.el);
+    // what is selected, on the sheet: a light, piece or crowd as the plan draws it (with room for its
+    // brackets and gumball), else the surfaces selected
+    const it = occFind(selected), pe = it && [...planEdits].find((x) => x.d.host === drawnPick.el);
+    let S = [], around = 0;
+    if (pe) { S = occScreenBox(pe, it); around = 34; }
+    else if (d) { const o = view.origin || [0, 0, 0]; S = (view.selectedPolys?.flatMap((q) => q.vertices) || []).map((p) => d.toPx(p[0] - o[0], p[1] - o[1])); }
+    if (S.length) {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const [x, y] of S) { x0 = Math.min(x0, r.left + x - around); x1 = Math.max(x1, r.left + x + around); y0 = Math.min(y0, r.top + y - around); y1 = Math.max(y1, r.top + y + around); }
+      // anywhere in the window (not only over the plan): a plan with no room beside it is not covered for want of it
+      const pad = 14, L = 8, R = Math.max(8, innerWidth - w - 8), T = 8, B = Math.max(8, innerHeight - h - 8);
+      const clip = ([px, py]) => [Math.max(L, Math.min(px, R)), Math.max(T, Math.min(py, B))];
+      const cy = (y0 + y1) / 2 - h / 2, cx = (x0 + x1) / 2 - w / 2;
+      const cover = ([px, py]) => Math.max(0, Math.min(px + w, x1) - Math.max(px, x0)) * Math.max(0, Math.min(py + h, y1) - Math.max(py, y0));
+      const [x, y] = [[x1 + pad, cy], [x0 - pad - w, cy], [cx, y1 + pad], [cx, y0 - pad - h]].map(clip).reduce((A, B2) => (cover(B2) < cover(A) ? B2 : A));
+      Object.assign(box.style, { left: `${Math.round(x)}px`, top: `${Math.round(y)}px`, bottom: '' });
+      return;
+    }
     const x = Math.max(r.left + 8, Math.min(drawnPick.cx + 16, r.right - w - 8)), y = Math.max(8, Math.min(Math.max(r.top + 8, Math.min(drawnPick.cy + 12, r.bottom - h - 8)), innerHeight - h - 8));
     Object.assign(box.style, { left: `${x}px`, top: `${y}px`, bottom: '' });
     return;
@@ -1514,7 +1709,17 @@ function placePop() {
   const x = Math.max(8, Math.min(at[0] + 16, W - w - 8)), y = Math.max(8, Math.min(at[1] + 12, H - h - 8));
   Object.assign(box.style, { left: `${x}px`, top: `${y}px`, bottom: '' });
 }
+// The Zones and Materials windows resized from their corner: past their default size from then on.
+document.addEventListener('pointerdown', (e) => {
+  const w = e.target.closest?.('.library');
+  if (!w) return;
+  const r = w.getBoundingClientRect();
+  if (e.clientX > r.right - 18 && e.clientY > r.bottom - 18) w.classList.add('sized');
+}, true);
 $('info').addEventListener('pointerdown', (e) => {
+  // its corner pressed (the browser's resize grip): it may grow past its default width
+  const box0 = $('info'), r0 = box0.getBoundingClientRect();
+  if (e.clientX > r0.right - 18 && e.clientY > r0.bottom - 18) { box0.classList.add('sized'); popPinned = true; return; }
   const hd = e.target.closest('.pophd');
   if (!hd || e.target.closest('button') || e.button !== 0) return;
   const box = $('info'), x0 = e.clientX - box.offsetLeft, y0 = e.clientY - box.offsetTop;
@@ -1620,6 +1825,10 @@ function popContent(kind, item) {
       `<span class="barsel"><span class="tipped" title="The level its eaves are at">Eave</span><select data-act="roof-base" data-id="${r.id}">${opt(0, r.base)}</select></span>`,
       `<span class="barsel"><span class="tipped" title="The level its ridge or deck is at">Ridge</span><select data-act="roof-top" data-id="${r.id}">${opt(r.base + 1, r.top)}</select></span>`,
       `<div class="poprow"><button type="button" class="pbtn" data-act="roof-edit" data-id="${r.id}" title="Back to drawing its eave boundary and ridge or deck, in a plan: draw over them, switch between them, Enter twice to put them back (Esc: as it was)">Edit boundaries</button><button type="button" class="pbtn danger" data-act="roof-del" data-id="${r.id}" title="Take the roof out (Delete): the zones under it stand to their full height again; Ctrl+Z puts it back">Delete roof</button></div>`);
+  } else if (kind === 'crowd' || kind === 'light' || kind === 'furn') {
+    const r = occRows(kind, item.name);
+    title = r.title;
+    rows.push(...r.rows);
   } else if (kind === 'path') {
     const p = massing && pathOf(massing, item.id);
     if (!p) return { title: 'Airflow path', rows: [] };
@@ -2001,36 +2210,76 @@ function zoneRows(z) {
   const ep = model.epjson, s = zoneSettings(ep, z.name), rows = [];
   const hourAt = hourIndex(Number($('day').value), hourEnding()), dayStart = hourIndex(Number($('day').value), 1);
   rows.push(popSec('Occupancy', 'People in the zone: a peak density, and a schedule of the fraction present each hour'));
-  rows.push(`${popNum('peoplePerArea', s.peoplePerArea, 'people/m²', 'Peak people per square metre of floor', 4)}`
-    + (z.people ? ` · ${fmt(s.peoplePerArea ? 1 / s.peoplePerArea : null, 1)} m²/person` : ''));
+  // the peak set from a code's figure (ASHRAE 62.1's default density, or VBBL's occupant load for exits),
+  // or Custom: typed below
+  if (z.people) {
+    const A = z.floorArea.value, use = ep[USE_TYPE]?.[z.name];
+    const groups = (rows, src, label) => {
+      const by = new Map();
+      for (const r of rows) if (r[2] != null) (by.get(r[0]) || by.set(r[0], []).get(r[0])).push(r);
+      return [...by].map(([g, rs]) => `<optgroup label="${esc(`${label} · ${g}`)}">${rs.map((r) => {
+        const n = src === 'ashrae' ? ashraePeople(r, A) : vbblPeople(r, A), on = use?.src === src && use.use === `${src}|${r[1]}`;
+        return `<option value="${src}|${esc(r[1])}"${on ? ' selected' : ''}>${esc(r[1])} · ${src === 'ashrae' ? `${r[2]}/100 m²` : `${r[2].toFixed(2)} m²/person`} → ${fmt(n, src === 'ashrae' ? 1 : 0)}</option>`;
+      }).join('')}</optgroup>`).join('');
+    };
+    const tip = 'Set the peak from a code figure, or type your own below (Custom). ASHRAE 62.1-2013 Table 6.2.2.1 gives a default occupant density, to use when the actual density is not known: a typical figure. VBBL 2025 Table 3.1.17.1 gives a floor area per person for the occupant load, at least that unless the room is shown to hold fewer: a maximum, for exits (the tool rounds it up). Each option shows the people it gives this zone.';
+    const custom = !use || use.src === 'custom', was = use?.src === 'custom' && use.use ? ` · changed from ${use.use.split('|')[1]}` : '';
+    rows.push(`<span class="popkv"><span class="tipped" title="${esc(tip)}">From</span><select class="popsel" data-zuse title="${esc(tip)}"><option value="custom"${custom ? ' selected' : ''}>${esc(`Custom${was}`)}</option>${groups(ASHRAE_62_1, 'ashrae', 'ASHRAE 62.1')}${groups(VBBL_2025, 'vbbl', 'VBBL 2025')}</select></span>`);
+  }
+  // the peak as a number of people, people per m2 or m2 per person: any one typed, the others follow from
+  // the floor area; EnergyPlus is given the one typed (its People object's method), marked
+  {
+    const d = z.people?.density?.value ?? null, A = z.floorArea.value, how = s.peopleMethod;
+    const set = (m) => (how === m ? ' data-set="1"' : '');
+    const tip = (what) => `${what}. Type any one of the three: the others follow from the zone's floor area (${fmt(A, 1)} m²). EnergyPlus is given the one typed; it is outlined.`;
+    rows.push(
+      `<span class="popkv"><span class="tipped" title="${esc(tip('The peak number of people in the zone'))}">People</span>${popNum('peopleCount', d == null ? null : d * A, 'people', 'Peak number of people', 1, set('People'))}</span>`,
+      `<span class="popkv"><span class="tipped" title="${esc(tip('Peak people per square metre of floor'))}">Density</span>${popNum('peoplePerArea', d, 'people/m²', 'Peak people per square metre of floor', 4, set('People/Area'))}</span>`,
+      `<span class="popkv"><span class="tipped" title="${esc(tip('Floor area per person at the peak'))}">Area each</span>${popNum('areaPerPerson', d ? 1 / d : null, 'm²/person', 'Square metres of floor per person at the peak', 2, set('Area/Person'))}</span>`);
+  }
+  // a schedule's picker, and under it its editor (schededit.js, occScheduleMount) where it is the one
+  // chosen (one at a time: occupancy at first), else a button to choose it
+  const schedRow = (kind, key, cur, tip) => {
+    // the schedules people, lights and equipment follow (ClimateStudio's availability and CO2 ones left out)
+    const loads = loadSchedules(ep), opts = schedulesOfType(ep, 'Fraction', cur).filter((n) => loads.has(n) || n === cur).map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
+    // DOE's model buildings' schedules of this kind, by set and building (brought in when chosen)
+    const protoKind = { occ: 'occupancy', lights: 'lighting', equip: 'equipment' }[kind], byB = new Map();
+    for (const p of prototypeSchedules(protoKind).sort((a, b) => Object.keys(SETS).indexOf(a.set) - Object.keys(SETS).indexOf(b.set))) {
+      if (ep['Schedule:Year']?.[prototypeName(p)]) continue;
+      const g = `${SETS[p.set][0]} · ${p.building}`;
+      (byB.get(g) || byB.set(g, []).get(g)).push(p);
+    }
+    const protos = [...byB].map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((p) => `<option value="${esc(`proto|${p.set}|${p.building}|${p.name}`)}">${esc(`${p.name}${prototypeNote(p) ? ` (${prototypeNote(p)})` : ''}`)}</option>`).join('')}</optgroup>`).join('');
+    const out = [`<select class="popsel wide" data-zset="${key}" title="${esc(`${tip}. Below this model's own: the schedules of DOE's model buildings - the ASHRAE 90.1-2019 prototypes and the 2004 commercial reference buildings (from EnergyPlus's example files) - brought into the model as templates when chosen.`)}"><optgroup label="This model">${opts}</optgroup>${protos}</select>`];
+    if (schedOpen === kind) out.push(`<div class="schedinline" data-sched-zone="${esc(z.name)}" data-kind="${kind}" data-now="${hourAt - dayStart}" data-day="${Math.floor(dayStart / 24)}"></div>`);
+    else out.push(`<div class="poprow"><button type="button" class="pbtn" data-act="sched-open" data-kind="${kind}" title="Its calendars and profiles, to change (the one shown now closes)">Edit schedule</button></div>`);
+    return out;
+  };
   if (s.peopleSchedule) {
-    const opts = schedulesOfType(ep, 'Fraction', s.peopleSchedule).map((n) => `<option${n === s.peopleSchedule ? ' selected' : ''}>${esc(n)}</option>`).join('');
-    rows.push(`<select class="popsel wide" data-zset="peopleSchedule" title="The fraction of the peak present each hour">${opts}</select>`);
+    rows.push(...schedRow('occ', 'peopleSchedule', s.peopleSchedule, 'The fraction of the peak present each hour'));
     const values = scheduleValues(s.peopleSchedule);
     if (values) {
-      const day = Array.from({ length: 24 }, (_, h) => values[dayStart + h] ?? 0), now = values[hourAt] ?? 0;
-      const people = (z.people?.density.value || 0) * z.floorArea.value * now;
-      rows.push(`<div class="popday" title="The fraction present through ${esc(dateOf(Number($('day').value)).label)}, hour by hour; the hour picked is darker">${daySpark(day, hourAt - dayStart)}</div>`,
-        `${fmt(people, 1)} people now (${fmt(100 * now, 0)}% of peak)`);
+      const now = values[hourAt] ?? 0, people = (z.people?.density.value || 0) * z.floorArea.value * now;
+      rows.push(`${fmt(people, 1)} people now (${fmt(100 * now, 0)}% of peak)`);
     }
   }
+  rows.push(...occBudget(z.name).map((l) => `<span class="popline">${l}</span>`));
   rows.push(popSec('Loads'),
-    `<span class="popkv"><span>Lights</span>${popNum('lightsPerArea', s.lightsPerArea, 'W/m²', 'Lighting power per square metre of floor, at full use', 2)}</span>`,
-    `<span class="popkv"><span>Equipment</span>${popNum('equipmentPerArea', s.equipmentPerArea, 'W/m²', 'Equipment power per square metre of floor, at full use', 2)}</span>`);
+    `<span class="popkv"><span>Lights</span>${popNum('lightsPerArea', s.lightsPerArea, 'W/m²', 'Lighting power per square metre of floor, at full use', 2)}</span>`);
+  if (s.lightsSchedule) rows.push(...schedRow('lights', 'lightsSchedule', s.lightsSchedule, 'The fraction of the lighting power on each hour'));
+  rows.push(`<span class="popkv"><span>Equipment</span>${popNum('equipmentPerArea', s.equipmentPerArea, 'W/m²', 'Equipment power per square metre of floor, at full use', 2)}</span>`);
+  if (s.equipmentSchedule) rows.push(...schedRow('equip', 'equipmentSchedule', s.equipmentSchedule, 'The fraction of the equipment power on each hour'));
+  // the outdoor air rates from ASHRAE 62.1 Table 6.2.2.1 (Rp per person, Ra per m2), or Custom: typed below
+  const air = ep[AIR_TYPE]?.[z.name], airCustom = !air || air.src === 'custom', airWas = air?.src === 'custom' && air.use ? ` · changed from ${air.use.split('|')[1]}` : '';
+  const airTip = 'The outdoor air rates from ASHRAE 62.1-2013 Table 6.2.2.1 for an occupancy category (Rp per person plus Ra per square metre of floor), or your own typed below (Custom). Choosing an ASHRAE occupancy above sets these too.';
+  const airGroups = (() => { const by = new Map(); for (const r of ASHRAE_62_1) (by.get(r[0]) || by.set(r[0], []).get(r[0])).push(r); return [...by].map(([g, rs]) => `<optgroup label="${esc(`ASHRAE 62.1 · ${g}`)}">${rs.map((r) => `<option value="ashrae|${esc(r[1])}"${air?.src === 'ashrae' && air.use === `ashrae|${r[1]}` ? ' selected' : ''}>${esc(r[1])} · ${r[3]} L/s·p + ${r[4]} L/s·m²</option>`).join('')}</optgroup>`).join(''); })();
   rows.push(popSec('Ventilation', 'Mechanical: the outdoor air the zone\'s ideal loads supply (people and floor area add up). Infiltration: air leaking in, as air changes per hour. Natural: windows open when the room is warmer than this.'),
+    ...(s.outdoorAirPerPerson !== null ? [`<span class="popkv"><span class="tipped" title="${esc(airTip)}">From</span><select class="popsel" data-zair title="${esc(airTip)}"><option value="custom"${airCustom ? ' selected' : ''}>${esc(`Custom${airWas}`)}</option>${airGroups}</select></span>`] : []),
     `<span class="popkv"><span>Outdoor air</span>${popNum('outdoorAirPerPerson', s.outdoorAirPerPerson === null ? null : s.outdoorAirPerPerson * 1000, 'L/s·person', 'Mechanical outdoor air per person', 2, ' data-scale="0.001"')}</span>`,
     `<span class="popkv"><span></span>${popNum('outdoorAirPerArea', s.outdoorAirPerArea === null ? null : s.outdoorAirPerArea * 1000, 'L/s·m²', 'Mechanical outdoor air per square metre of floor', 3, ' data-scale="0.001"')}</span>`,
     `<span class="popkv"><span>Infiltration</span>${popNum('infiltrationAch', s.infiltrationAch, 'ach', 'Air changes per hour leaking in', 3)}</span>`,
     `<span class="popkv"><span>Windows open above</span>${popNum('ventMinIndoor', s.ventMinIndoor, '°C', 'Natural ventilation: the room temperature above which its windows open', 1)}</span>`);
   return rows;
-}
-
-// 24 bars, one an hour, as high as the fraction present; the hour picked darker.
-function daySpark(day, now) {
-  const w = 7, h = 26;
-  return `<svg width="${24 * w}" height="${h + 10}" viewBox="0 0 ${24 * w} ${h + 10}" aria-hidden="true">`
-    + day.map((f, i) => `<rect x="${i * w + 0.5}" y="${h - Math.max(0.5, f * h)}" width="${w - 1.5}" height="${Math.max(0.5, f * h)}" class="${i === now ? 'now' : ''}"/>`).join('')
-    + [0, 6, 12, 18].map((x) => `<text x="${x * w}" y="${h + 9}">${x}</text>`).join('') + '</svg>';
 }
 
 const CO2_HELP = `The mean over this hour: by the tool, from a balance over the airflow network run through the ${CO2_HOURS} hours before: the people in the model's schedules breathing out CO2, outdoor air coming in through windows, leaks and any ventilation equipment, and air passing between rooms. Windows and doors are held as set now for those hours. Outdoor air is about 400 ppm; above 1000 ppm rooms feel stuffy. Where the results report CO2 for every zone, each zone's level is EnergyPlus's instead, as its temperature is.`;
@@ -2042,13 +2291,39 @@ function co2Line(zone) {
     + `${recorded !== null && recorded !== undefined ? ` <span class="muted" title="Zone Air CO2 Concentration in the results, the mean over this hour">(results: ${fmt(recorded, 0)} ppm)</span>` : ''}</span>`;
 }
 
+// The zone's outdoor air against ASHRAE 62.1's minimum (Rp x people now + Ra x floor area, while
+// occupied), from the network: air arriving from other rooms counts only by its share of outdoor air
+// (src/solver/freshair.js). With a system-less rerun's results, also the area-rate tracer (1 = exactly
+// Ra x area received).
+const systemLessOn = () => $('run-systemless')?.checked !== false;
+let targetsCache = null;
+function freshAirLine(zone) {
+  if (!targetsCache || targetsCache.model !== model) targetsCache = { model, targets: freshAirTargets(model) };
+  const T = targetsCache.targets, i = net.zones.indexOf(zone.name), t = T[zone.name];
+  if (!t || i < 0) return '';
+  // every zone's requirement now: the tracer each gives off in the balance
+  const at = (name) => (name ? scheduleValues(name)?.[airflow.hourAt] ?? 1 : 1);
+  const now = net.zones.map((z) => {
+    const tz = T[z], mz = model.zones[z];
+    const people = tz.people * (mz.people ? at(mz.people.schedule) : 0);
+    return { people, need: requiredOutdoorAir(tz, people, at(tz.schedule) > 0) };
+  });
+  const r = outdoorAirByZone(net, airflow.solution, now.map((x) => x.need))[i], { people, need } = now[i];
+  const short = need > 0 && r.level > 1.005;
+  const tip = `Outdoor air this zone effectively receives now, from the airflow network: as if every room gave off a tracer at the rate ASHRAE asks of it, so air reaching this room through other rooms counts only as fresh as it still is. Against ASHRAE 62.1 (Table 6.2.2.1): ${fmt(t.rp, 2)} L/s per person × ${fmt(people, 1)} people + ${fmt(t.ra, 2)} L/s per m² × ${fmt(t.area, 0)} m², while occupied${t.fromModel ? ' (rates from the model)' : ' (office space rates: the model has none for this zone)'}.${isToilet(zone.name) ? ' A toilet is ventilated by exhaust instead (ASHRAE 62.1 Section 6.5).' : ''}`;
+  const tr = results ? zoneAtTime(results, zone.name, airflow.H)?.tracer : null;
+  const trTxt = tr !== null && tr !== undefined ? ` · <span title="EnergyPlus's area-rate tracer this hour: 1 means the zone receives exactly Ra × floor area of outdoor air (in steady state); below 1 is more">area rate ${fmt(tr, 2)}</span>` : '';
+  const got = Number.isFinite(r.effective) ? `${fmt(r.effective, 0)} L/s` : 'all it needs';
+  return `<span title="${esc(tip)}"${short ? ' class="warn"' : ''}>Outdoor air ${need > 0 ? `${got} of ${fmt(need, 0)} L/s (ASHRAE 62.1)` : `${fmt(r.effective, 0)} L/s straight from outdoors (unoccupied)`}</span>${trTxt}`;
+}
+
 // Air moving through a zone, or through a window, door or surface leak, from the latest solution.
 function airLines(kind, item) {
   const m3h = (kg) => fmt((kg / 1.2) * 3600, 0);
   if (kind === 'zone') {
     const q = (airflow.flows.throughflow[net.zones.indexOf(item.name)] / 1.2) * 3600;
     const c = airflow.conditions.zones[item.name];
-    return [`Air at ${fmt(c.t, 1)} °C${results ? ' (from results)' : ''}; ${fmt(q, 0)} m³/h through the zone, ${fmt(q / item.volume.value, 1)} air changes/h`, co2Line(item.name)];
+    return [`Air at ${fmt(c.t, 1)} °C${results ? ' (from results)' : ''}; ${fmt(q, 0)} m³/h through the zone, ${fmt(q / item.volume.value, 1)} air changes/h`, co2Line(item.name), freshAirLine(item)]; // (its people and lights: in its Occupancy section)
   }
   // A wall between two zones is one link in the network, named after one of its two surfaces.
   let i = net.links.findIndex((l) => l.name === item.name);
@@ -2063,7 +2338,7 @@ function airLines(kind, item) {
     const types = Object.entries(SASH_TYPES).map(([k, t]) => `<option value="${k}"${k === s.type ? ' selected' : ''}>${t.label}</option>`).join('');
     lines.push(`Sash <select data-act="sash" data-name="${esc(l.name)}" title="${esc(Object.values(SASH_TYPES).map((t) => `${t.label}: ${t.help}, up to ${t.maxAngle}°`).join('. '))}">${types}</select>`
       + (s.type === 'casement' ? ` <button class="quiet" data-act="hinge" data-name="${esc(l.name)}">hinged ${s.hinge}</button>` : ''));
-    lines.push(`Opening <input type="range" data-act="amount" data-name="${esc(l.name)}" min="0" max="100" step="1" value="${Math.round(100 * (now > 0 ? sashFor(l, now).angle / maxAngleOf(l) : amountOf(l)))}" title="How far the sash opens, as a share of its travel (100% = ${maxAngleOf(l)}°, the mechanism's limit)"> <output data-for="${esc(l.name)}">${esc(amountText(l))}</output>`);
+    lines.push(`Opening <input type="range" data-act="amount" data-name="${esc(l.name)}" min="0" max="100" step="1" value="${Math.round(100 * (now > 0 ? sashAngleNow(l, now) / maxAngleOf(l) : amountOf(l)))}" title="How far the sash opens, as a share of its travel (100% = ${maxAngleOf(l)}°, the mechanism's limit)"> <output data-for="${esc(l.name)}">${esc(amountText(l))}</output>`);
     if (!need.reachable) {
       lines.push(`<span class="warning-text">At its ${SASH_TYPES[s.type].maxAngle}° limit this sash frees ${fmt(100 * need.maxFraction, 0)}% of the opening, not the ${fmt(100 * l.openFactor, 0)}% the model asks for; the airflow uses ${fmt(100 * need.maxFraction, 0)}%.</span>`);
     }
@@ -2077,13 +2352,17 @@ function airLines(kind, item) {
   return lines;
 }
 
+// The angle a window's sash stands at now: the slider's, where it was set (a wide sash frees all of its
+// opening well before its travel ends, so the angle cannot be read back from the free share); else the
+// angle that gives the free share it has now (from the results or the model's opening factor).
+const sashAngleNow = (l, now) => (amountSet.has(l.name) ? amountSet.get(l.name) * maxAngleOf(l) : sashFor(l, now).angle);
 // What a window's opening amount gives now: its angle, the free share of the opening, and the opening
 // factor EnergyPlus gets; or closed.
 function amountText(l) {
   const now = airflow.conditions.open[l.name];
   if (!(now > 0)) return 'closed';
   if (l.door) { const angle = doorAmountOf(l.name) * DOOR_MAX_ANGLE; return `${fmt(angle, 0)}°, ${fmt(100 * now, 0)}% free`; }
-  const angle = sashFor(l, now).angle;
+  const angle = sashAngleNow(l, now);
   return `${fmt((100 * angle) / maxAngleOf(l), 0)}% of its travel: ${fmt(angle, 0)}°, ${fmt(100 * now, 0)}% free (EnergyPlus opening factor ${fmt(now, 2)})`;
 }
 
@@ -2240,21 +2519,7 @@ function legend() {
     const types = new Set(Object.values(model.surfaces).map((s) => s.csType));
     for (const [t, c] of Object.entries(TYPE_COLORS)) if (types.has(t)) items.push(chip(c, t));
   }
-  if (Object.keys(model.windows).length) items.push(chip($('color-by').value === 'white' ? '#C4D0D2' : TYPE_COLORS.Glazing, $('show-air').checked ? 'Glazing, closed' : 'Glazing'));
-  if ($('show-air').checked && airflow) {
-    const n = Object.entries(airflow.conditions.open).filter(([k, f]) => f > 0 && !isDoor(k)).length;
-    if (n) items.push(chip(OPEN_WINDOW, `Window open (${n})`, 'Open to its operable fraction in the airflow. Select a window or a room to open or close it.'));
-  }
-  const ownDoors = view.doors.filter((d) => d.own).length, addedDoors = view.doors.length - ownDoors;
-  if (ownDoors) items.push(chip(TYPE_COLORS.Door, `Door (${ownDoors})`, 'The model\'s own doors: between rooms they stand open as the Doors setting says; to outdoors they are shut until opened.'));
-  if (addedDoors) items.push(chip(TYPE_COLORS.Door, `Door, added (${addedDoors})`, `The tool adds an open ${DOOR.width} × ${DOOR.height} m door between each room and the circulation zones it shares a wall with, and between adjoining circulation zones, so air can move through the building. Circulation is recognised by zone name (circulation, corridor, hall, lobby, stair, vestibule, foyer, atrium).`));
-  if (model.shading.length) items.push(chip(TYPE_COLORS.Shading, 'Shading'));
-  if (view.overlay) {
-    const month = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][dateOf(Number($('day').value)).month - 1];
-    items.push(`<span title="Petal length: how often the wind blows from that direction in ${month} (rings every 5% of hours). Shading: wind speed at the weather station.">Wind rose, ${month}:</span>`);
-    SPEED_BANDS.forEach((b, i) => items.push(chip(BAND_COLORS[i], b === Infinity ? `over ${SPEED_BANDS[i - 1]} m/s` : `${i ? SPEED_BANDS[i - 1] : 0}–${b} m/s`)));
-    items.push(chip('#E0401F', 'This hour', 'The arrow points the way the wind blows; its length grows with speed.'));
-  }
+  // (only colour scales here: the wind rose's speeds show on pointing at it, windTip)
   if (sky.shown && sky.layers.dots && weather) {
     const names = ventBandLabels(ventLimits());
     items.push('<span title="Every daylit hour of the weather file, as a dot where the sun stood then, by whether the windows may open">Weather hours:</span>');
@@ -2540,6 +2805,7 @@ $('air-step').addEventListener('change', () => { gridPace = null; if (play) play
 // Turbulence: the worker switches at once, and the air settles again under it
 const turbulenceOn = () => $('turbulence').value === 'chen';
 $('surface-heat').addEventListener('change', () => solveAir());
+$('run-systemless')?.addEventListener('change', () => { if (!model) return; net = buildNetwork(model, { systemLess: systemLessOn() }); startGrid(model); solveAir(); updateRun(); });
 $('turbulence').addEventListener('change', () => { gridPace = null; worker?.postMessage({ type: 'turbulence', on: turbulenceOn() }); if (play) play.regime = null; airCorner(); });
 // The held time's speed while its air settles: as fast as the computer can (null), or real time (1);
 // settled, it runs in real time.
@@ -2863,18 +3129,20 @@ function render(m) {
   view.setModel(m, { doors: interiorDoors(m), walls: wallMode() });
   ws.reset(); // a new model: the 3D view alone again
   hover.clear();
-  net = buildNetwork(m);
+  net = buildNetwork(m, { systemLess: systemLessOn() });
   rooms = roomsOf(m);
   field = null;
   startGrid(m);
   $('restart-air').disabled = false;
   updateRun();
   air.setGrid(rooms.g, Object.values(m.zones).reduce((s, z) => s + z.volume.value, 0));
+  occ = { ...newOccupancy(), lib: occ.lib }; occCache.clear(); occView.update(occ, occFigures, null); // another model: the library kept
   $('results-file').value = '';
   windowSet.clear(); roomSet.clear(); sashSet.clear(); amountSet.clear();
   const a = ((footprintAxis(m).azimuth - m.site.northAxis) * Math.PI) / 180;
   view.longAxis = Math.atan2(Math.cos(a), Math.sin(a)); // the footprint's long side, from model x
   view.cube.setNorth(-m.site.northAxis, buildingNorth(m));
+  view.frame(); // framed again now its norths are known: from the south-west of the building's north
   sky.turned = null;
   setResults(null); // results belong to the previous model; this also solves the network
   queueMicrotask(airCorner);
@@ -3164,6 +3432,7 @@ let cmdLine = null;
     { name: 'Merge zones', run: tool('merge') },
     { name: 'Merge surfaces', also: ['Merge walls'], run: tool('mergefaces') },
     { name: 'Remove seam', run: tool('seam') },
+    { name: 'Populate', also: ['Library', 'People', 'Furniture', 'Lights'], run: () => occLibSet(true), title: 'Open the Populate library: people, furniture and lights to draw' },
     { name: 'Delete', run: key('Delete') },
     { name: 'Undo', run: () => undo() },
     { name: 'Redo', run: () => redo() },
@@ -3320,12 +3589,13 @@ function refreshModel(geometry = true) {
   modelEdited = true;
   edits++;
   axisCache = null; schedCache.clear();
+  queueMicrotask(refreshScheduleEditor); // an occupancy schedule open in its editor: as it is now
   fillDetails(m);
   view.setModel(m, { doors: interiorDoors(m), walls: wallMode(), keep: true });
   showPaths();
   hover.clear();
   if (geometry) {
-    net = buildNetwork(m);
+    net = buildNetwork(m, { systemLess: systemLessOn() });
     rooms = roomsOf(m);
   }
   field = null;
@@ -3421,10 +3691,43 @@ function onChange(e) {
     applyEdit((tx, m) => { if (TYPICAL_ASSEMBLIES[t.value]) addTypicalAssembly(tx, t.value); for (const x of list) setSurfaceConstruction(tx, m, x.name, t.value); }, `${zone} ${t.dataset.zcons} assembly ${t.value}`);
     return;
   }
+  // the zone's peak occupancy from a code figure (occupancies.js), kept as the tool's own record of it
+  if (t.matches('[data-zuse], [data-zair]') && zone) {
+    const air = t.matches('[data-zair]'), [src, use] = t.value.split('|'), A = model.zones[zone].floorArea.value, type = air ? AIR_TYPE : USE_TYPE;
+    t.blur();
+    const hasAir = zoneSettings(model.epjson, zone).outdoorAirPerPerson !== null;
+    const setAir = (tx, row) => { if (!hasAir) return; setZoneSetting(tx, zone, 'outdoorAirPerPerson', row[3] / 1000); setZoneSetting(tx, zone, 'outdoorAirPerArea', row[4] / 1000); Object.assign(tx.get(AIR_TYPE, zone, true), { src: 'ashrae', use: `ashrae|${row[1]}` }); };
+    if (src === 'custom') applyEdit((tx) => { const o = tx.get(type, zone, true); o.src = 'custom'; }, `zone ${zone} ${air ? 'outdoor air' : 'occupancy'} custom`);
+    else {
+      const row = (src === 'ashrae' ? ASHRAE_62_1 : VBBL_2025).find((r) => r[1] === use);
+      if (!row) return;
+      applyEdit((tx) => {
+        if (air) { setAir(tx, row); return; }
+        if (src === 'ashrae') { setZoneSetting(tx, zone, 'peoplePerArea', row[2] / 100); setAir(tx, row); } else setZoneSetting(tx, zone, 'peopleCount', vbblPeople(row, A));
+        Object.assign(tx.get(USE_TYPE, zone, true), { src, use: `${src}|${use}` });
+      }, `zone ${zone} ${air ? 'outdoor air' : 'occupancy'}: ${src === 'ashrae' ? 'ASHRAE 62.1' : 'VBBL 2025'} ${use}`);
+    }
+    showInfo(current()); massingUI.render();
+    return;
+  }
+  // a prototype building's schedule chosen: brought into the model (a template), and given to the zone
+  if (t.dataset.zset && zone && t.tagName === 'SELECT' && t.value.startsWith('proto|')) {
+    const [, set, b, n] = t.value.split('|'), proto = findPrototype(set, b, n);
+    t.blur();
+    if (proto) applyEdit((tx) => setZoneSetting(tx, zone, t.dataset.zset, addPrototype(tx, proto, (types, x) => freeEpName(tx.epjson, types, x))), `zone ${zone}: ${prototypeName(proto)}`);
+    showInfo(current()); massingUI.render();
+    return;
+  }
   if (t.dataset.zset && zone) {
     const v = t.tagName === 'SELECT' ? t.value : Number(String(t.value).replace(',', '.')) * Number(t.dataset.scale || 1);
-    if (t.tagName !== 'SELECT' && !(Number.isFinite(v) && v >= 0)) { showInfo(current()); return; }
-    applyEdit((tx) => setZoneSetting(tx, zone, t.dataset.zset, v), `zone ${zone} ${t.dataset.zset}`);
+    if (t.tagName !== 'SELECT' && !(Number.isFinite(v) && (t.dataset.zset === 'areaPerPerson' ? v > 0 : v >= 0))) { showInfo(current()); return; }
+    // a peak typed: custom, no longer a code figure
+    const k = t.dataset.zset, kind = ['peopleCount', 'peoplePerArea', 'areaPerPerson'].includes(k) ? USE_TYPE : ['outdoorAirPerPerson', 'outdoorAirPerArea'].includes(k) ? AIR_TYPE : null;
+    applyEdit((tx) => {
+      setZoneSetting(tx, zone, k, v);
+      const was = kind && tx.epjson[kind]?.[zone];
+      if (was && was.src !== 'custom') Object.assign(tx.get(kind, zone), { src: 'custom', use: was.use });
+    }, `zone ${zone} ${k}`);
     return;
   }
   // a free wall's settings, a massing wall's location line
@@ -3549,6 +3852,7 @@ const massingUI = massingPanel($('massing'), {
   get: () => massing, model: () => model, change: massingChange,
   zoneExtra: (name) => zoneExtraRows(name),
   onPick: (name) => { if (model?.zones[name] && selected !== name) view.select(name); },
+  onRendered: (box) => occScheduleMount(box),
 });
 // A zone's settings in the Zones window: its space use and ventilation (as its pop-up), and its
 // assemblies by surface class (ClimateStudio's construction template), each class set for all the
@@ -3655,6 +3959,9 @@ const ws = workspace({
   slices,
   busy: () => !!tools.tool || !!placing,
   norths: () => view.cube.norths || null,
+  defaultNorth: () => 'building', // plans: the building's own north up (its walls square to the view) unless a plan chooses another
+  // under each zone's name in plans: its peak occupancy, the zone's people at their most (its target)
+  zoneNote: (zn) => { const t = occTargetPeople(zn); return t > 0 ? `max ${+t.toFixed(1)} ${+t.toFixed(1) === 1 ? 'person' : 'people'}` : ''; },
   wind: () => (weather ? { speed: Number($('wind').value) || 0, dir: Number($('wind-dir').value) || 0 } : null),
   // a plan edited as the 3D view is: its zones, walls and windows picked and pushed, the tools at work
   editorFor: (d) => (d.host.addEventListener('pointerdown', (e) => {
@@ -3663,6 +3970,7 @@ const ws = workspace({
     drawnPick = { el: d.host, x: e.clientX - r.left, y: e.clientY - r.top, cx: e.clientX, cy: e.clientY, time: performance.now() };
   }, true), new PlanEdit(d, {
     view, tools, massing: () => massing, selected: () => selected,
+    occupancyAt: (pe, e) => occAt(pe, e), occupancyAll: (pe, e) => occAllAt(pe, e), occupancyHover: (pe, name) => { const it = occFind(name); return it ? occItemDrawn(pe, it, 'hover') : ''; }, occupancyDrawn: (pe, sel) => occDrawnIn(pe, sel), occupancyDown: (pe, e) => occDown(pe, e),
     roofs: () => roofList(), levelZ: (L) => levelsNow()?.[L]?.z,
     roofMove: (id, which, k, p) => roofMovePoint(id, which, k, p),
     roofMoveEdge: (id, which, k, v) => roofMoveEdge(id, which, k, v),
@@ -3800,7 +4108,9 @@ const wallGroup = document.querySelector('[data-panel="wall"] .ribgrp');
 wallGroup.hidden = true;
 const roofGroup = document.querySelector('[data-panel="roof"] .ribgrp');
 roofGroup.hidden = true;
-toolset.append(wallGroup, roofGroup, ...['path-smooth-l', 'align-multi-l', 'merge-multi-l', 'keep-seams-l'].map((id) => $(id)));
+const crowdGroup = document.querySelector('[data-panel="crowd"] .ribgrp'), lightGroup = document.querySelector('[data-panel="light"] .ribgrp'), furnGroup = document.querySelector('[data-panel="furniture"] .ribgrp');
+crowdGroup.hidden = true; lightGroup.hidden = true; furnGroup.hidden = true;
+toolset.append(wallGroup, roofGroup, crowdGroup, lightGroup, furnGroup, ...['path-smooth-l', 'align-multi-l', 'merge-multi-l', 'keep-seams-l'].map((id) => $(id)));
 $('viewer').appendChild(toolset); // in the page from the start (its controls are looked up by id)
 // in the view given (a plan's drawing, as the pointer comes over it), else the active view
 // kept in the page (its controls are looked up by id): a view closed with it inside takes it out
@@ -4044,6 +4354,33 @@ function importedWall(name) {
   const P = s.vertices, nx = P.reduce((t, p, i) => { const q = P[(i + 1) % P.length]; return t + (p[1] - q[1]) * (p[2] + q[2]); }, 0), ny = P.reduce((t, p, i) => { const q = P[(i + 1) % P.length]; return t + (p[2] - q[2]) * (p[0] + q[0]); }, 0), l = Math.hypot(nx, ny);
   return l > 1e-9 ? { name, poly: P, n: [nx / l, ny / l] } : null;
 }
+// The seams of surface `name` of an imported model: where another surface of its zone, of its type, in
+// its plane and facing its way meets it along an edge - [{ a, b (the shared stretch), with }]
+function importedSeams(name) {
+  const s = model?.surfaces[name];
+  if (!s?.zone) return [];
+  const nOf = (P) => { const n = [0, 0, 0]; P.forEach((p, i) => { const q = P[(i + 1) % P.length]; n[0] += (p[1] - q[1]) * (p[2] + q[2]); n[1] += (p[2] - q[2]) * (p[0] + q[0]); n[2] += (p[0] - q[0]) * (p[1] + q[1]); }); const l = Math.hypot(...n) || 1; return n.map((x) => x / l); };
+  const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], n = nOf(s.vertices), d = dot3(n, s.vertices[0]), out = [];
+  // what lies across it: the zone it faces, or the outside or ground (pieces facing different ones stay apart)
+  const across = (x) => (x.adjacentSurface ? `zone ${model.surfaces[x.adjacentSurface]?.zone}` : x.boundary);
+  for (const tn of model.zones[s.zone].surfaces) {
+    const t = model.surfaces[tn];
+    if (!t || tn === name || t.surfaceType !== s.surfaceType || across(t) !== across(s) || dot3(nOf(t.vertices), n) < 1 - 1e-3 || t.vertices.some((p) => Math.abs(dot3(n, p) - d) > 0.01)) continue;
+    const S = s.vertices, T = t.vertices;
+    S.forEach((p, i) => {
+      const q = S[(i + 1) % S.length], e = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], L = Math.hypot(...e);
+      if (L < 1e-6) return;
+      const u = e.map((x) => x / L), off = (r) => { const w = [r[0] - p[0], r[1] - p[1], r[2] - p[2]], k = dot3(w, u); return Math.hypot(w[0] - u[0] * k, w[1] - u[1] * k, w[2] - u[2] * k); };
+      T.forEach((r, j) => {
+        const w = T[(j + 1) % T.length];
+        if (off(r) > 0.005 || off(w) > 0.005) return;
+        const at = (x) => dot3([x[0] - p[0], x[1] - p[1], x[2] - p[2]], u), k0 = Math.max(0, Math.min(at(r), at(w))), k1 = Math.min(L, Math.max(at(r), at(w)));
+        if (k1 - k0 > 0.05) out.push({ a: p.map((x, m) => x + u[m] * k0), b: p.map((x, m) => x + u[m] * k1), with: tn });
+      });
+    });
+  }
+  return out;
+}
 function pushImportedWall(name, d) { return applyEdit((tx, m) => pushSurface(tx, m, name, d), `${name} ${d > 0 ? 'pushed out' : 'pulled in'} ${Math.round(Math.abs(d) * 1000)} mm`, { geometry: true }); }
 function moveImportedCorner(from, to, z = null) { return applyEdit((tx, m) => moveCorner(tx, m, from, to, z), `corner moved ${Math.round(Math.hypot(to[0] - from[0], to[1] - from[1]) * 1000)} mm`, { geometry: true }); }
 // The modelling tools a model has: a massing all of them; an imported model (imported true) Draw wall
@@ -4052,11 +4389,16 @@ const IMPORTED_TITLES = {
   wall: 'Draw wall: in a plan view, click its start and its end, right across the rooms it divides (snapping to the model\'s corners and walls on that level; Shift holds 45°). Each room it crosses is cut in two up its whole height, the new part taking the room\'s settings and its share of the openings.',
   split: 'Split zone: in a plan view, click a line\'s start and end right across a room: it is cut in two there, up its whole height, the new part taking its settings and its share of the openings.',
   add: 'Add zone: in a plan view, click the new zone\'s corners (they snap to the model\'s corners and walls on that level; Shift holds 45°), then the first again or Enter. It stands from that level up to the next at least 2 m above, takes its settings from the zone nearest it, and the walls it meets are split and shared with it. Backspace takes back a corner; Esc stops.',
+  align: 'Align: pick the wall to align to, then a wall parallel to it: the wall is pushed or pulled onto its plane, the rooms sharing it moving with it (as Push/pull). With Multiple, keep picking walls to align to the first.',
+  merge: 'Merge zones: click the zone whose settings to keep (outlined orange), then the zones to merge with it; with Multiple, click as many as you like, then Enter. The walls, floors and ceilings between them go, with any openings in them; the settings of the zones merged into it go too.',
+  mergefaces: 'Merge surfaces: click surfaces of one zone lying in one plane and facing one way (walls running in line, pieces of a floor or roof), one after another; with Multiple, Enter merges them. Surfaces facing different rooms stay apart.',
+  seam: 'Remove seam: point at a surface; where another surface of its zone in its plane meets it, the seam nearest the pointer is outlined: click to make the two one surface.',
   push: 'Push or pull a wall square to itself, in 3D or in a plan: drag it out or in (50 mm steps, 100 mm with Shift), or click it to type how far. The rooms sharing it move with it; a sloping roof over it keeps its eave and ridge heights.',
 };
 function toolMode(imported) {
   document.body.classList.toggle('imp', imported);
-  $('model-tools').hidden = false; $('create-tools').hidden = false;
+  $('model-tools').hidden = false; $('create-tools').hidden = false; $('populate-tools').hidden = false;
+  queueMicrotask(occLibShow); // the Populate library, if left open
   $('draw-zone').hidden = true; // Add zone draws an imported model's zones
   for (const b of document.querySelectorAll('.mtools [data-tool]')) {
     if (!b.dataset.title) b.dataset.title = b.title;
@@ -4267,13 +4609,34 @@ function newBlankNow(draw) {
   if (draw) tools.start('wall');
 }
 $('new-blank').addEventListener('click', () => newBlank(true));
-// First opened: a new massing, in its Level 1 plan (an example or a model can be opened from File)
-setTimeout(() => { if (!model) newBlank(false); }, 0);
+// First opened: a new massing, in its Level 1 plan, under the landing page asking where to start (a
+// model opened or dropped, a massing drawn from scratch, or an example); File offers the same later.
+// Behind it, air (landfluid.js): still until the pointer stirs it, flowing under the drop tile and the buttons.
+const landAir = landFluid($('landing'), null);
+setTimeout(() => { if (!model) newBlank(false); $('landing').hidden = false; landAir.start(); }, 0);
+{
+  const land = $('landing'), done = () => { land.hidden = true; landAir.stop(); }, drop = $('land-drop');
+  $('land-file').addEventListener('change', (e) => { if (e.target.files[0]) { done(); load(e.target.files[0]); } });
+  for (const t of [land, drop]) t.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  land.addEventListener('dragleave', (e) => { if (!land.contains(e.relatedTarget)) drop.classList.remove('over'); });
+  land.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) { done(); load(f); } });
+  $('land-new').addEventListener('click', () => { done(); newBlankNow(true); });
+  const help = importHelp($('land-helppop'));
+  $('land-help').addEventListener('click', () => help.open());
+  $('land-examples').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-land]');
+    if (!b) return;
+    done();
+    if (b.dataset.land === 'massing') newMassing(massing0());
+    else if (b.dataset.land === 'rhino') $('rhino-example').click();
+    else $('examples').querySelector(`[data-i="${b.dataset.land}"]`)?.click();
+  });
+}
 function newMassing(m) {
   massing = m;
   model = importEpJSON(massingEpJSON(massing, { weather }), { fileName: 'Massing.epJSON' });
   $('status').textContent = '';
-  document.title = 'Massing · Natural Ventilation Visualizer';
+  document.title = 'Massing · Seep';
   $('export').disabled = false;
   $('export-idf').disabled = false;
   render(model);
@@ -4414,7 +4777,9 @@ $('export-eso').addEventListener('click', async () => {
 $('export-idf').addEventListener('click', async () => {
   if (!model) return;
   const [{ writeIDF }, idd] = await Promise.all([import('../src/model/idf.js'), import('../src/model/idd-fields.js').then((x) => x.default)]);
-  const blob = new Blob([writeIDF(exportEpJSON(model), idd)], { type: 'text/plain' });
+  const ep = exportEpJSON(model);
+  applyMeasured(ep, occMeasuredNow()); // the people and lights drawn, where they are
+  const blob = new Blob([writeIDF(ep, idd)], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = (model.source.fileName || 'model').replace(/\.(epjson|json|idf)$/i, '') + (modelEdited || undoStack.length ? '_edited' : '_export') + '.idf';
@@ -4423,10 +4788,1154 @@ $('export-idf').addEventListener('click', async () => {
 });
 $('export').addEventListener('click', () => {
   if (!model) return;
-  const blob = new Blob([serializeEpJSON(exportEpJSON(model))], { type: 'application/json' });
+  const ep = exportEpJSON(model);
+  applyMeasured(ep, occMeasuredNow()); // the people and lights drawn, where they are
+  const blob = new Blob([serializeEpJSON(ep)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = (model.source.fileName || 'model').replace(/\.(epjson|json|idf)$/i, '') + (modelEdited || undoStack.length ? '_edited' : '_export') + '.epJSON';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
+
+
+// ---------- People and lights (a draft; PLAN.md, Designing with people, sections 2 and 5) ----------
+// Kept beside the model in the page (src/model/occupancy.js, occupancy3d.js, occtools.js). Each change is
+// one undo step (Ctrl+Z); a crowd or light selected in a plan has grips on its outline, a gumball (its
+// arrows along the plan's right and up, the square between them moving it freely, the round grip turning
+// it) and, on an array of lights, its number each way to drag. Ctrl+C copies the one selected; Ctrl+V
+// carries it with the pointer to a plan, on any level, until a click puts it there; Enter or a right
+// click pastes it in place, on the level of the plan last pointed at.
+const occModelPt = (q) => (massing ? turnPlan(q, massing.rot || 0) : q);
+const occModelDir = (u) => (massing ? turnPlan(u, massing.rot || 0) : u);
+const occPlanPt = (q) => (massing ? turnPlan(q, -(massing.rot || 0)) : q); // a model point in the plan tools' own axes
+const occPlanDir = occPlanPt;
+const occModelShape = (sh) => (sh.kind === 'region' ? { kind: 'region', loops: sh.loops.map((L) => L.map(occModelPt)), ...(sh.segs && { segs: sh.segs.map((s) => s.map(occModelPt)) }) } : sh.kind === 'poly' ? { kind: 'poly', pts: sh.pts.map(occModelPt) } : { ...sh, c: occModelPt(sh.c), u: occModelDir(sh.u) });
+const occLevelZ = (L) => levelsNow()?.[L]?.z ?? 0;
+const occClone = (x) => JSON.parse(JSON.stringify(x));
+// The ceiling of the room a point is in on a level: the lowest corner of its ceilings and roofs, less
+// the floor build-up above (as drawn); else the next level.
+function occCeiling(level, q) {
+  const z = occLevelZ(level), zn = floorsAt(model, z).find((f) => insidePoly(f.poly, q))?.zone, zo = model.zones[zn];
+  const tops = zo ? zo.surfaces.map((n) => model.surfaces[n]).filter((x) => /ceiling|roof/i.test(String(x?.surfaceType))).map((x) => Math.min(...x.vertices.map((v) => v[2])) - (model.constructions[x.construction]?.thickness || 0)).filter((h) => h > z + 1) : [];
+  return tops.length ? Math.min(...tops) : levelsNow()?.[level + 1]?.z ?? z + 3;
+}
+// One undo step: the people and lights as they were and as they are after fn.
+function occCommit(what, fn, from = null) {
+  const before = from || occClone(occ);
+  fn();
+  const after = occClone(occ);
+  const set = (s) => { occ = occClone(s); occCache.clear(); if (!occFind(selected)) { selectNames([]); showInfo(null); } else showInfo(current()); occDraw(); occLib.refresh(); };
+  undoStack.push({ undo: () => set(before), redo: () => set(after), what, view: true });
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack.length = 0;
+  occDraw();
+  occLib.refresh();
+}
+tools.crowdMode = () => ({ shape: $('crowd-draw').querySelector('[aria-pressed="true"]')?.dataset.draw || (tools.crowdLine?.select || tools.crowdLine?.op ? 'select' : 'rect'), chain: $('crowd-chain').checked, centre: $('crowd-centre').checked, three: $('crowd-3pt').checked, snap: $('crowd-snap').checked });
+for (const id of ['crowd-centre', 'crowd-3pt', 'crowd-snap', 'crowd-chain']) $(id).addEventListener('change', () => { tools.crowdClick = null; });
+for (const b of $('crowd-draw').querySelectorAll('[data-draw]')) b.addEventListener('click', () => {
+  for (const x of $('crowd-draw').querySelectorAll('[data-draw]')) x.setAttribute('aria-pressed', String(x === b));
+  $('crowd-chain-l').hidden = b.dataset.draw !== 'line';
+  $('crowd-centre-l').hidden = b.dataset.draw !== 'rect' && b.dataset.draw !== 'ellipse';
+  $('crowd-3pt-l').hidden = $('crowd-centre-l').hidden;
+  $('crowd-snap-l').hidden = b.dataset.draw === 'pick' || b.dataset.draw === 'zone';
+  // lines and picked walls gather together: only a chain or a line half drawn is let go
+  if (tools.crowdLine) { tools.crowdLine.pts = []; tools.crowdLine.open = null; tools.crowdLine.select = false; tools.crowdLine.sel = []; tools.crowdLine.op = null; tools.crowdLine.first = null; }
+  boundOpButtons(null);
+  tools.crowdClick = null;
+  queueMicrotask(placeToolset);
+});
+// Edit boundary turned to selecting its lines, or to Corner, Extend or Align on them: no drawing shape
+// is on (the bar's buttons let go), and the Modify tool used shown pressed.
+function boundOpButtons(op) { for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', String(!!op && b.dataset.tool === op)); }
+tools.onBoundSelect = (c) => {
+  for (const x of $('crowd-draw').querySelectorAll('[data-draw]')) x.setAttribute('aria-pressed', 'false');
+  for (const id of ['crowd-chain-l', 'crowd-centre-l', 'crowd-3pt-l', 'crowd-snap-l']) $(id).hidden = true;
+  boundOpButtons(c?.op || null);
+  queueMicrotask(placeToolset);
+};
+// Corner, Extend or Align clicked while a boundary is edited: used on its lines (occtools.js), the
+// boundary tool kept on; clicked again, back to selecting its lines.
+function boundOp(tool) {
+  const c = tools.crowdLine, on = (tools.tool === 'crowd' || tools.boundaryOn()) && c?.editing != null;
+  if (!on || !['corner', 'extend', 'align'].includes(tool)) return false;
+  c.op = c.op === tool ? null : tool; c.first = null; c.select = !c.op; c.sel = []; c.pts = []; c.open = null;
+  tools.onBoundSelect(c);
+  if (tools.last) tools.preview(tools.last);
+  return true;
+}
+// The seed the next crowd is scattered with: the one its preview used while it was drawn.
+let occSeedNext = Math.floor(Math.random() * 1e6);
+// A level's floors, kept while the model is as it was (the previews ask on every move)
+let occFloorCache = null;
+const occFloors = (z) => {
+  const key = `${undoStack.length}|${redoStack.length}`;
+  if (occFloorCache?.key !== key || occFloorCache.model !== model) occFloorCache = { key, model, by: new Map() };
+  const k = z.toFixed(3);
+  if (!occFloorCache.by.has(k)) { const floors = model ? floorsAt(model, z) : []; occFloorCache.by.set(k, { floors, polys: floors.map((f) => f.poly) }); }
+  return occFloorCache.by.get(k).floors;
+};
+// every light and piece of furniture kept over its level's floors: none outside the building
+setFloorsOf((z) => { if (!model || !Number.isFinite(z)) return null; occFloors(z); const p = occFloorCache.by.get(z.toFixed(3)).polys; return p.length ? p : null; });
+// A crowd as it would be drawn in a boundary (model axes), not yet added
+function occDraftCrowd(shape, level) {
+  const z = occLevelZ(level), c = centreOf(shape), floors = occFloors(z);
+  // as many people as the room's own density gives for the boundary's area (ASHRAE's office density, 5 per 100 m2, without one)
+  const room = floors.find((f) => insidePoly(f.poly, c) && insideShape(shape, c)) || floors.find((f) => f.poly.some((q) => insideShape(shape, q)) || loopsOf(shape)[0].some((q) => insidePoly(f.poly, q)));
+  const dens = model.zones[room?.zone]?.people?.density.value || 0.05;
+  return { id: 0, level, z, shape, count: Math.max(2, Math.ceil(shapeArea(shape) * Math.max(dens, 0.05))), posture: occPeopleNext, activity: occPeopleNext === 'standing' ? 'standing' : 'typing', seed: occSeedNext, buffer: 0 };
+}
+function occNewCrowd(shape, level) {
+  const cr = occDraftCrowd(shape, level);
+  cr.id = occ.next++;
+  occSeedNext = Math.floor(Math.random() * 1e6);
+  occCommit('people drawn', () => occ.crowds.push(cr));
+  selectNames([`crowd:${cr.id}`]);
+}
+// The boundary's settings (the People bar): shown for People, and for Light and Furniture set to
+// Boundary, titled for which.
+function occBoundaryBar(tool = tools.tool) {
+  const on = tool === 'crowd' || ((tool === 'light' || tool === 'furniture') && tools.arrayMode() === 'boundary');
+  crowdGroup.hidden = !on;
+  crowdGroup.querySelector('.ribttl').textContent = tool === 'crowd' ? 'People' : 'Boundary';
+  queueMicrotask(placeToolset);
+}
+tools.arrayMode = () => $(tools.tool === 'furniture' ? 'furn-place' : 'light-place').querySelector('[aria-pressed="true"]')?.dataset.place || 'box';
+for (const bar of ['light-place', 'furn-place']) for (const b of $(bar).querySelectorAll('[data-place]')) b.addEventListener('click', () => {
+  for (const x of $(bar).querySelectorAll('[data-place]')) x.setAttribute('aria-pressed', String(x === b));
+  tools.crowdLine = null; tools.crowdClick = null;
+  occBoundaryBar();
+});
+// Zone (boundary drawing): a zone's floor on a level, and the zones taken joined, in the tools' own axes
+tools.zonePolys = (level, zn) => floorsAt(model, occLevelZ(level)).filter((f) => f.zone === zn).map((f) => f.poly.map(occPlanPt));
+tools.zoneLoops = (level, zones) => {
+  const P = zones.flatMap((zn) => tools.zonePolys(level, zn));
+  if (!P.length) return null;
+  // welded first: pieces meeting a hair apart (or at a corner on another's edge) joined, no seams drawn
+  try { return pc.union(...weldPolys(P).map((poly) => [poly])).flat().map((r) => r.slice(0, -1)); } catch { return P; }
+};
+// An array laid in a drawn boundary (Light or Furniture, Boundary): along the boundary's main directions,
+// its box the boundary's extent, kept within it (confine.shape), as Confine to zone(s) keeps one in zones.
+function occNewBounded(cat, shape, level) {
+  const sh = occModelShape(shape), b = boxIn(sh);
+  if (!(b.bw > 0.3 && b.bh > 0.3)) { popMessage('A boundary at least 0.3 m each way.'); return; }
+  occNewArray(cat, { c: occPlanPt(b.c), u: occPlanDir(b.u), bw: b.bw, bh: b.bh }, level, { shape: sh });
+}
+tools.onCrowd = ({ shape, level, edit }) => {
+  if (typeof edit === 'string') { occSetArrayBoundary(edit, shape); return; }
+  if (tools.tool === 'light' || tools.tool === 'furniture') { occNewBounded(tools.tool, shape, level); return; }
+  const c = edit != null && occ.crowds.find((x) => x.id === edit);
+  if (!c) { occNewCrowd(occModelShape(shape), level); return; }
+  // Edit boundary: the crowd's boundary made again from its lines
+  occCommit('boundary edited', () => { c.shape = occModelShape(shape); });
+  occCache.delete(c.id);
+  tools.stop();
+  selectNames([`crowd:${c.id}`]);
+};
+// Edit boundary (a light's or piece's pop-up): its tool set to Boundary, with the lines of the boundary it
+// has (a drawn one's own; zones' joined outline), else of its box, to take some off, draw or pick more,
+// or take zones. Enter lays the array in it again (occSetArrayBoundary); Esc turns to selecting lines,
+// Esc again leaves it as it was.
+function occEditArrayBoundary(name) {
+  const it = occFind(name);
+  if (!it) return;
+  const cat = occCatOf(occKind(it)), c = it.confine;
+  let shape = c?.shape;
+  if (!shape && c?.polys?.length) { let rings; try { rings = pc.union(...c.polys.map((P) => [P])).flat().map((r) => r.slice(0, -1)); } catch { rings = c.polys; } shape = { kind: 'region', loops: rings }; }
+  if (!shape) shape = { kind: 'poly', pts: occLightBox(it) };
+  selectNames([]); showInfo(null);
+  tools.start(cat);
+  const bar = cat === 'furniture' ? 'furn-place' : 'light-place';
+  $(bar).querySelector('[data-place="boundary"]').click();
+  if (!['line', 'pick', 'zone'].includes(tools.crowdMode().shape)) $('crowd-draw').querySelector('[data-draw="line"]').click();
+  tools.crowdLine = { level: it.level, pts: [], segs: linesOf(shape).map((sg) => sg.map(occPlanPt)), open: null, editing: name };
+  document.body.classList.add('bedit');
+  popMessage('Editing the boundary: Delete takes off the line under the pointer, Lines, Pick walls or Zone add more, Enter keeps it; Esc leaves it as it was.');
+  occDraw();
+}
+// An array's boundary drawn again: kept within it, laid along it (its box the boundary's extent along
+// its main directions), its set out kept; not if it would then overlap another array.
+function occSetArrayBoundary(name, shape) {
+  const it = occFind(name);
+  tools.stop();
+  if (!it) return;
+  const sh = occModelShape(shape), b = boxIn(sh);
+  occCommit('boundary edited', () => occCapped(it, () => { it.confine = { shape: sh }; it.box = { c: b.c, u: b.u, bw: b.bw, bh: b.bh }; }));
+  selectNames([name]);
+  showInfo(current());
+}
+// Edit boundary: the People tool with the crowd's own lines, to take some off and draw or pick more.
+function occEditBoundary(id) {
+  const c = occ.crowds.find((x) => x.id === id);
+  if (!c) return;
+  selectNames([]); showInfo(null);
+  tools.start('crowd');
+  // its lines are shown and added to in Lines or Pick walls
+  if (!['line', 'pick'].includes(tools.crowdMode().shape)) $('crowd-draw').querySelector('[data-draw="line"]').click();
+  tools.crowdLine = { level: c.level, pts: [], segs: linesOf(c.shape).map((s) => s.map(occPlanPt)), open: null, editing: id };
+  document.body.classList.add('bedit');
+  popMessage('Editing the boundary: Delete takes off the line under the pointer, Lines and Pick walls add more, Enter makes it again; Esc leaves it as it was.');
+  occDraw();
+}
+// A distance typed beside the pointer, in the plan it was pressed in (for the tools' typed figures).
+tools.askAt = (e, text, fn) => { const pe = [...planEdits].find((p) => p.d.host.contains(e.target)); askNumber(pe?.d.host || document.body, e, text, fn); };
+// The zone a plan point (the tools' own axes) is in, on a level.
+tools.zoneAt = (level, q) => floorsAt(model, occLevelZ(level)).find((f) => insidePoly(f.poly, occModelPt(q)))?.zone ?? null;
+// The rooms' walls on a level, for Pick walls: each wall surface standing on it (or rising through it)
+// as the line it makes in plan, once (the two sides of an inside wall are one line), in the plan's own axes.
+tools.wallEdges = (level) => {
+  const key = `${level}|${undoStack.length}|${massing?.rot || 0}`;
+  if (tools.wallCache?.key === key) return tools.wallCache.edges;
+  const z = occLevelZ(level), back = occPlanPt, seen = new Map(), edges = [];
+  for (const s of Object.values(model.surfaces)) {
+    if (!/wall/i.test(String(s.surfaceType))) continue;
+    const zs = s.vertices.map((p) => p[2]);
+    if (Math.min(...zs) > z + 0.05 || Math.max(...zs) < z + 0.5) continue;
+    // its two plan ends: the corners farthest apart
+    let a = null, b = null, far = 0;
+    for (const p of s.vertices) for (const q of s.vertices) { const d = Math.hypot(p[0] - q[0], p[1] - q[1]); if (d > far) { far = d; a = p; b = q; } }
+    if (far < 0.05) continue;
+    const k = [a, b].map((q) => `${q[0].toFixed(2)},${q[1].toFixed(2)}`).sort().join('|');
+    if (!seen.has(k)) { const ed = [back([a[0], a[1]]), back([b[0], b[1]])]; ed.zones = []; seen.set(k, ed); edges.push(ed); }
+    if (s.zone && !seen.get(k).zones.includes(s.zone)) seen.get(k).zones.push(s.zone);
+  }
+  tools.wallCache = { key, edges };
+  return edges;
+};
+// The Light and Furniture bars (at the top of the plan while the tool is on): the set out of the next
+// array; the library (the sidebar) the preset placed.
+for (const bar of ['light-by', 'furn-by']) for (const b of $(bar).querySelectorAll('[data-by]')) b.addEventListener('click', () => { for (const x of $(bar).querySelectorAll('[data-by]')) x.setAttribute('aria-pressed', String(x === b)); });
+const occActive = { light: 'ceiling', furniture: 'desk' }; // the preset placed next, by category
+const occCatOf = (kind) => (kind === 'furn' ? 'furniture' : 'light');
+// A light or piece of furniture placed (one, or an array in a box), from the preset picked.
+// An array as it would be placed (a box in the plan tools' axes), not yet added: at the preset's spacing.
+function occDraftArray(cat, box, level, confine = null) {
+  const p = presetOf(occ, occActive[cat]) || occ.lib.find((q) => q.cat === cat);
+  const b = { c: occModelPt(box.c), u: occModelDir(box.u), bw: box.bw, bh: box.bh };
+  const by = $(cat === 'light' ? 'light-by' : 'furn-by').querySelector('[aria-pressed="true"]')?.dataset.by || 'spacing';
+  const ax = (len, sp) => ({ by, n: layoutAxis(len, { by: 'spacing', sp, just: 'centre' }).n, sp, just: 'centre' });
+  const it = applyPreset({ id: 0, level, z: occLevelZ(level), box: b, arr: { x: ax(b.bw, cat === 'light' ? p.spacing : p.spX ?? p.w), y: ax(b.bh, cat === 'light' ? p.spacing : p.spY ?? p.d) } }, p);
+  if (confine) it.confine = confine;
+  return it;
+}
+function occNewArray(cat, box, level, confine = null) {
+  const kind = cat === 'furniture' ? 'furn' : 'light', it = occDraftArray(cat, box, level, confine), b = it.box;
+  if (cat === 'light') it.ceiling = occCeiling(level, b.c);
+  if (confine && !countOf(it)) { popMessage(`Nothing fits in that boundary at the preset's spacing.`); return; }
+  it.id = occ.next++;
+  if (occOverlaps(it)) { popMessage(`Not placed: it would overlap another ${cat === 'light' ? 'array of lights' : 'array'} on this level. Draw it clear of it.`); return; }
+  occCommit(b.bw ? `array of ${cat === 'light' ? 'lights' : 'furniture'} drawn` : `${cat === 'light' ? 'light' : 'furniture'} placed`, () => occListOf(kind).push(it));
+  selectNames([`${kind}:${it.id}`]);
+}
+for (const b of $('occ-fill').querySelectorAll('[data-fill]')) b.addEventListener('click', () => {
+  for (const x of $('occ-fill').querySelectorAll('[data-fill]')) x.setAttribute('aria-pressed', String(x === b));
+  occFill = b.dataset.fill;
+  occDraw();
+});
+// What a box or boundary being drawn would place (occtools.js draws it as it goes), in the tools' own
+// axes: an array's members and its first direction ({ pts, u, spec, overlaps }), or a crowd's people
+// ({ pts, count }); null where nothing would be.
+tools.arrayPreview = (cat, { box, shape }, level) => {
+  let it;
+  if (shape) {
+    const sh = occModelShape(shape), b = boxIn(sh);
+    if (!(b.bw > 0.3 && b.bh > 0.3)) return null;
+    it = occDraftArray(cat, { c: occPlanPt(b.c), u: occPlanDir(b.u), bw: b.bw, bh: b.bh }, level, { shape: sh });
+  } else it = occDraftArray(cat, box, level);
+  return { pts: fittings(it).map(occPlanPt), u: occPlanDir(it.box.u), spec: presetOf(occ, it.preset), overlaps: occOverlaps(it) > 0 };
+};
+tools.crowdPreview = (shape, level) => {
+  const cr = occDraftCrowd(occModelShape(shape), level);
+  cr.count = Math.min(cr.count, 400);
+  return { pts: scatter(cr, occFloors(cr.z)).people.map((q) => occPlanPt([q.x, q.y])), count: cr.count };
+};
+tools.onLight = ({ box, level }) => occNewArray(tools.tool === 'furniture' ? 'furniture' : 'light', box, level);
+tools.placeName = (cat) => presetOf(occ, occActive[cat])?.name || '';
+tools.placeSpec = (cat) => presetOf(occ, occActive[cat]); // the preset placed next: its sizes, for the tool's preview
+function occListOf(kind) { return kind === 'crowd' ? occ.crowds : kind === 'furn' ? occ.furniture : occ.lights; }
+const occFind = (name) => {
+  const m = /^(crowd|light|furn):(\d+)$/.exec(String(name || ''));
+  return m ? occListOf(m[1]).find((x) => x.id === Number(m[2])) : null;
+};
+const occKind = (it) => (it && 'shape' in it ? 'crowd' : it && 'seats' in it ? 'furn' : 'light');
+const occNameOf = (it) => `${occKind(it)}:${it.id}`;
+
+// ----- the library (objlib.js) -----
+// The people the library offers to draw (their posture), and the one drawn next
+const OCC_PEOPLE = [{ id: 'seated', name: 'Seated', note: '0.85 m apart' }, { id: 'standing', name: 'Standing', note: '0.65 m apart' }];
+let occPeopleNext = 'seated';
+// open or closed (the ribbon's Library, its ×), remembered in this browser; a draw command ending leaves it
+let occLibOpen = (() => { try { return localStorage.getItem('nvv.objlib.open') === '1'; } catch { return false; } })();
+function occLibSet(open) {
+  occLibOpen = open;
+  try { localStorage.setItem('nvv.objlib.open', open ? '1' : '0'); } catch { /* not kept */ }
+  occLibShow();
+}
+$('pop-lib').addEventListener('click', () => occLibSet(!occLibOpen));
+const occLib = new ObjLibrary($('objlib'), {
+  lib: () => occ.lib,
+  people: () => OCC_PEOPLE,
+  uses: (id) => [...occ.lights, ...occ.furniture].filter((x) => x.preset === id).length,
+  state: () => {
+    const t = tools.tool, sel = occFind(selected);
+    const drawing = t === 'crowd' && tools.crowdLine?.editing == null ? { cat: 'people', id: occPeopleNext } : t === 'light' || t === 'furniture' ? { cat: t, id: occActive[t] } : null;
+    const selItem = !sel ? null : occKind(sel) === 'crowd' ? { cat: 'people', id: sel.posture === 'standing' ? 'standing' : 'seated' } : { cat: occCatOf(occKind(sel)), id: sel.preset };
+    return { drawing, selected: selItem };
+  },
+  // a tile clicked: its draw command started (or the item it draws switched); on the one being drawn, stopped
+  onPick: (cat, id) => {
+    if (!massing && !model) return;
+    const tool = cat === 'people' ? 'crowd' : cat, same = tools.tool === tool && (cat === 'people' ? occPeopleNext === id : occActive[cat] === id);
+    if (same) { tools.stop(); occLibShow(); return; }
+    if (cat === 'people') occPeopleNext = id; else { occActive[cat] = id; occBarNames(); }
+    if (tools.tool !== tool || tools.crowdLine?.editing != null) { setPlacing(null); tools.start(tool); }
+    else if (tools.last) tools.preview(tools.last);
+    occLibShow();
+  },
+  onClose: () => occLibSet(false),
+  onSet: (id, key, v) => { const p = presetOf(occ, id); if (!p) return; occCommit(`${p.name} changed`, () => { if (key === 'name') p.name = v; else setPreset(occ, p, key, v); }); showInfo(current()); },
+  onDuplicate: (id) => {
+    const p = presetOf(occ, id);
+    if (!p) return;
+    // with a light or piece made from it selected (no tool on): the copy is its, to change it alone
+    const it = !tools.tool && occFind(selected), mine = it && occKind(it) !== 'crowd' && it.preset === id;
+    let q;
+    occCommit(`${p.name} duplicated`, () => { q = duplicatePreset(occ, p); if (mine) applyPreset(it, q); });
+    occActive[p.cat] = q.id; occBarNames(); occLib.focus = { cat: p.cat, id: q.id }; occLibShow();
+    if (mine) showInfo(current());
+  },
+  onDelete: (id) => { const p = presetOf(occ, id); if (!p?.own) return; occCommit(`${p.name} deleted`, () => { occ.lib = occ.lib.filter((x) => x !== p); }); if (occActive[p.cat] === id) occActive[p.cat] = occ.lib.find((x) => x.cat === p.cat).id; occBarNames(); occLibShow(); },
+});
+// the bars name the preset placed next
+function occBarNames() { $('light-pick').textContent = presetOf(occ, occActive.light)?.name || ''; $('furn-pick').textContent = presetOf(occ, occActive.furniture)?.name || ''; }
+// The library shown while it is open (the item being drawn lit, the selection's outlined); the ribbon's
+// Library pressed with it.
+function occLibShow() {
+  $('pop-lib').setAttribute('aria-pressed', String(occLibOpen));
+  if (!occLibOpen || (!massing && !model)) { occLib.hide(); return; }
+  occLib.show();
+}
+
+// ----- in a plan -----
+const occPx = (pe, q) => { const o3 = view.origin || [0, 0, 0]; return pe.d.toPx(q[0] - o3[0], q[1] - o3[1]); };
+const occAtPx = (pe, x, y) => { const o3 = view.origin || [0, 0, 0], [u, v] = pe.d.fromPx(x, y); return [u + o3[0], v + o3[1]]; };
+const occPxPerM = (pe) => { const a = pe.d.toPx(0, 0), b = pe.d.toPx(1, 0); return Math.hypot(b[0] - a[0], b[1] - a[1]); };
+// the plan's right and up as model directions
+const occAxes = (pe) => { const o = occAtPx(pe, 0, 0), r = occAtPx(pe, 100, 0), up = occAtPx(pe, 0, -100), n = (a) => { const L = Math.hypot(a[0], a[1]) || 1; return [a[0] / L, a[1] / L]; }; return [n([r[0] - o[0], r[1] - o[1]]), n([up[0] - o[0], up[1] - o[1]])]; };
+const PEOPLE_COLOR = '#C65D3B', LIGHT_COLOR = '#B8860B', FURN_COLOR = '#7A6A58';
+const planEdits = new Set();
+let occLastPe = null, occPaste = null, occDrag = null;
+let occDims = null; // Edit dimensions: the name of the light or piece whose dimensions are being edited
+// A light's box outline (its fittings' box, or nothing for a single fitting).
+const occLightBox = (L) => outline({ kind: 'rect', c: L.box.c, u: L.box.u, hw: L.box.bw / 2, hh: L.box.bh / 2 });
+// Drawn in a plan: a crowd's boundary dashed and each person a circle (seated: with the chair behind);
+// a light the usual luminaire cross in its outline, an array's box dashed. look: 'sel', 'ghost' or null.
+// A buffer drawn: a grey dotted line inside the boundary (a crowd's) or the zones confined to (an array's).
+function occBufferLine(pe, loops) {
+  return `<path d="${loops.map((L) => `M${L.map((q) => occPx(pe, q).map((v) => v.toFixed(1)).join(',')).join('L')}Z`).join('')}" fill="none" stroke="var(--ink3)" stroke-width="1.1" stroke-dasharray="2 3"/>`;
+}
+// an array's zones as one floor (their pieces joined) and its buffer inside them
+function occArrayBuffer(pe, it) {
+  const S = it.confine?.shape;
+  if (S) {
+    let g = `<path d="${loopsOf(S).map((L) => `M${L.map((q) => occPx(pe, q).map((v) => v.toFixed(1)).join(',')).join('L')}Z`).join('')}" fill="none" stroke="var(--glass)" stroke-width="1.2" stroke-dasharray="6 4" opacity="0.8"/>`;
+    if (it.buffer > 0) g += occBufferLine(pe, insetLoops(loopsOf(S), it.buffer, (p) => insideShape(S, p)));
+    return g;
+  }
+  const P = it.confine?.polys;
+  if (!(it.buffer > 0) || !P?.length) return '';
+  let rings;
+  try { rings = pc.union(...P.map((poly) => [poly])).flat().map((r) => r.slice(0, -1)); } catch { rings = P; }
+  return occBufferLine(pe, insetLoops(rings, it.buffer, (p) => P.some((poly) => insidePoly(poly, p))));
+}
+function occItemDrawn(pe, it, look) {
+  // look: 'sel' (selected), 'hover' (what a click would take: Tab steps through what is under the pointer), 'ghost' (a paste) or null
+  const k = occPxPerM(pe), col = look === 'sel' || look === 'hover' ? 'var(--glass)' : look === 'ghost' ? '#7FA6A0' : null;
+  let g = '';
+  const pts = (P) => P.map((q) => q.map((v) => v.toFixed(1)).join(',')).join(' ');
+  if (occKind(it) === 'crowd') {
+    // its boundary only while it is selected (or carried to a paste)
+    const c = col || PEOPLE_COLOR, loops = loopsOf(it.shape).map((L) => L.map((q) => occPx(pe, q))), P = loops.flat();
+    if (look) g += `<path d="${loops.map((L) => `M${L.map((q) => q.map((v) => v.toFixed(1)).join(',')).join('L')}Z`).join('')}" fill="${c}" fill-opacity="0.08" fill-rule="evenodd" stroke="${c}" stroke-width="${look === 'sel' ? 1.8 : 1}" stroke-dasharray="6 4"/>`;
+    if (look === 'sel' && it.buffer > 0) g += occBufferLine(pe, insetLoops(loopsOf(it.shape), it.buffer, (p) => insideShape(it.shape, p)));
+    const r = peopleOf(it), rad = Math.max(2.5, 0.22 * k);
+    for (const [i, p] of r.people.entries()) {
+      if (look !== 'ghost' && occPresent && !occPresent.has(`c${it.id}.${i}`)) continue;
+      const [x, y] = occPx(pe, [p.x, p.y]);
+      if (p.seated) {
+        const bx = x - Math.cos(p.yaw + Math.PI / 2) * rad * 1.1, by = y + Math.sin(p.yaw + Math.PI / 2) * rad * 1.1;
+        g += `<rect x="${(bx - rad * 0.9).toFixed(1)}" y="${(by - rad * 0.9).toFixed(1)}" width="${(rad * 1.8).toFixed(1)}" height="${(rad * 1.8).toFixed(1)}" fill="none" stroke="${c}" stroke-width="0.8" opacity="0.6"/>`;
+      }
+      g += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad.toFixed(1)}" fill="${c}" fill-opacity="${p.seated ? 0.35 : 0.8}" stroke="${c}" stroke-width="1"/>`;
+    }
+    const top = P.reduce((m, q) => (q[1] < m[1] ? q : m), P[0]);
+    const here = occPresent ? r.people.filter((_, i) => occPresent.has(`c${it.id}.${i}`)).length : r.fitted;
+    if (look === 'sel') g += svgLabel(top[0] + 4, top[1] - 6, occPresent ? `${here} of ${r.fitted} here now` : `${r.fitted}${r.fitted < it.count ? ` of ${it.count}` : ''} people`, { size: 9, fill: c, anchor: 'start' });
+    return g;
+  }
+  if (occKind(it) === 'furn') {
+    // a table's top, and a chair at each seat (a chair is its own seat)
+    const c = col || FURN_COLOR, [ux, uy] = it.box.u, seats = seatsOf(it);
+    if (look === 'sel') g += occArrayBuffer(pe, it);
+    if (look === 'sel' && (it.box.bw || it.box.bh)) g += `<polygon points="${pts(occLightBox(it).map((q) => occPx(pe, q)))}" fill="none" stroke="${c}" stroke-width="1" stroke-dasharray="5 4" opacity="0.8"/>`;
+    for (const [fi, q] of fittings(it).entries()) {
+      const at = (a, b) => occPx(pe, [q[0] + a * ux - b * uy, q[1] + a * uy + b * ux]), o = at(0, 0), ex = at(1, 0), ey = at(0, 1);
+      if (it.kind === 'table') g += `<polygon points="${pts([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => at((a * it.w) / 2, (b * it.d) / 2)))}" fill="${c}" fill-opacity="0.1" stroke="${c}" stroke-width="1.4"/>`;
+      for (const s of seats) {
+        const P = (x, y) => [o[0] + (ex[0] - o[0]) * x + (ey[0] - o[0]) * y, o[1] + (ex[1] - o[1]) * x + (ey[1] - o[1]) * y];
+        const h = (it.kind === 'chair' ? it.w : 0.45) / 2, f = [Math.cos(s.a), Math.sin(s.a)], n = [-f[1], f[0]], B = (t, m) => P(s.x - f[0] * t + n[0] * m, s.y - f[1] * t + n[1] * m);
+        g += `<polygon points="${pts([[-h, -h], [-h, h], [h, h], [h, -h]].map(([t, m]) => B(t, m)))}" fill="none" stroke="${c}" stroke-width="1"/>`;
+        const b0 = B(h, -h), b1 = B(h, h);
+        g += `<line x1="${b0[0].toFixed(1)}" y1="${b0[1].toFixed(1)}" x2="${b1[0].toFixed(1)}" y2="${b1[1].toFixed(1)}" stroke="${c}" stroke-width="${Math.max(1.6, 0.06 * k).toFixed(1)}"/>`;
+      }
+      // the people seated: everyone (Full), or those present by the schedule
+      if (look !== 'ghost') seats.forEach((s, j) => {
+        if (occPresent && !occPresent.has(`f${it.id}.${fi}.${j}`)) return;
+        const P = (x, y) => [o[0] + (ex[0] - o[0]) * x + (ey[0] - o[0]) * y, o[1] + (ex[1] - o[1]) * x + (ey[1] - o[1]) * y], m = P(s.x, s.y);
+        g += `<circle cx="${m[0].toFixed(1)}" cy="${m[1].toFixed(1)}" r="${Math.max(2.5, 0.22 * k).toFixed(1)}" fill="${PEOPLE_COLOR}" fill-opacity="0.35" stroke="${PEOPLE_COLOR}" stroke-width="1"/>`;
+      });
+    }
+    return g;
+  }
+  const c = col || LIGHT_COLOR, [ux, uy] = it.box.u;
+  // an array's box and buffer, only while it is selected
+  if (look === 'sel') g += occArrayBuffer(pe, it);
+  if (look === 'sel' && (it.box.bw || it.box.bh)) g += `<polygon points="${pts(occLightBox(it).map((q) => occPx(pe, q)))}" fill="none" stroke="${c}" stroke-width="1" stroke-dasharray="5 4" opacity="0.8"/>`;
+  for (const q of fittings(it)) {
+    if (it.type === 'floor') {
+      const [x, y] = occPx(pe, q), r = Math.max(4, (it.w / 2) * k);
+      g += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="none" stroke="${c}" stroke-width="1.4"/><line x1="${x - r}" y1="${y}" x2="${x + r}" y2="${y}" stroke="${c}"/><line x1="${x}" y1="${y - r}" x2="${x}" y2="${y + r}" stroke="${c}"/>`;
+      continue;
+    }
+    const hw = it.w / 2, hd = it.d / 2, C = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([a, b]) => occPx(pe, [q[0] + a * ux - b * uy, q[1] + a * uy + b * ux]));
+    g += `<polygon points="${pts(C)}" fill="${c}" fill-opacity="0.12" stroke="${c}" stroke-width="1.4"${it.type === 'suspended' ? ' stroke-dasharray="4 2"' : ''}/>`;
+    if (it.type === 'ceiling') g += `<line x1="${C[0][0]}" y1="${C[0][1]}" x2="${C[2][0]}" y2="${C[2][1]}" stroke="${c}" stroke-width="0.9"/><line x1="${C[1][0]}" y1="${C[1][1]}" x2="${C[3][0]}" y2="${C[3][1]}" stroke="${c}" stroke-width="0.9"/>`;
+  }
+  return g;
+}
+// The selected one's grips, with their drawing. Each grip is { key } and one of: p (a point, px), box
+// (a figure's box), arc (a turning arc's points) or plane (the gumball's square). A light array is
+// bracketed each way as a window array is (the facade-windows skill): a dotted line through its
+// fittings, a tick at each, `5 lights` and `@ 1800 mm` beside it, each dragged along it (the number:
+// fittings added or taken away at the same spacing; the spacing: wider or closer) or clicked and typed
+// (a number sets the array out by number, a spacing by spacing), and a grip at each end of its length
+// (the other end held). Its gumball is the floor gumball (handles.js floorGumball, as a storey's) at its
+// justification point, along its own axes; a crowd's at its middle, along its boundary's axes.
+function occGrips(pe, it) {
+  const grips = [];
+  let g = '';
+  const mark = (p, key) => { grips.push({ key, p }); g += gripMark(p[0], p[1]); };
+  const crowd = occKind(it) === 'crowd';
+  if (crowd) {
+    const sh = it.shape;
+    if (sh.kind === 'poly') sh.pts.forEach((q, i) => mark(occPx(pe, q), `v${i}`));
+    else if (sh.kind === 'region') sh.loops.forEach((L, l) => L.forEach((q, i) => mark(occPx(pe, q), `r${l}.${i}`)));
+    else {
+      const [ux, uy] = sh.u, at = (a, b) => occPx(pe, [sh.c[0] + a * ux - b * uy, sh.c[1] + a * uy + b * ux]);
+      for (const [a, b, key] of [[1, 0, 'e+u'], [-1, 0, 'e-u'], [0, 1, 'e+v'], [0, -1, 'e-v']]) mark(at(a * sh.hw, b * sh.hh), key);
+      if (sh.kind === 'rect') for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) mark(at(a * sh.hw, b * sh.hh), `c${a}${b}`);
+    }
+  } else if (occDims === occNameOf(it)) { const dm = occDimGrips(pe, it, grips, mark); g += dm; return { grips, g }; }
+  else { const br = occBrackets(pe, it, grips, mark); g += br + occTotals(pe, it); }
+  g += occGumball(pe, it, grips).g;
+  return { grips, g };
+}
+// Edit dimensions (a light's or piece's pop-up): its first member outlined, a grip at the middle of each
+// edge (dragged: that size, the member kept centred) and its width and depth beside it to click and type.
+// They are the preset's sizes, so every light or piece made from it follows.
+function occDimGrips(pe, it, grips, mark) {
+  const q = fittings(it)[0];
+  if (!q) return '';
+  const [ux, uy] = it.box.u, at = (a, b) => occPx(pe, [q[0] + a * ux - b * uy, q[1] + a * uy + b * ux]), w = it.w / 2, d = it.d / 2, col = 'var(--glass)';
+  const P = [[-w, -d], [w, -d], [w, d], [-w, d]].map(([a, b]) => at(a, b));
+  let g = `<polygon points="${P.map((x) => x.map((v) => v.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="${col}" stroke-width="1.6"/>`;
+  mark(at(w, 0), 'dim:w:1'); mark(at(-w, 0), 'dim:w:-1'); mark(at(0, d), 'dim:d:1'); mark(at(0, -d), 'dim:d:-1');
+  const fig = (text, p, key) => { g += svgLabel(p[0], p[1], text, { size: 9, bg: 0.94, edit: key }); const tw = text.length * 5.6 + 6; grips.push({ key, box: [p[0] - tw / 2 - 3, p[1] - 12, p[0] + tw / 2 + 3, p[1] + 5] }); };
+  const below = at(0, -d - Math.max(0.35, 18 / occPxPerM(pe))), side = at(w + Math.max(0.5, 30 / occPxPerM(pe)), 0);
+  fig(`${Math.round(it.w * 1000)}`, [below[0], below[1] + 3], 'dimfig.w');
+  fig(`${Math.round(it.d * 1000)}`, [side[0], side[1] + 3], 'dimfig.d');
+  return g;
+}
+// A dimension grip dragged (or a figure clicked and typed): the preset's size, one undo step.
+function occDimDrag(pe, e, it, key) {
+  const p = presetOf(occ, it.preset);
+  if (!p) return;
+  const before = occClone(occ), [, k, sg] = key.split(/[:.]/), u = it.box.u, dir = k === 'w' ? u : [-u[1], u[0]], v0 = p[k], q0 = occAtPx(pe, ...pe.px(e)), x0 = e.clientX, y0 = e.clientY;
+  let moved = false;
+  const move = (ev) => {
+    if (key.startsWith('dimfig') || (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4)) return;
+    moved = true;
+    const q = occAtPx(pe, ...pe.px(ev)), t = dot([q[0] - q0[0], q[1] - q0[1]], dir) * Number(sg);
+    setPreset(occ, p, k, Math.max(0.1, snap(v0 + 2 * t)));
+    occDraw();
+  };
+  const up = () => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up);
+    if (moved) { occCommit(`${p.name} resized`, () => {}, before); showInfo(current()); return; }
+    if (key.startsWith('dimfig')) askNumber(pe.d.host, e, `${k === 'w' ? 'Width' : 'Depth'} (mm), now ${Math.round(v0 * 1000)}`, (x) => { occCommit(`${p.name} resized`, () => setPreset(occ, p, k, Math.max(0.1, x / 1000))); showInfo(current()); });
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', up);
+}
+// The gumball's axes and point: a light array's own, at its justification point; a crowd's boundary's
+// (a drawn outline's: the plan's right and up), at its middle.
+function occGumAxes(pe, it) {
+  if (occKind(it) !== 'crowd') return { C: anchorOf(it), u: it.box.u };
+  const sh = it.shape;
+  return { C: centreOf(sh), u: sh.kind === 'poly' || sh.kind === 'region' ? occAxes(pe)[0] : sh.u };
+}
+function occGumball(pe, it, grips) {
+  const { C, u } = occGumAxes(pe, it), v = [-u[1], u[0]], GL = 46 / occPxPerM(pe), tmp = [];
+  const g = floorGumball(tmp, (q) => occPx(pe, q), [C[0], C[1], 0], u, v, GL, { x: 'gx', y: 'gy', rot: 'turn' });
+  for (const t of tmp) {
+    if (t.rot) grips.push({ key: 'turn', arc: t.arc });
+    else if (t.arrow) grips.push({ key: t.key, p: t.p });
+    else if (t.move) grips.push({ key: 'move', plane: t.plane });
+  }
+  return { g, C, u, v };
+}
+// A light array's brackets, one each way, outside its box, with a length grip at each end and, where
+// the two meet beyond the box's corner, a grip for both lengths at once.
+function occBrackets(pe, it, grips, mark) {
+  const { c, u, bw, bh } = it.box, v = [-u[1], u[0]], col = 'var(--glass)', outs = {}, ends = {};
+  let g = '';
+  for (const [ax, along, across, len, wide] of [['x', u, v, bw, bh], ['y', v, u, bh, bw]]) {
+    const a = it.arr[ax], L = layoutAxis(len, a);
+    if (!(len > 0) && ax === 'y' && !(bw > 0)) continue; // a lone fitting: its number once
+    // the bracket's line: across the box's far side, then 18 px further out on the sheet
+    const pt = (s) => occPx(pe, [c[0] + s * along[0] + (wide / 2) * across[0], c[1] + s * along[1] + (wide / 2) * across[1]]);
+    const o = occPx(pe, c), f = pt(0), side = [f[0] - o[0], f[1] - o[1]], sl = Math.hypot(...side);
+    let out;
+    if (sl > 1) out = [side[0] / sl, side[1] / sl];
+    else { const q = occPx(pe, [c[0] + across[0], c[1] + across[1]]); const m = Math.hypot(q[0] - o[0], q[1] - o[1]) || 1; out = [(q[0] - o[0]) / m, (q[1] - o[1]) / m]; }
+    const off = (p, k) => [p[0] + out[0] * k, p[1] + out[1] * k];
+    const B = Array.from({ length: L.n }, (_, i) => off(pt(L.first + i * L.pitch), 18));
+    const e0 = off(pt(-len / 2), 18), e1 = off(pt(len / 2), 18);
+    outs[ax] = out; ends[ax] = e1;
+    if (len > 0) g += svgLine(e0[0], e0[1], e1[0], e1[1], { stroke: col, w: 1.2, dash: '2 3' });
+    B.forEach((p, i) => { const t = i === 0 || i === B.length - 1 ? 6 : 3.5; g += svgLine(p[0] - out[0] * t, p[1] - out[1] * t, p[0] + out[0] * t, p[1] + out[1] * t, { stroke: col }); });
+    if (len > 0) { mark(e0, `end:${ax}:-1`); mark(e1, `end:${ax}:1`); }
+    // its number and spacing, beyond the line's middle
+    const m = off([(e0[0] + e1[0]) / 2, (e0[1] + e1[1]) / 2], 12), many = `${L.n} ${occWord(it, L.n)}`, at = `@ ${Math.round(L.pitch * 1000)} mm`;
+    const fig = (text, x, y, anchor, key) => {
+      g += svgLabel(x, y, text, { size: 9, bg: 0.94, anchor, edit: key });
+      const w = text.length * 5.6 + 6, x0 = anchor === 'end' ? x - w : anchor === 'start' ? x - 3 : x - w / 2;
+      grips.push({ key, box: [x0 - 3, y - 12, x0 + w + 3, y + 5] });
+    };
+    fig(many, m[0] - 3, m[1] + 3, len > 0 && L.n > 1 ? 'end' : 'middle', `${ax}.n`);
+    if (L.n > 1) fig(at, m[0] + 3, m[1] + 3, 'start', `${ax}.sp`);
+  }
+  if (bw > 0 && bh > 0) {
+    // the corner the brackets meet at: each bracket's line carried on to it
+    const k = occPx(pe, [c[0] + (bw / 2) * u[0] + (bh / 2) * v[0], c[1] + (bw / 2) * u[1] + (bh / 2) * v[1]]);
+    const C = [k[0] + (outs.x[0] + outs.y[0]) * 18, k[1] + (outs.x[1] + outs.y[1]) * 18];
+    for (const e of [ends.x, ends.y]) g += svgLine(e[0], e[1], C[0], C[1], { stroke: col, w: 1.2, dash: '2 3' });
+    mark(C, 'corner');
+  }
+  return g;
+}
+// Above a selected array, redrawn as it is dragged: its total, and the zone it mostly stands in, measured
+// (all drawn in it) over its target (the zone settings): people for furniture, watts for lights.
+function occTotals(pe, it) {
+  const F = fittings(it).filter((q) => kept(it, q));
+  if (!F.length) return '';
+  const furn = occKind(it) === 'furn', n = F.length, r = Math.hypot(it.w || 0, it.d || 0) / 2;
+  const ys = [], xs = [];
+  for (const q of F) for (const [a, b] of [[r, 0], [-r, 0], [0, r], [0, -r]]) { const P = occPx(pe, [q[0] + a, q[1] + b]); xs.push(P[0]); ys.push(P[1]); }
+  const x = (Math.min(...xs) + Math.max(...xs)) / 2, y = Math.min(...ys) - 40;
+  const seats = n * seatsOf(it).length;
+  const lead = it.box.bw || it.box.bh ? 'Array total: ' : '';
+  const total = furn ? `${lead}${n} ${occWord(it, n)}${seats ? ` · ${seats} seat${seats === 1 ? '' : 's'}` : ''}` : `${lead}${n} ${occWord(it, n)} · ${fmt(it.watts * n, 0)} W`;
+  // the zone holding most of its members
+  const fl = floorsAt(model, it.z), count = {};
+  for (const q of F) { const z = fl.find((f) => insidePoly(f.poly, q))?.zone; if (z) count[z] = (count[z] || 0) + 1; }
+  const zone = Object.entries(count).sort((a, b) => b[1] - a[1])[0]?.[0];
+  let tgt = '';
+  if (zone) {
+    const m = occMeasuredNow()[zone] || {}, t = furn ? occTargetPeople(zone) : occTargetLights(zone);
+    if (t != null) tgt = furn ? `${zone} target: ${m.people || 0} / ${fmt(t, 1)} people` : `${zone} target: ${fmt(m.lights || 0, 0)} / ${fmt(t, 0)} W`;
+  }
+  return svgLabel(x, y - (tgt ? 14 : 0), total, { size: 9, fill: 'var(--ink)', bg: 0.94 }) + (tgt ? svgLabel(x, y, tgt, { size: 9, fill: 'var(--ink2)', bg: 0.94 }) : '');
+}
+// an array's word for its members: "lights", or its preset's name ("desks", "meeting tables")
+function occWord(it, n) {
+  const w = occKind(it) === 'light' ? 'light' : (presetOf(occ, it.preset)?.name || 'piece').toLowerCase();
+  return n === 1 ? w : w.endsWith('s') ? w : `${w}s`;
+}
+// What a plan shows: a reflected ceiling plan its ceiling and suspended lights; a plan its people,
+// furniture and floor lamps, and a ceiling or suspended light only while it is selected.
+const occOverhead = (it) => occKind(it) === 'light' && it.type !== 'floor';
+function occShownIn(pe, it) {
+  if (pe.d.rcp) return occOverhead(it);
+  return !occOverhead(it) || occNameOf(it) === selected;
+}
+function occDrawnIn(pe, sel) {
+  planEdits.add(pe);
+  const L = pe.ctx.level();
+  if (!Number.isInteger(L)) return '';
+  let g = '';
+  const selIt = occFind(sel);
+  for (const it of [...occ.crowds, ...occ.furniture, ...occ.lights]) if (it.level === L && occShownIn(pe, it)) g += occItemDrawn(pe, it, it === selIt ? 'sel' : null);
+  if (occPaste?.pe === pe && occPaste.at) for (const it of occPasteItems(pe)) g += occItemDrawn(pe, it, 'ghost');
+  pe.occGrips = null;
+  if (occDims && occDims !== sel) occDims = null;
+  if (selIt && selIt.level === L && occShownIn(pe, selIt) && !tools.tool && !occPaste && handlesOn()) { const r = occGrips(pe, selIt); pe.occGrips = r.grips; g += r.g; }
+  return g;
+}
+// A light, piece of furniture or crowd as the plan draws it: its outline's corners on the sheet (an
+// array's box widened by a member and its chairs), for its pop-up to keep clear of.
+function occScreenBox(pe, it) {
+  if (occKind(it) === 'crowd') return loopsOf(it.shape).flat().map((q) => occPx(pe, q));
+  const { c, u, bw, bh } = it.box, v = [-u[1], u[0]], ex = bw / 2 + (it.w || 1) / 2 + 0.8, ey = bh / 2 + (it.d || 1) / 2 + 0.8;
+  return [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([a, b2]) => occPx(pe, [c[0] + a * ex * u[0] + b2 * ey * v[0], c[1] + a * ex * u[1] + b2 * ey * v[1]]));
+}
+// A light's fitting under a point (model), with its place in the array: { it, i, j }.
+function occMemberAt(L, q, pe = null) { return occMembersAt(L, q, pe)[0] || null; }
+// Every light's or piece's member under a point (model), each array once: [{ it, i, j }].
+function occMembersAt(L, q, pe = null) {
+  const out = [];
+  for (const Lt of [...occ.lights, ...occ.furniture]) {
+    if (Lt.level !== L || (pe && !occShownIn(pe, Lt))) continue;
+    // the member whose footprint (with its chairs, 100 mm round it) the pointer is over: the nearest cell
+    // and those beside it, as a footprint may reach past half a pitch
+    const X = layoutAxis(Lt.box.bw, Lt.arr.x), Y = layoutAxis(Lt.box.bh, Lt.arr.y), f = footprintOf(Lt), m = 0.1;
+    const { c, u } = Lt.box, d = [q[0] - c[0], q[1] - c[1]], a = dot(d, u), b = dot(d, [-u[1], u[0]]);
+    const i0 = Math.round((a - X.first) / X.pitch), j0 = Math.round((b - Y.first) / Y.pitch);
+    let hit = null;
+    for (let i = i0 - 1; i <= i0 + 1 && !hit; i++) for (let j = j0 - 1; j <= j0 + 1 && !hit; j++) {
+      if (i < 0 || j < 0 || i >= X.n || j >= Y.n) continue;
+      const fa = X.first + i * X.pitch, fb = Y.first + j * Y.pitch, x = a - fa, y = b - fb;
+      if (x < f.x0 - m || x > f.x1 + m || y < f.y0 - m || y > f.y1 + m) continue;
+      if (!kept(Lt, [c[0] + fa * u[0] - fb * u[1], c[1] + fa * u[1] + fb * u[0]])) continue; // left out (its boundary, zones or the building)
+      hit = { it: Lt, i, j };
+    }
+    if (hit) out.push(hit);
+  }
+  return out;
+}
+// Everything populated under the pointer in a plan, for the plan's stack of picks (Tab steps through
+// them): the lights' and pieces' members there, the crowds with a person there, and the one selected
+// anywhere within its box or boundary.
+function occAllAt(pe, e) {
+  const L = pe.ctx.level();
+  if (!Number.isInteger(L)) return [];
+  const q = occAtPx(pe, ...pe.px(e)), out = [], seen = new Set();
+  const pick = (it) => { const name = occNameOf(it); if (!seen.has(name)) { seen.add(name); out.push({ kind: occKind(it), name, item: { name } }); } };
+  for (const m of occMembersAt(L, q, pe)) pick(m.it);
+  if (!pe.d.rcp) { const r = Math.max(0.3, 9 / occPxPerM(pe)); for (const c of occ.crowds) if (c.level === L && peopleOf(c).people.some((p) => Math.hypot(p.x - q[0], p.y - q[1]) < r)) pick(c); }
+  const sel = occFind(selected);
+  if (sel && sel.level === L && occShownIn(pe, sel)) {
+    if (occKind(sel) === 'crowd' ? insideShape(sel.shape, q) : (sel.box.bw || sel.box.bh) && insidePoly(occLightBox(sel), q)) pick(sel);
+  }
+  return out;
+}
+// The crowd or light under the pointer in a plan: a light's fitting (or, the one selected, anywhere in
+// its box), or inside a boundary.
+function occAt(pe, e) {
+  const L = pe.ctx.level();
+  if (!Number.isInteger(L)) return null;
+  const q = occAtPx(pe, ...pe.px(e));
+  const pick = (it) => ({ kind: occKind(it), name: `${occKind(it)}:${it.id}`, item: { name: `${occKind(it)}:${it.id}` } });
+  const m = occMemberAt(L, q, pe);
+  if (m) return pick(m.it);
+  const sel = occFind(selected);
+  if (sel && !occShownIn(pe, sel)) return null;
+  if (pe.d.rcp) return sel && occKind(sel) !== 'crowd' && sel.level === L && (sel.box.bw || sel.box.bh) && insidePoly(occLightBox(sel), q) ? pick(sel) : null;
+  if (sel && occKind(sel) !== 'crowd' && sel.level === L && (sel.box.bw || sel.box.bh) && insidePoly(occLightBox(sel), q)) return pick(sel);
+  if (sel && occKind(sel) === 'crowd' && sel.level === L && insideShape(sel.shape, q)) return pick(sel);
+  const r = Math.max(0.3, 9 / occPxPerM(pe));
+  for (const c of occ.crowds) if (c.level === L && peopleOf(c).people.some((p) => Math.hypot(p.x - q[0], p.y - q[1]) < r)) return pick(c);
+  return null;
+}
+// A press in a plan: placing a paste, a grip of the one selected, or a light's fitting (selected, and
+// dragged: the array's spacing, as a window of an array sets its pitch). True when taken, so the plan
+// does not begin a box selection.
+function occDown(pe, e) {
+  if (occPaste) { if (Number.isInteger(pe.ctx.level())) occPasteAt(pe, e); return true; }
+  if (tools.tool) return false;
+  const [x, y] = pe.px(e), L = pe.ctx.level();
+  let it = occFind(selected), gp = null, member = null;
+  if (it && pe.occGrips) {
+    const reach = (g) => {
+      if (g.box) return x >= g.box[0] && x <= g.box[2] && y >= g.box[1] && y <= g.box[3] ? 0 : Infinity;
+      if (g.plane) return insidePoly(g.plane, [x, y]) ? 0 : Infinity;
+      if (g.arc) { let d = Infinity; for (let k = 1; k < g.arc.length; k++) d = Math.min(d, segDist([x, y], g.arc[k - 1], g.arc[k])); return d < 7 ? d : Infinity; }
+      const d = Math.hypot(g.p[0] - x, g.p[1] - y);
+      return d < 9 ? d : Infinity;
+    };
+    gp = pe.occGrips.map((g) => ({ g, d: reach(g) })).filter(({ d }) => d < Infinity).sort((a, b) => a.d - b.d)[0]?.g || null;
+  }
+  if (!gp && Number.isInteger(L)) {
+    member = occMemberAt(L, occAtPx(pe, x, y), pe);
+    if (member) { it = member.it; if (selected !== occNameOf(it)) selectNames([occNameOf(it)]); }
+  }
+  if (!gp && !member) return false;
+  e.preventDefault(); e.stopPropagation();
+  if (gp && /^dim/.test(gp.key)) { occDimDrag(pe, e, it, gp.key); return true; }
+  const { C, u } = occGumAxes(pe, it);
+  occDrag = { pe, it, start: occClone(it), key: gp ? gp.key : 'member', member, q0: occAtPx(pe, x, y), gu: u, gv: [-u[1], u[0]], O: C, moved: false, ev0: e, over0: occKind(it) === 'crowd' ? 0 : occOverlaps(it) };
+  pe.d.host.setPointerCapture?.(e.pointerId);
+  const move = (ev) => {
+    const q = occAtPx(pe, ...pe.px(ev)), d = [q[0] - occDrag.q0[0], q[1] - occDrag.q0[1]];
+    if (!occDrag.moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+    occDrag.moved = true;
+    occDragTo(occDrag, q, d, ev);
+    // an array stops where it would overlap another on its layer: held as it last was clear
+    if (occKind(it) !== 'crowd') {
+      // overlapping no more than the least so far in this drag (none, unless it began overlapping: then
+      // it may only come clear)
+      const n = occOverlaps(it);
+      if (n > (occDrag.okOver ?? occDrag.over0)) { Object.assign(it, occClone(occDrag.ok || occDrag.start)); if (!occDrag.capped) popMessage('Stopped where it would overlap another array.'); occDrag.capped = true; }
+      else { occDrag.ok = occClone(it); occDrag.okOver = n; }
+    }
+    occCache.delete(it.id);
+    occDraw();
+    // its pop-up's count and budget follow the drag
+    if (!occDrag.info) occDrag.info = setTimeout(() => { if (occDrag) occDrag.info = null; showInfo(current()); }, 120);
+  };
+  const up = () => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up);
+    clearTimeout(occDrag?.info);
+    const dr = occDrag;
+    occDrag = null;
+    if (!dr.moved) {
+      occRestore(it, dr.start); occDraw();
+      // clicked: a figure, an arrow or the turning arc typed over
+      if (/^[xy]\.(n|sp)$/.test(dr.key)) occTypeFigure(pe, dr.ev0, it, dr.key);
+      else if (dr.key === 'gx' || dr.key === 'gy') occTypeMove(pe, dr.ev0, it, dr.key === 'gx' ? dr.gu : dr.gv);
+      else if (dr.key === 'turn') occTypeTurn(pe, dr.ev0, it, dr.O);
+      return;
+    }
+    const after = occClone(it);
+    occRestore(it, dr.start);
+    occCommit({ move: 'moved', gx: 'moved', gy: 'moved', turn: 'turned', member: 'array spacing changed', corner: 'resized' }[dr.key] || (dr.key.endsWith('.n') ? 'array renumbered' : dr.key.endsWith('.sp') ? 'array spacing changed' : 'resized'), () => Object.assign(it, after));
+    showInfo(current());
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', up);
+  return true;
+}
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
+const snap = (v, s = 0.05) => Math.round(v / s) * s;
+// Moved or turned: a crowd's boundary; an array's box, as it is (its members neither re-laid nor added):
+// laid in a drawn boundary, the boundary stays (Edit boundary moves that) and only the members still
+// within it are kept, so a row or column moved over its edge is cut off.
+const occMoved = (it, m) => {
+  if (occKind(it) === 'crowd') { it.shape = moveShape(it.shape, m); return; }
+  it.box = { ...it.box, c: [it.box.c[0] + m[0], it.box.c[1] + m[1]] };
+};
+function occTurned(it, a, O) {
+  if (occKind(it) === 'crowd') { it.shape = turnShape(it.shape, a, O); return; }
+  const c = Math.cos(a), s = Math.sin(a), b = it.box, T = (p) => [O[0] + (p[0] - O[0]) * c - (p[1] - O[1]) * s, O[1] + (p[0] - O[0]) * s + (p[1] - O[1]) * c];
+  it.box = { ...b, c: T(b.c), u: [b.u[0] * c - b.u[1] * s, b.u[0] * s + b.u[1] * c] };
+}
+// an item put back as it was at a press (keys it gained since taken away)
+const occRestore = (it, was) => { for (const k of Object.keys(it)) if (!(k in was)) delete it[k]; Object.assign(it, occClone(was)); };
+// A gumball's arrow clicked: a move along it typed; its arc clicked: a turn typed (degrees, anticlockwise).
+function occTypeMove(pe, e, it, axis) {
+  askNumber(pe.d.host, e, 'Move along this arrow (mm), now 0', (x) => { occCommit('moved', () => occCapped(it, () => { occMoved(it, [(axis[0] * x) / 1000, (axis[1] * x) / 1000]); })); showInfo(current()); });
+}
+function occTypeTurn(pe, e, it, O) {
+  askNumber(pe.d.host, e, 'Turn (degrees, anticlockwise), now 0', (x) => { occCommit('turned', () => occCapped(it, () => occTurned(it, (x * Math.PI) / 180, O))); showInfo(current()); });
+}
+// Arrays may not overlap another on their layer (occupancy.js layerOf: overhead lights; furniture and
+// floor lamps): the members of it that overlap others now.
+function occOverlaps(it) {
+  let n = 0;
+  for (const o of [...occ.lights, ...occ.furniture]) if (o !== it && o.level === it.level && layerOf(o) === layerOf(it)) n += overlapCount(it, o);
+  return n;
+}
+// A change to an array kept only if it overlaps no more than before; a number asked for that would,
+// lowered until it does not (nAx: the way it is numbered); else left as it was.
+function occCapped(it, fn, nAx = null) {
+  if (occKind(it) === 'crowd') { fn(); return; }
+  const before = occClone(it), n0 = occOverlaps(it);
+  fn();
+  if (occOverlaps(it) <= n0) return;
+  if (nAx) {
+    for (let n = layoutAxis(nAx === 'x' ? it.box.bw : it.box.bh, it.arr[nAx]).n - 1; n >= 1 && occOverlaps(it) > n0; n--) occSetFigure(it, nAx, 'n', n);
+    if (occOverlaps(it) <= n0) { popMessage('Fewer than asked: more would overlap another array.'); return; }
+  }
+  Object.assign(it, before);
+  popMessage('Not changed: it would overlap another array.');
+}
+// A grip dragged: the item as the drag makes it (from its state at the press).
+function occDragTo(dr, q, d, ev) {
+  const { it, start, key } = dr;
+  const crowd = occKind(it) === 'crowd';
+  occRestore(it, start);
+  if (key === 'move') { occMoved(it, [snap(d[0]), snap(d[1])]); return; }
+  if (key === 'gx' || key === 'gy') { const ax = key === 'gx' ? dr.gu : dr.gv, s = snap(dot(d, ax)); occMoved(it, [s * ax[0], s * ax[1]]); return; }
+  if (key === 'turn') {
+    const a0 = Math.atan2(dr.q0[1] - dr.O[1], dr.q0[0] - dr.O[0]), a1 = Math.atan2(q[1] - dr.O[1], q[0] - dr.O[0]);
+    const step = (ev.shiftKey ? 15 : 5) * (Math.PI / 180);
+    occTurned(it, Math.round((a1 - a0) / step) * step, dr.O);
+    return;
+  }
+  if (!crowd) { occDragLight(dr, d, ev); return; }
+  const sh0 = start.shape;
+  if (key[0] === 'v') { const i = Number(key.slice(1)); it.shape = { ...sh0, pts: sh0.pts.map((p, k) => (k === i ? [p[0] + snap(d[0]), p[1] + snap(d[1])] : p)) }; return; }
+  const rc = /^r(\d+)\.(\d+)$/.exec(key);
+  if (rc) {
+    // a corner of a region: it and any corner of another loop at the same place
+    const at = sh0.loops[Number(rc[1])][Number(rc[2])];
+    const mv = (p) => (Math.hypot(p[0] - at[0], p[1] - at[1]) < 1e-6 ? [p[0] + snap(d[0]), p[1] + snap(d[1])] : p);
+    it.shape = { ...sh0, loops: sh0.loops.map((L) => L.map(mv)), ...(sh0.segs && { segs: sh0.segs.map((s) => s.map(mv)) }) };
+    return;
+  }
+  const u = sh0.u, v = [-u[1], u[0]], du = snap(dot(d, u)), dv = snap(dot(d, v));
+  // an edge or a corner: that side moves, the other stays
+  let sx = 0, sy = 0;
+  const corner = /^c(-?1)(-?1)$/.exec(key);
+  if (corner) { sx = Number(corner[1]); sy = Number(corner[2]); }
+  else if (key[0] === 'e') { if (key.endsWith('u')) sx = key[1] === '+' ? 1 : -1; else sy = key[1] === '+' ? 1 : -1; }
+  if (sx || sy) {
+    const n = { ...sh0, c: [...sh0.c] };
+    const grow = (k, s, amt, dir) => {
+      const was = sh0[k], now = Math.max(0.3, was + (s * amt) / 2);
+      n[k] = now;
+      const shift = (now - was) * s;
+      n.c = [n.c[0] + shift * dir[0], n.c[1] + shift * dir[1]];
+    };
+    if (sx) grow('hw', sx, du, u);
+    if (sy) grow('hh', sy, dv, v);
+    it.shape = n;
+  }
+}
+
+// A light array's box made a length along one way, held at a side: start (-1, its start kept), end (1)
+// or middle (0).
+function occSetLen(box, ax, len, keep) {
+  const u = box.u, along = ax === 'x' ? u : [-u[1], u[0]], k = ax === 'x' ? 'bw' : 'bh', shift = (-keep * (len - box[k])) / 2;
+  return { ...box, [k]: Math.max(0, len), c: [box.c[0] + shift * along[0], box.c[1] + shift * along[1]] };
+}
+// Both ways set out alike, by number or by spacing; switching keeps the layout (the count becomes the
+// number, the pitch the spacing).
+function occSetBy(it, by) {
+  for (const ax of ['x', 'y']) { const L = layoutAxis(ax === 'x' ? it.box.bw : it.box.bh, it.arr[ax]); it.arr[ax] = { ...it.arr[ax], by, n: L.n, sp: L.pitch }; }
+}
+// A light array dragged: an end of its length (the other end held; by spacing the fittings that fit, by
+// number the same fittings spread), its number or spacing along its bracket (held at its justification),
+// or one of its fittings (the spacing that puts that fitting at the pointer, the length kept, as a window
+// of an array sets its pitch: measured from the first fitting, or from the last when the first is dragged).
+function occDragLight(dr, d, ev) {
+  const { it, start, key } = dr, b0 = start.box, u = b0.u, v = [-u[1], u[0]];
+  const du = dot(d, u), dv = dot(d, v), only = ev?.shiftKey ? (Math.abs(du) >= Math.abs(dv) ? 'x' : 'y') : null;
+  const end = /^end:([xy]):(-?1)$/.exec(key);
+  if (end) {
+    const ax = end[1], s = Number(end[2]), along = ax === 'x' ? u : v, len0 = ax === 'x' ? b0.bw : b0.bh;
+    it.box = occSetLen(b0, ax, Math.max(0.3, len0 + s * snap(dot(d, along))), -s);
+    return;
+  }
+  if (key === 'corner') {
+    let b = b0;
+    if (only !== 'y') b = occSetLen(b, 'x', Math.max(0.3, b0.bw + snap(du)), -1);
+    if (only !== 'x') b = occSetLen(b, 'y', Math.max(0.3, b0.bh + snap(dv)), -1);
+    it.box = b;
+    return;
+  }
+  if (key === 'member') {
+    // each way the pointer moved sets that way's spacing (the fitting under it: at the pointer)
+    const m = dr.member;
+    it.arr = occClone(start.arr);
+    for (const [ax, t, i] of [['x', du, m.i], ['y', dv, m.j]]) {
+      if (only && only !== ax) continue;
+      const a0 = start.arr[ax], len = ax === 'x' ? b0.bw : b0.bh, L0 = layoutAxis(len, a0);
+      if (!(len > 0) || L0.n < 2) continue;
+      const pos = L0.first + i * L0.pitch + t, last = L0.first + (L0.n - 1) * L0.pitch;
+      const pitch = i > 0 ? (pos - L0.first) / i : (last - pos) / (L0.n - 1);
+      if (!(pitch > 0.1)) continue;
+      it.arr[ax] = a0.by === 'number' ? { ...a0, n: Math.max(1, Math.round(len / pitch)) } : { ...a0, sp: Math.max(0.3, snap(pitch)) };
+    }
+    return;
+  }
+  const fig = /^([xy])\.(n|sp)$/.exec(key);
+  if (!fig) return;
+  const ax = fig[1], a0 = start.arr[ax], len0 = ax === 'x' ? b0.bw : b0.bh, L0 = layoutAxis(len0, a0), along = ax === 'x' ? u : v, t = dot(d, along);
+  if (fig[2] === 'n') {
+    const n = Math.max(1, Math.round(L0.n + t / L0.pitch));
+    it.arr = { ...start.arr, [ax]: { ...a0, n, sp: a0.by === 'spacing' ? a0.sp : L0.pitch } };
+    it.box = occSetLen(b0, ax, n > 1 || len0 > 0 ? n * L0.pitch : 0, justSign(a0.just));
+  } else {
+    const sp = Math.max(0.3, snap(L0.pitch + t / Math.max(1, L0.n - 1)));
+    occSetBy(it, 'spacing');
+    it.arr[ax] = { ...it.arr[ax], sp, n: L0.n };
+    it.box = occSetLen(b0, ax, L0.n * sp, justSign(a0.just));
+  }
+}
+// A light array's number or spacing clicked: typed over (a number sets it out by number, a spacing by spacing).
+function occTypeFigure(pe, e, it, key) {
+  const [ax, what] = key.split('.'), len = ax === 'x' ? it.box.bw : it.box.bh, L = layoutAxis(len, it.arr[ax]);
+  askNumber(pe.d.host, e, what === 'n' ? `Fittings this way, now ${L.n}` : `Spacing (mm), now ${Math.round(L.pitch * 1000)}`, (x) => {
+    occCommit(what === 'n' ? 'array renumbered' : 'array spacing changed', () => occCapped(it, () => occSetFigure(it, ax, what, x), what === 'n' ? ax : null));
+    showInfo(current());
+  });
+}
+function occSetFigure(it, ax, what, x) {
+  const len = ax === 'x' ? it.box.bw : it.box.bh, L = layoutAxis(len, it.arr[ax]);
+  occSetBy(it, what === 'n' ? 'number' : 'spacing');
+  const a = it.arr[ax];
+  if (what === 'n') {
+    const n = Math.max(1, Math.min(60, Math.round(x)));
+    it.arr[ax] = { ...a, n };
+    it.box = occSetLen(it.box, ax, n > 1 || len > 0 ? n * L.pitch : 0, justSign(a.just));
+  } else {
+    const sp = Math.max(0.3, x / 1000);
+    it.arr[ax] = { ...a, sp };
+    it.box = occSetLen(it.box, ax, L.n * sp, justSign(a.just));
+  }
+}
+
+// ----- copy and paste -----
+let occClip = null;
+function occCopy() { const it = occFind(selected); if (!it) return false; occClip = { kind: occKind(it), item: occClone(it) }; popMessage(`${occClip.kind === 'crowd' ? 'People' : 'Light'} copied: Ctrl+V to paste.`); return true; }
+function occPasteStart() {
+  if (!occClip) return false;
+  tools.stop();
+  occPaste = { pe: null, at: null };
+  popMessage('Click in a plan to put it there (any level); Enter or a right click pastes it in place; Esc stops.');
+  addEventListener('contextmenu', occPasteRight, true);
+  return true;
+}
+function occPasteStop() { occPaste = null; removeEventListener('contextmenu', occPasteRight, true); occDraw(); }
+function occPasteRight(e) { if (!occPaste) return; e.preventDefault(); e.stopPropagation(); occPasteInPlace(); }
+// the copy as it would land: carried by the pointer's offset from its middle, onto the plan's level
+function occShifted(src, d, level) {
+  const it = occClone(src);
+  it.id = occ.next++;
+  it.level = level; it.z = occLevelZ(level);
+  if ('shape' in it) it.shape = moveShape(it.shape, d);
+  else {
+    it.box.c = [it.box.c[0] + d[0], it.box.c[1] + d[1]]; it.ceiling = occCeiling(level, it.box.c);
+    // a drawn boundary goes with it; zones do not (they are where they are): the copy is let free of them
+    if (it.confine?.shape) it.confine.shape = moveShape(it.confine.shape, d);
+    else if (it.confine && (d[0] || d[1] || level !== src.level)) delete it.confine;
+  }
+  return it;
+}
+function occPasteItems(pe) {
+  const src = occClip.item, c = 'shape' in src ? centreOf(src.shape) : src.box.c, at = occPaste.at, next = occ.next;
+  const it = occShifted(src, [at[0] - c[0], at[1] - c[1]], pe.ctx.level());
+  occ.next = next;
+  return [it];
+}
+function occPasteAt(pe, e) {
+  const at = occAtPx(pe, ...pe.px(e)), src = occClip.item, c = 'shape' in src ? centreOf(src.shape) : src.box.c;
+  const it = occShifted(src, [snap(at[0] - c[0]), snap(at[1] - c[1])], pe.ctx.level());
+  if (occKind(it) !== 'crowd' && occOverlaps(it)) { popMessage('Not here: it would overlap another array. Click somewhere clear, or Esc.'); return; }
+  occPasteStop();
+  occCommit('pasted', () => occListOf(occKind(it)).push(it));
+  selectNames([`${occKind(it)}:${it.id}`]);
+}
+function occPasteInPlace() {
+  const level = Number.isInteger(occLastPe?.ctx.level()) ? occLastPe.ctx.level() : occClip.item.level;
+  const it = occShifted(occClip.item, [0, 0], level);
+  occPasteStop();
+  if (occKind(it) !== 'crowd' && occOverlaps(it)) { popMessage('Not pasted: in place it would overlap another array (paste it on another level, or click somewhere clear).'); return; }
+  occCommit('pasted in place', () => occListOf(occKind(it)).push(it));
+  selectNames([`${occKind(it)}:${it.id}`]);
+}
+addEventListener('pointermove', (e) => {
+  let over = null;
+  for (const pe of planEdits) if (pe.d.host.isConnected && pe.d.host.contains(e.target)) over = pe;
+  if (over) occLastPe = over;
+  if (!occPaste) return;
+  if (occPaste.pe && occPaste.pe !== over) { const was = occPaste.pe; occPaste.pe = null; was.paint(); }
+  if (over && Number.isInteger(over.ctx.level())) { occPaste.pe = over; occPaste.at = occAtPx(over, ...over.px(e)); over.paint(); }
+});
+
+// ----- the pop-up -----
+function occRows(kind, name) {
+  const it = occFind(name);
+  if (!it) return { title: kind === 'crowd' ? 'People' : kind === 'furn' ? 'Furniture' : 'Light', rows: [] };
+  const opt = (list, now) => list.map(([v, l]) => `<option value="${v}"${v === now ? ' selected' : ''}>${l}</option>`).join('');
+  const num = (key, v, unit, tip, step = 1) => `<input class="popnum short" type="number" data-occ="${key}" data-id="${it.id}" value="${v}" step="${step}" min="0" title="${esc(tip)}"> ${unit}`;
+  const draft = '<span class="muted" title="What is drawn in a zone is its measured load: a rerun or an export gives EnergyPlus that, in place of the zone settings. The room air does not place it yet (its heat is spread through the room).">Counted for EnergyPlus; not yet placed in the room air</span>';
+  const del = `<button type="button" class="pbtn danger" data-occ-act="del" data-kind="${kind}" data-id="${it.id}" title="Take ${kind === 'crowd' ? 'these people' : kind === 'furn' ? 'this furniture' : 'this light'} out (Delete); Ctrl+Z puts ${kind === 'crowd' ? 'them' : 'it'} back">Delete</button>`;
+  if (kind === 'crowd') {
+    const r = peopleOf(it), w = wattsOf(it.activity);
+    return {
+      title: `People · ${r.fitted}`,
+      rows: [
+        `<span class="popkv"><span class="tipped" title="How many people within the boundary: drag the number left or right, or type it. They keep 600 mm from walls and 0.65 m (standing) or 0.85 m (seated) from each other; those that do not fit are left out.">People</span><span class="popv"><input class="popnum short scrubnum" data-occ="count" data-id="${it.id}" data-min="1" data-max="500" data-per="0.25" value="${it.count}" title="Drag left or right, or type">${r.fitted < it.count ? ` <span class="warn" title="The boundary holds no more at these spacings">${r.fitted} fit</span>` : ''}</span></span>`,
+        `<span class="popkv"><span class="tipped" title="Seated on chairs, standing, or about half of each">Posture</span><span class="popv"><select class="popsel" data-occ="posture" data-id="${it.id}">${opt([['seated', 'Seated'], ['standing', 'Standing'], ['mixed', 'Mixed']], it.posture)}</select></span></span>`,
+        `<span class="popkv"><span class="tipped" title="What they are doing: its metabolic rate (ASHRAE 55-2010 Addendum g, Table 5.2.1.2), 1 met = 58.2 W/m² of skin, an adult 1.8 m²">Activity</span><span class="popv"><select class="popsel" data-occ="activity" data-id="${it.id}">${opt(Object.entries(ACTIVITIES).map(([k, a]) => [k, `${a.label} · ${a.met} met`]), it.activity)}</select></span></span>`,
+        `<span class="popkv"><span class="tipped" title="How far in from the boundary they are kept (beyond the 600 mm they keep from walls): drag the figure left or right, or type it. It holds them in; none are taken away while they fit.">Buffer</span><span class="popv"><input class="popnum short scrubnum" data-occ="buffer" data-id="${it.id}" data-min="0" data-max="5000" data-per="10" value="${Math.round((it.buffer || 0) * 1000)}" title="Drag left or right, or type (mm)"> mm</span></span>`,
+        `<span class="popkv"><span class="tipped" title="The scatter's variation: another number, another arrangement of the same people (the same number always gives the same one)">Seed</span><span class="popv">${num('seed', it.seed, '', 'Seed')} <button type="button" class="pbtn" data-occ-act="reshuffle" data-id="${it.id}" title="Another seed, at random">Shuffle</button></span></span>`,
+        `<span title="Each person's heat at this activity, and the crowd's">${fmt(w, 0)} W each · ${fmt((w * r.fitted) / 1000, 2)} kW in all</span>`,
+        ...occItemZones(it),
+        `<div class="poprow"><button type="button" class="pbtn" data-occ-act="editb" data-id="${it.id}" title="Draw the boundary again from its lines: take lines off (Delete, with the pointer on one), draw or pick more, and Enter">Edit boundary</button> ${del}</div>`, draft,
+      ],
+    };
+  }
+  const n = countOf(it), p = presetOf(occ, it.preset), furn = kind === 'furn', word = occWord(it, 2);
+  // the array each way: held at its start, centre or end (buttons); its number and spacing are on its
+  // brackets in the view, to drag or click and type
+  const segBtns = (key, list, now, tip) => `<span class="seg mini">${list.map(([v, l, t]) => `<button type="button" data-occ-set="${key}" data-v="${v}" data-id="${it.id}" aria-pressed="${v === now}" title="${esc(t || tip)}">${l}</button>`).join('')}</span>`;
+  const arrRow = (ax, w) => {
+    const a = it.arr[ax];
+    return `<span class="popkv"><span class="tipped" title="Where the array is held ${w} as it changes: its number and spacing are on its bracket in the view (drag them, or click and type).">${w[0].toUpperCase() + w.slice(1)}</span><span class="popv">${segBtns(`${ax}.just`, [['start', 'Start', `Held at its start ${w}`], ['centre', 'Centre', `Held at its middle ${w}`], ['end', 'End', `Held at its end ${w}`]], a.just)}</span></span>`;
+  };
+
+  // its preset, sizes, wattage and seats are the library's (the sidebar beside it); here only the
+  // array's own: its set out, justification, boundary and buffer
+  const bound = it.confine?.shape ? 'Drawn' : it.confine?.zones?.length ? esc(it.confine.zones.join(', ')) : 'None';
+  // one placed alone: an Array switch; its set out, justification and boundary once it is an array
+  const single = !(it.box.bw || it.box.bh);
+  const rows = [
+    `<span class="popkv"><span class="tipped" title="Make it an array of ${word} (three along at the preset's spacing to start, to drag out or renumber on its brackets), or one alone again">Array</span><span class="popv"><button type="button" class="pbtn" data-occ-act="array" data-name="${kind}:${it.id}" aria-pressed="${!single}">${single ? 'Off' : 'On'}</button></span></span>`,
+  ];
+  if (!single) rows.push(
+    `<span class="popkv"><span class="tipped" title="Set out both ways by Number (the count kept as the array's length changes) or by Spacing (the spacing kept). Switching keeps the layout: the count becomes the number, the spacing the spacing.">Set out</span><span class="popv">${segBtns('by', [['number', 'Number'], ['spacing', 'Spacing']], it.arr.x.by, 'Set out both ways by this')}</span></span>`,
+    arrRow('x', 'along'), arrRow('y', 'across'),
+    `<span class="popkv"><span class="tipped" title="The boundary the array is kept within: ${word} over its edge or within the buffer of it are left out. Edit boundary draws it (a rectangle, ellipse, lines, walls picked or zones), or draws it again from its lines; Clear frees the array of it.">Boundary</span><span class="popv">${bound} ${it.confine ? `<button type="button" class="pbtn" data-occ-act="unconfine" data-name="${kind}:${it.id}" title="Free of its boundary: the whole array">Clear</button> ` : ''}<button type="button" class="pbtn" data-occ-act="editab" data-name="${kind}:${it.id}" title="Draw its boundary, or again from its lines: Delete takes off the line under the pointer, draw or pick more, or take zones; Enter keeps it (the array laid along it again), Esc turns to selecting lines, Esc again leaves it as it was">Edit boundary</button></span></span>`,
+    ...(it.confine ? [`<span class="popkv"><span class="tipped" title="How far in from the boundary each ${furn ? 'piece (with its chairs)' : 'fitting'} must lie to be kept: drag the figure left or right, or type it.">Buffer</span><span class="popv"><input class="popnum short scrubnum" data-occ="buffer" data-id="${it.id}" data-min="0" data-max="3000" data-per="10" value="${Math.round((it.buffer || 0) * 1000)}" title="Drag left or right, or type (mm)"> mm</span></span>`] : []),
+  );
+  rows.push(
+    furn ? `<span>${n} ${occWord(it, n)} · ${n * seatsOf(it).length} seat${n * seatsOf(it).length === 1 ? '' : 's'}</span>` : `<span>${n} fitting${n === 1 ? '' : 's'} · ${fmt(it.watts * n, 0)} W in all</span>`,
+    ...occItemZones(it),
+    `<div class="poprow"><button type="button" class="pbtn" data-occ-act="dims" data-name="${kind}:${it.id}" aria-pressed="${occDims === `${kind}:${it.id}`}" title="Its sizes in the plan: grips on one ${furn ? 'piece' : 'fitting'}'s edges to drag, its figures to click and type (the preset's sizes, so every ${furn ? 'piece' : 'light'} made from it follows). Esc ends it.">Edit in view</button> ${del}</div>`, draft,
+  );
+  return { title: `${furn ? 'Furniture' : 'Light'} · ${esc(p?.name || it.type)}${n > 1 ? ` × ${n}` : ''}`, rows };
+}
+// A zone's people and lights as drawn, in its info.
+// Each zone's measured loads: what is drawn within its floor (occupancy.js measuredOf).
+const occMeasuredNow = () => measuredOf(occ, occPlacesNow(), (z) => floorsAt(model, z));
+// A zone's people and lights: its target (its settings), what is measured from the drawing (what a
+// rerun gives EnergyPlus) and what remains to place; where nothing is drawn, the target is used and
+// that is said. Lines for a pop-up.
+function occBudget(zone, m = occMeasuredNow()[zone]) {
+  const out = [], tp = occTargetPeople(zone), tl = occTargetLights(zone);
+  const tip = 'Target: the zone settings. Measured: what is drawn within the zone, which is what a rerun gives EnergyPlus; where nothing is drawn, the target.';
+  if (tp != null) {
+    if (!m?.people) out.push(`<span class="muted" title="${tip}">People: target ${fmt(tp, 1)} · none modelled, EnergyPlus uses the target</span>`);
+    else {
+      const left = tp - m.people, stand = m.people - m.seats;
+      out.push(`<span title="${tip}">People: target ${fmt(tp, 1)} · measured ${m.people} (${m.seats} seated${stand ? `, ${stand} standing` : ''}) · ${left > 0.05 ? `${fmt(left, 1)} to place` : left < -0.05 ? `<span class="warn">${fmt(-left, 1)} over</span>` : 'on target'}</span>`);
+    }
+  }
+  if (tl != null) {
+    if (!m?.lights) out.push(`<span class="muted" title="${tip}">Lights: target ${fmt(tl, 0)} W · none modelled, EnergyPlus uses the target</span>`);
+    else { const left = tl - m.lights; out.push(`<span title="${tip}">Lights: target ${fmt(tl, 0)} W · measured ${fmt(m.lights, 0)} W (${m.fittings} fittings) · ${left > 0.5 ? `${fmt(left, 0)} W to place` : left < -0.5 ? `<span class="warn">${fmt(-left, 0)} W over</span>` : 'on target'}</span>`); }
+  }
+  return out;
+}
+function occZoneLine(zone) { return occBudget(zone).join('<br>'); }
+// The zones a light, piece or crowd stands in, with each one's budget (its pop-up).
+function occItemZones(it) {
+  const zones = new Set();
+  if (occKind(it) === 'crowd') for (const p of peopleOf(it).people) zones.add(p.zone);
+  else { const fl = floorsAt(model, it.z); for (const q of fittings(it)) { const z = fl.find((f) => insidePoly(f.poly, q))?.zone; if (z) zones.add(z); } }
+  const m = occMeasuredNow();
+  return [...zones].filter(Boolean).flatMap((z) => [`<b class="popsub" title="The zone it stands in: its target, what is drawn in it, and what remains">${esc(z)}</b>`, ...occBudget(z, m[z])]);
+}
+let occLive = null; // the state when a slide (a scrubbed number, the spread) began: its undo step's start
+function occSetting(e) {
+  const t = e.target, key = t.dataset?.occ;
+  if (!key) return;
+  const id = Number(t.dataset.id), it = [...occ.crowds, ...occ.lights, ...occ.furniture].find((x) => x.id === id);
+  if (!it) return;
+  const v = t.tagName === 'SELECT' ? t.value : Number(String(t.value).replace(',', '.'));
+  if (t.tagName !== 'SELECT' && !Number.isFinite(v)) return;
+  const apply = () => {
+    if (key === 'count') it.count = Math.max(1, Math.min(500, Math.round(v)));
+    else if (key === 'seed') it.seed = Math.max(0, Math.round(v));
+    else if (key === 'buffer') it.buffer = Math.max(0, v / 1000);
+    else if (key === 'posture' || key === 'activity') it[key] = v;
+    else if (key === 'preset') { const p = presetOf(occ, v); if (p) applyPreset(it, p); }
+    else if (key.startsWith('p.')) {
+      // the preset's own figure: everything made from it follows
+      const p = presetOf(occ, it.preset), k = key.slice(2);
+      if (p) setPreset(occ, p, k, ['w', 'd', 'h'].includes(k) ? Math.max(0.05, Number(v) / 1000) : k === 'seats' || k === 'sides' ? Math.max(0, Math.round(Number(v))) : Math.max(0, Number(v)));
+    }
+    else if (/^[xy]\.(n|sp)$/.test(key)) occSetFigure(it, key[0], key.slice(2), v);
+    else if (key === 'by') occSetBy(it, v); else if (/^[xy]\.just$/.test(key)) it.arr[key[0]] = { ...it.arr[key[0]], just: v };
+  };
+  const what = `${{ crowd: 'people', light: 'light', furn: 'furniture' }[occKind(it)]} changed`;
+  // an array's own figures may not make it overlap another (a preset's figures change many: not held)
+  const held = () => (key.startsWith('p.') || key === 'preset' ? apply() : occCapped(it, apply, /^[xy]\.n$/.test(key) ? key[0] : null));
+  if (e.type === 'input' && (t.dataset.scrubbing || t.type === 'range')) { occLive ||= occClone(occ); held(); occCache.delete(it.id); occDraw(); return; }
+  if (e.type !== 'change') return;
+  const from = occLive;
+  occLive = null;
+  occCommit(what, held, from);
+  showInfo(current());
+}
+$('info').addEventListener('change', occSetting);
+$('info').addEventListener('input', occSetting);
+// A zone's occupancy schedule edited in its pop-up (schededit.js), under its picker: edits are undo
+// steps of the model.
+for (const host of [$('info'), $('massing')]) host.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act="sched-open"]');
+  if (!b) return;
+  schedOpen = b.dataset.kind;
+  showInfo(current()); massingUI.render();
+});
+function occScheduleMount(box) {
+  const el = box.querySelector('.schedinline'), zone = el?.dataset.schedZone, kind = el?.dataset.kind || 'occ';
+  if (!el || !model?.zones[zone]) return;
+  const s = zoneSettings(model.epjson, zone), key = { occ: 'peopleSchedule', lights: 'lightsSchedule', equip: 'equipmentSchedule' }[kind], name = s[key];
+  if (!name) return;
+  // what each hour's fraction gives: people, or watts of lighting or equipment (at the target, and as drawn)
+  const counts = {
+    occ: () => ({ target: occTargetPeople(zone), measured: occMeasuredNow()[zone]?.people || 0 }),
+    lights: () => ({ target: occTargetLights(zone), measured: occMeasuredNow()[zone]?.lights || 0, unit: 'W' }),
+    equip: () => { const e = zoneSettings(model.epjson, zone).equipmentPerArea; return { target: e == null ? null : e * model.zones[zone].floorArea.value, measured: 0, unit: 'W' }; },
+  }[kind];
+  mountScheduleEditor(el, {
+    epjson: () => model.epjson, zone, name, now: Number(el.dataset.now), day: Number(el.dataset.day),
+    label: { occ: 'occupancy', lights: 'lighting', equip: 'equipment' }[kind],
+    counts,
+    commit: (fn, what) => { if (applyEdit((tx) => fn(tx), what)) { showInfo(current()); occDraw(); } },
+    freeName: (types, n) => freeEpName(model.epjson, types, n),
+    setZoneSchedule: (tx, n) => setZoneSetting(tx, zone, key, n),
+  });
+}
+$('info').addEventListener('click', (e) => {
+  // a set out or justification button: as a choice made in a list
+  const sb = e.target.closest('[data-occ-set]');
+  if (sb) { occSetting({ type: 'change', target: { dataset: { occ: sb.dataset.occSet, id: sb.dataset.id }, tagName: 'SELECT', value: sb.dataset.v } }); return; }
+  const b = e.target.closest('[data-occ-act]');
+  if (!b) return;
+  const id = Number(b.dataset.id);
+  if (b.dataset.occAct === 'reshuffle') { const c = occ.crowds.find((x) => x.id === id); if (c) occCommit('people shuffled', () => { c.seed = Math.floor(Math.random() * 1e6); }); showInfo(current()); }
+  if (b.dataset.occAct === 'del') occDelete(`${b.dataset.kind}:${id}`);
+  if (b.dataset.occAct === 'editab') occEditArrayBoundary(b.dataset.name);
+  if (b.dataset.occAct === 'array') {
+    // one alone made an array (three along at its spacing, held at its middle), or an array one alone again
+    const it = occFind(b.dataset.name);
+    if (!it) return;
+    const on = !(it.box.bw || it.box.bh);
+    occCommit(on ? 'made an array' : 'made one alone', () => occCapped(it, () => {
+      if (on) { it.box = { ...it.box, bw: 3 * it.arr.x.sp, bh: 0 }; it.arr = { x: { ...it.arr.x, n: 3 }, y: { ...it.arr.y, n: 1 } }; }
+      else { it.box = { ...it.box, bw: 0, bh: 0 }; delete it.confine; }
+    }));
+    showInfo(current());
+  }
+  if (b.dataset.occAct === 'editb') occEditBoundary(id);
+  if (b.dataset.occAct === 'unconfine') { const L = occFind(b.dataset.name); if (L) { occCommit('array unconfined', () => delete L.confine); showInfo(current()); } }
+  if (b.dataset.occAct === 'dims') { occDims = occDims === b.dataset.name ? null : b.dataset.name; occDraw(); showInfo(current()); }
+});
+function occDelete(name) {
+  const [k, i] = name.split(':'), id = Number(i);
+  occCommit({ crowd: 'people deleted', light: 'light deleted', furn: 'furniture deleted' }[k], () => {
+    if (k === 'crowd') occ.crowds = occ.crowds.filter((x) => x.id !== id);
+    else if (k === 'furn') occ.furniture = occ.furniture.filter((x) => x.id !== id);
+    else occ.lights = occ.lights.filter((x) => x.id !== id);
+  });
+  occCache.delete(id);
+  selectNames([]);
+  showInfo(null);
+  occDraw();
+}
+addEventListener('keydown', (e) => {
+  if (e.target.closest?.('input, select, textarea')) return;
+  if (occDims && e.key === 'Escape' && !tools.tool) { e.preventDefault(); e.stopImmediatePropagation(); occDims = null; occDraw(); showInfo(current()); return; }
+  if (occPaste && (e.key === 'Escape' || e.key === 'Enter')) { e.preventDefault(); e.stopImmediatePropagation(); if (e.key === 'Enter') occPasteInPlace(); else occPasteStop(); return; }
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (ctrl && e.key.toLowerCase() === 'c' && occFind(selected)) { if (occCopy()) { e.preventDefault(); e.stopImmediatePropagation(); } return; }
+  if (ctrl && e.key.toLowerCase() === 'v' && occClip) { if (occPasteStart()) { e.preventDefault(); e.stopImmediatePropagation(); } return; }
+  if (e.key === 'Delete' && occFind(selected) && !tools.tool) { e.preventDefault(); e.stopImmediatePropagation(); occDelete(selected); }
+}, true);
+
+// Test hooks (window.__seep), on this computer's server only: see devhooks.js
+installDevHooks({ tools, view, ws, undoStack, undo, redo, get model() { return model; }, get massing() { return massing; }, get occ() { return occ; }, selected: () => selected, selection: () => selection });

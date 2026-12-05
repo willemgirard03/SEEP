@@ -51,10 +51,14 @@
 //    again: a deck), snapping to the eave boundary (a ridge end on it makes a gable) and its edges'
 //    middles. Its eave and ridge levels are the settings at the top of the view. Backspace takes back the
 //    last corner, Esc the outline being drawn, again the tool. The roof trims the zones it covers.
+//  - People and Light (drafts, PLAN.md sections 2 and 5): in a plan, a boundary for people (a
+//    rectangle, ellipse, lines or a room's walls) or a light (a click) or an array of lights (a box
+//    dragged): occtools.js. The tool stays on.
 //  - Push/pull: over a face, the face outlined; dragged, it moves square to itself by 50 mm steps
 //    (100 mm with Shift), stepping out from a seam to make an L or in to make a notch, its neighbours
 //    stretching where it meets a corner; a click types how far. The tool stays on.
 
+import { snapTo } from './snap.js';
 import * as THREE from 'three';
 import { label, line, poly } from './handles.js';
 import { addWall, WALL_LINES, cornerWalls, extendWall, sharingFaces, pushWall, moveWall, wallsOn } from '../src/model/massing.js';
@@ -64,6 +68,7 @@ import { askNumber } from './sections.js';
 import { addPath, simplify, toleranceOf, curveOf } from '../src/model/airpath.js';
 import { parseLength, lengthChar } from './units.js';
 import { roofFaces } from '../src/model/roof.js';
+import { OccTools } from './occtools.js';
 
 // A roof's outline drawn as segments: a key for a corner (to the millimetre), and corners lying on the
 // line between their neighbours left out
@@ -112,7 +117,7 @@ const roofRidge = (segs) => {
 };
 
 const SNAP = 0.05; // m along a face
-const PLAN_ONLY = ['wall', 'cut', 'room', 'path', 'roof']; // the tools that draw on a level: in a plan view only
+const PLAN_ONLY = ['wall', 'cut', 'room', 'path', 'roof', 'crowd', 'light', 'furniture']; // the tools that draw on a level: in a plan view only
 const CORNER_PX = 14; // a re-entrant corner this close on screen takes the cut
 
 export class ModelTools {
@@ -163,7 +168,7 @@ export class ModelTools {
     this.asked = tool; // the tool's button (an imported model's tools stand in for some)
     if (imp && tool === 'add') { tool = 'room'; dragged = false; }
     if (imp && (tool === 'wall' || tool === 'split')) tool = 'cut';
-    if (imp && !['room', 'cut', 'push', 'path', 'roof'].includes(tool)) { this.onMessage('That tool works on a massing. On an imported model: Draw zone, Draw wall or Split zone (a line across rooms), Roof, and Push/pull.'); return; }
+    if (imp && !['room', 'cut', 'push', 'align', 'merge', 'mergefaces', 'seam', 'path', 'roof', 'crowd', 'light', 'furniture'].includes(tool)) { this.onMessage(tool === 'corner' || tool === 'extend' ? "Corner and Extend work on drawn walls (a massing's) and on a boundary being edited." : 'That tool works on a massing. On an imported model: Draw zone, Draw wall or Split zone (a line across rooms), Roof, Push/pull, Align, Merge zones, Merge surfaces and Remove seam.'); return; }
     this.tool = tool;
     this.dragged = dragged;
     this.dir = 0;
@@ -171,6 +176,7 @@ export class ModelTools {
     this.wall = tool === 'wall' ? { start: null, chain: [], side: 1 } : null;
     this.room = tool === 'room' || tool === 'cut' ? { pts: [], level: null } : null;
     this.roof = null;
+    this.crowdLine = null; this.crowdClick = null;
     if (tool === 'roof') this.roofReset();
     this.first = null; // Corner, Extend: the wall picked first
     this.ctx = null; // the plan under the pointer found again, so the tool takes that plan's level
@@ -221,6 +227,7 @@ export class ModelTools {
         if (this.last) this.preview(this.last);
         return;
       }
+      if ((this.tool === 'crowd' || this.boundaryOn()) && this.crowdKey(e)) { e.preventDefault(); e.stopImmediatePropagation(); if (this.last) this.preview(this.last); return; }
       if (this.tool === 'cut' && e.key === 'Escape' && this.room.pts.length) { e.stopImmediatePropagation(); this.room.pts = []; if (this.last) this.preview(this.last); return; }
       if (this.tool === 'room' && (e.key === 'Enter' || e.key === 'Backspace' || (e.key === 'Escape' && this.room.pts.length))) {
         e.preventDefault(); e.stopImmediatePropagation();
@@ -258,8 +265,12 @@ export class ModelTools {
     if (!this.ctx && PLAN_ONLY.includes(this.tool)) { this.needPlan(e, this.tool); return; }
     if (this.tool === 'wall') { this.wallClick(e); return; }
     if (this.tool === 'corner' || this.tool === 'extend') { this.trimClick(e); return; }
+    if (this.tool === 'align' && this.imported?.isOn()) { this.alignImportedClick(e); return; }
     if (this.tool === 'align') { this.alignClick(e); return; }
+    if (this.tool === 'seam' && this.imported?.isOn()) { this.seamImportedClick(e); return; }
     if (this.tool === 'path') { this.sketchStart(e); return; }
+    if (this.tool === 'crowd') { this.crowdPress(e); return; }
+    if (this.tool === 'light' || this.tool === 'furniture') { this.lightPress(e); return; }
     if (this.tool === 'room') { this.roomClick(e); return; }
     if (this.tool === 'cut') { this.cutClick(e); return; }
     if (this.tool === 'roof') { this.roofClick(e); return; }
@@ -273,7 +284,7 @@ export class ModelTools {
     if (!this.tool) return;
     this.off?.();
     this.tool = null; this.plan = null; this.alignRef = null; this.sketch = null; this.roof = null;
-    document.body.classList.remove('placedrag', 'placing');
+    document.body.classList.remove('placedrag', 'placing', 'bselect');
     this.svg.innerHTML = '';
     for (const c of this.contexts) c.svg.innerHTML = '';
     this.onTool(null);
@@ -285,12 +296,18 @@ export class ModelTools {
     if (!this.ctx && PLAN_ONLY.includes(this.tool)) return { what: '', mutate: null, draw: () => (e ? this.noteAt(e, 'drawn in a plan view: click to pick or make one') : '') };
     if (this.tool === 'wall') return this.wallAt(e);
     if (this.tool === 'corner' || this.tool === 'extend') return this.trimAt(e);
+    if (this.tool === 'align' && this.imported?.isOn()) return this.alignImportedAt(e);
     if (this.tool === 'align') return this.alignAt(e);
     if (this.tool === 'path') return this.sketchAt(e);
+    if (this.tool === 'crowd') return this.crowdAt(e);
+    if (this.tool === 'light' || this.tool === 'furniture') return this.lightToolAt(e);
     if (this.tool === 'room') return this.roomAt(e);
     if (this.tool === 'cut') return this.cutAt(e);
     if (this.tool === 'roof') return this.roofAt(e);
     if (this.tool === 'push' && this.imported?.isOn()) return this.pushImportedAt(e);
+    if (this.tool === 'merge' && this.imported?.isOn()) return this.mergeImportedAt(e);
+    if (this.tool === 'mergefaces' && this.imported?.isOn()) return this.mergeFacesImportedAt(e);
+    if (this.tool === 'seam' && this.imported?.isOn()) return this.seamImportedAt(e);
     const m = this.massing(), t = m && this.tgt(e);
     if (!t) return null;
     if (this.tool === 'add') return this.addAt(m, t);
@@ -495,7 +512,9 @@ export class ModelTools {
     }
     const last = this.room.pts[this.room.pts.length - 1];
     if (!best && e.shiftKey && last) {
-      const ang = Math.round(Math.atan2(q[1] - last[1], q[0] - last[0]) / (Math.PI / 4)) * (Math.PI / 4), r = Math.hypot(q[0] - last[0], q[1] - last[1]);
+      // 45° steps from the plan's right as its north turns it
+      const u = this.ctx?.axes?.()?.[0] || [1, 0], base = Math.atan2(u[1], u[0]);
+      const ang = base + Math.round((Math.atan2(q[1] - last[1], q[0] - last[0]) - base) / (Math.PI / 4)) * (Math.PI / 4), r = Math.hypot(q[0] - last[0], q[1] - last[1]);
       best = { p: [last[0] + Math.cos(ang) * r, last[1] + Math.sin(ang) * r], kind: 'angle' };
     }
     return best || { p: q, kind: null };
@@ -706,10 +725,20 @@ export class ModelTools {
   // ---------- Cut rooms with a line (an imported model: Draw wall, Split zone) ----------
   // in a plan, the wall's start and end clicked (snapping as Draw zone does); each room on the plan's
   // level the line runs right across is cut in two there
+  // The wall's end: snapped as a massing's wall is (the model's corners and walls on this level, their
+  // middles, square onto one from the start, in line with an end along the plan's right and up as its
+  // north turns them; Shift: 45° steps from those).
+  cutPoint(e) {
+    const q = this.ctx?.pointAt(e), L = this.ctx?.level?.();
+    if (!q || !Number.isInteger(L)) return null;
+    const P = (p) => this.P([p[0], p[1], 0]), d = (p, s) => { const a = P(p), b = P(s); return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+    const start = this.room.level === L ? this.room.pts[0] : null;
+    return snapTo(this.roomSnaps(L).segs, q, e.shiftKey, start, d, { axes: this.ctx?.axes?.() });
+  }
   cutClick(e) {
     const L = this.ctx?.level?.();
     if (!Number.isInteger(L)) { this.onMessage('Draw the wall in a plan view: it cuts the rooms on that level.'); return; }
-    const r = this.roomPoint(e), pts = this.room.pts;
+    const r = this.cutPoint(e), pts = this.room.pts;
     if (!r) return;
     if (this.room.level !== null && this.room.level !== L) pts.length = 0;
     this.room.level = L;
@@ -720,20 +749,30 @@ export class ModelTools {
     this.preview(e);
   }
   cutAt(e) {
-    const r = this.roomPoint(e), pts = this.room.pts;
+    const r = this.cutPoint(e), pts = this.room.pts;
     return {
       what: '', mutate: null,
       draw: () => {
         if (!r) return e ? this.noteAt(e, 'draw the wall in a plan view') : '';
         const at = this.P([r.p[0], r.p[1], 0]);
         let g = '';
+        // the ends it lines up with, traced to it
+        for (const q of r.kind === 'align' ? r.refs || [] : []) { const s = this.P([q[0], q[1], 0]); g += line(s[0], s[1], at[0], at[1], { stroke: 'var(--sun)', w: 1, dash: '3 3' }); }
         if (pts.length) {
-          const a = this.P([pts[0][0], pts[0][1], 0]);
-          for (const P of this.imported.cutPreview?.(pts[0], r.p, this.room.level) || []) g += poly(P.map((p) => this.P([p[0], p[1], 0])), { fill: 'var(--glass)', op: 0.12 });
-          g += line(a[0], a[1], at[0], at[1], { stroke: 'var(--glass)', w: 2.4 });
-          g += label((a[0] + at[0]) / 2, (a[1] + at[1]) / 2 - 10, `${Math.round(Math.hypot(r.p[0] - pts[0][0], r.p[1] - pts[0][1]) * 1000)} mm`, { size: 9, fill: 'var(--glass)' });
+          const s0 = pts[0], a = this.P([s0[0], s0[1], 0]), len = Math.hypot(r.p[0] - s0[0], r.p[1] - s0[1]);
+          for (const P of this.imported.cutPreview?.(s0, r.p, this.room.level) || []) g += poly(P.map((p) => this.P([p[0], p[1], 0])), { fill: 'var(--glass)', op: 0.12 });
+          // the wall as it will stand: its assembly's thickness either side of the line (the surface
+          // the rooms then share is its middle)
+          if (len > 0.01) {
+            const u = [(r.p[0] - s0[0]) / len, (r.p[1] - s0[1]) / len], n = [-u[1], u[0]], h = (this.wallThickness(this.wallProps().asm) || 0.2) / 2;
+            const C = [[s0, -h], [r.p, -h], [r.p, h], [s0, h]].map(([q, k]) => this.P([q[0] + n[0] * k, q[1] + n[1] * k, 0]));
+            g += poly(C, { fill: 'var(--glass)', op: 0.25 }) + poly(C, { stroke: 'var(--glass)', w: 1.2 });
+          }
+          g += line(a[0], a[1], at[0], at[1], { stroke: 'var(--glass)', w: 1.2, dash: '6 3' });
+          const ang = (Math.atan2(r.p[1] - s0[1], r.p[0] - s0[0]) * 180) / Math.PI;
+          if (len > 0.01) g += label((a[0] + at[0]) / 2, (a[1] + at[1]) / 2 - 12, `${Math.round(len * 1000)} mm · ${Math.round(((ang % 360) + 360) % 360)}°`, { size: 9, fill: 'var(--glass)' });
         }
-        return g + this.snapMark(at, r.kind === 'angle' ? 'align' : r.kind) + (e ? this.noteAt(e, pts.length ? "click the wall's end, across the rooms to cut" : "click the wall's start") : '');
+        return g + this.snapMark(at, r.kind) + (e ? this.noteAt(e, pts.length ? "click the wall's end, across the rooms to cut" : "click the wall's start") : '');
       },
     };
   }
@@ -746,15 +785,93 @@ export class ModelTools {
     return { what: '', mutate: null, wall: w, draw: () => this.importedWall(w.poly, 0, w.n) };
   }
   // the wall drawn d (m) out along n: in a plan its foot as a thick line, in 3D the face
-  importedWall(P, d, n, quiet = false) {
+  importedWall(P, d, n, quiet = false, col = 'var(--glass)') {
     const at = (p) => this.P([p[0] + n[0] * d, p[1] + n[1] * d, p[2]]);
     if (this.ctx) {
       const lo = Math.min(...P.map((p) => p[2])), base = P.filter((p) => p[2] - lo < 0.01).map(at);
       const [a, b] = base.length >= 2 ? [base[0], base[base.length - 1]] : [at(P[0]), at(P[1])];
-      return line(a[0], a[1], b[0], b[1], { stroke: 'var(--glass)', w: quiet ? 1.2 : 4, dash: quiet ? '4 3' : undefined });
+      return line(a[0], a[1], b[0], b[1], { stroke: col, w: quiet ? 1.2 : 4, dash: quiet ? '4 3' : undefined });
     }
     const pts = P.map(at);
-    return (quiet ? '' : poly(pts, { fill: 'var(--glass)', op: 0.18 })) + poly(pts, { stroke: 'var(--glass)', w: quiet ? 1.2 : 2, dash: quiet ? '4 3' : undefined });
+    return (quiet ? '' : poly(pts, { fill: col, op: 0.18 })) + poly(pts, { stroke: col, w: quiet ? 1.2 : 2, dash: quiet ? '4 3' : undefined });
+  }
+  // A surface of an imported model: a wall as importedWall draws it, a floor or roof by its outline
+  importedFace(f, picked, col = 'var(--glass)') {
+    if (f.type === 'Wall') return this.importedWall(f.poly, 0, [0, 0], !picked, col);
+    const pts = f.poly.map((p) => this.P(p));
+    return (picked ? poly(pts, { fill: col, op: 0.18 }) : '') + poly(pts, { stroke: col, w: picked ? 2 : 1.2, dash: picked ? undefined : '4 3' });
+  }
+  // A zone of an imported model: in a plan its floors, in 3D all its surfaces
+  importedZone(name, col, quiet = false) {
+    const fs = this.imported.zoneSurfaces(name).filter((f) => !this.ctx || f.type === 'Floor');
+    return fs.map((f) => { const pts = f.poly.map((p) => this.P(p)); return (quiet || !this.ctx ? '' : poly(pts, { fill: col, op: 0.12 })) + poly(pts, { stroke: col, w: quiet ? 1.2 : 2, dash: quiet ? '4 3' : undefined }); }).join('');
+  }
+
+  // ---------- Align, Merge zones, Merge surfaces and Remove seam on an imported model ----------
+  // Align: the wall to align to, then a wall parallel to it, pushed onto its plane (as Push/pull)
+  alignImportedAt(e) {
+    const h = this.imported.wallAt(e, this.ctx), ref = this.alignRef;
+    let g = ref ? this.importedWall(ref.poly, 0, ref.n, false, 'var(--sun)') : '', note = ref ? 'pick the wall to align' : 'pick the wall to align to';
+    if (h && h.name !== ref?.name) {
+      const d = ref ? this.alignDistImported(ref, h) : 0;
+      g += this.importedWall(h.poly, 0, h.n, !!ref);
+      if (d === null) note = 'not parallel to the wall picked';
+      else if (d) g += this.importedWall(h.poly, d, h.n);
+    }
+    return { what: '', mutate: null, draw: () => g + (e ? this.noteAt(e, note) : '') };
+  }
+  // how far wall w goes out along its own normal to stand in ref's plane; null when not parallel
+  alignDistImported(ref, w) {
+    if (Math.abs(ref.n[0] * w.n[1] - ref.n[1] * w.n[0]) > Math.sin(Math.PI / 360)) return null;
+    return (ref.poly[0][0] - w.poly[0][0]) * w.n[0] + (ref.poly[0][1] - w.poly[0][1]) * w.n[1];
+  }
+  alignImportedClick(e) {
+    const h = this.imported.wallAt(e, this.ctx);
+    if (!h) return;
+    if (!this.alignRef) { this.alignRef = h; this.preview(e); return; }
+    if (h.name === this.alignRef.name) return;
+    const d = this.alignDistImported(this.alignRef, h);
+    if (d === null) { this.onMessage('Align: pick a wall parallel to the wall picked.'); return; }
+    if (Math.abs(d) > 1e-6) this.imported.push(h.name, d);
+    if (!this.alignMultiple()) this.alignRef = null;
+    this.preview(e);
+  }
+  // Merge zones: the zones picked (the first orange: its settings kept) and the one under the pointer
+  mergeImportedAt(e) {
+    const z = this.imported.zoneAt(e, this.ctx), n = this.picked.length;
+    const note = n > 1 ? `Enter to merge ${n} zones` : n ? (this.mergeMultiple() ? 'click the zones to merge with it' : 'click the zone to merge with it') : 'click the zone whose settings to keep';
+    return {
+      what: '', mutate: null, target: z ? { zone: z } : null,
+      draw: () => this.picked.map((x, q) => this.importedZone(x, q ? 'var(--glass)' : 'var(--sun)')).join('') + (z && !this.picked.includes(z) ? this.importedZone(z, 'var(--glass)', true) : '') + (e ? this.noteAt(e, note) : ''),
+    };
+  }
+  // Merge surfaces: the surfaces picked and the one under the pointer
+  mergeFacesImportedAt(e) {
+    const s = this.imported.surfaceAt(e, this.ctx);
+    return {
+      what: '', mutate: null, target: s,
+      draw: () => this.picked.map((x) => this.importedFace(x, true)).join('') + (s && !this.picked.some((x) => x.name === s.name) ? this.importedFace(s, false) : '') + (e && this.picked.length > 1 ? this.noteAt(e, `Enter to merge ${this.picked.length}`) : ''),
+    };
+  }
+  // Remove seam: of the surface under the pointer, the seam nearest it
+  seamImportedAt(e) {
+    const s = this.imported.surfaceAt(e, this.ctx);
+    if (!s) return null;
+    const [x, y] = this.px(e);
+    let best = null;
+    for (const m of this.imported.seamsOf(s.name)) {
+      const a = this.P(m.a), b = this.P(m.b), dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / l2)), d = Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
+      if (!best || d < best.d) best = { ...m, d, A: a, B: b };
+    }
+    return {
+      what: '', mutate: null, seam: best && { names: [s.name, best.with] },
+      draw: () => this.importedFace(s, false) + (best ? line(best.A[0], best.A[1], best.B[0], best.B[1], { stroke: 'var(--sun)', w: 3 }) + (Math.hypot(best.B[0] - best.A[0], best.B[1] - best.A[1]) < 3 ? this.snapMark(best.A, 'end') : '') : '') + (e ? this.noteAt(e, best ? 'click to take out the seam' : 'no seam on this surface') : ''),
+    };
+  }
+  seamImportedClick(e) {
+    const plan = this.planAt(e);
+    if (plan?.seam) this.imported.mergeSurfaces(plan.seam.names);
+    if (this.last) this.preview(this.last);
   }
   pressPushImported(e) {
     const plan = this.planAt(e), w = plan?.wall;
@@ -784,13 +901,14 @@ export class ModelTools {
   // pressed in a plan: the stroke begins (on that plan's level)
   sketchStart(e) {
     const L = this.ctx?.level?.();
-    if (!Number.isInteger(L)) { this.onMessage('Draw airflow paths in a plan view.'); return; }
+    if (!Number.isInteger(L)) { this.onMessage(this.tool === 'crowd' ? 'Draw people in a plan view.' : 'Draw airflow paths in a plan view.'); return; }
     this.sketch = { raw: [this.ctx.pointAt(e)], level: L, el: this.ctx.el };
     this.sketch.el.setPointerCapture?.(e.pointerId);
     this.preview(e);
   }
   sketchTo(e) {
     const s = this.sketch, q = this.ctx?.pointAt(e), last = s.raw.at(-1);
+    if (this.tool === 'crowd' || this.tool === 'light' || this.tool === 'furniture') { if (q) s.raw[1] = q; this.preview(e); return; }
     if (q && Math.hypot(q[0] - last[0], q[1] - last[1]) > 0.05) s.raw.push(q);
     this.preview(e);
   }
@@ -798,6 +916,7 @@ export class ModelTools {
     const s = this.sketch;
     this.sketch = null;
     s.el.releasePointerCapture?.(e.pointerId);
+    if (this.tool === 'crowd' || this.tool === 'light' || this.tool === 'furniture') { this.sketch = s; this.dragDone(e); this.sketch = null; this.preview(e); return; }
     const len = s.raw.reduce((t, p, i) => (i ? t + Math.hypot(p[0] - s.raw[i - 1][0], p[1] - s.raw[i - 1][1]) : 0), 0);
     if (len < 0.5) { this.preview(e); return; }
     this.onChange((x) => (addPath(x, { raw: s.raw, level: s.level, smooth: this.pathSmooth() }) ? undefined : false), 'airflow path drawn');
@@ -983,55 +1102,7 @@ export class ModelTools {
       const off = w.line === 'exterior' ? -side * t / 2 : w.line === 'interior' ? side * t / 2 : 0;
       for (const k of [off - t / 2, off + t / 2]) if (Math.abs(k) > 1e-4) segs.push([w.a, w.b].map((p) => [p[0] + n[0] * k, p[1] + n[1] * k]));
     }
-    const foot =(p, [a, b]) => { const ab = [b[0] - a[0], b[1] - a[1]], l2 = ab[0] ** 2 + ab[1] ** 2 || 1, t = ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2; return [t, [a[0] + ab[0] * t, a[1] + ab[1] * t]]; };
-    if (e.shiftKey && start) {
-      const ang = Math.round(Math.atan2(raw[1] - start[1], raw[0] - start[0]) / (Math.PI / 4)) * (Math.PI / 4), u = [Math.cos(ang), Math.sin(ang)];
-      const t = (raw[0] - start[0]) * u[0] + (raw[1] - start[1]) * u[1];
-      let p = [start[0] + u[0] * t, start[1] + u[1] * t], kind = 'angle';
-      // where that line crosses a wall near the pointer
-      for (const [a, b] of segs) {
-        const r = [b[0] - a[0], b[1] - a[1]], den = u[0] * r[1] - u[1] * r[0];
-        if (Math.abs(den) < 1e-9) continue;
-        const s2 = ((a[0] - start[0]) * r[1] - (a[1] - start[1]) * r[0]) / den, w = ((a[0] - start[0]) * u[1] - (a[1] - start[1]) * u[0]) / den;
-        if (w < 0 || w > 1 || s2 <= 0) continue;
-        const q = [start[0] + u[0] * s2, start[1] + u[1] * s2];
-        if (d(q, p) < 10) { p = q; kind = 'cross'; break; }
-      }
-      // else in line with a wall's end across x or y of the plan, along the held angle
-      if (kind === 'angle') {
-        let best = null;
-        for (const q of segs.flatMap(([a, b]) => [a, b])) {
-          for (const k of [0, 1]) {
-            if (Math.abs(u[k]) < 1e-6) continue;
-            const t2 = (q[k] - start[k]) / u[k], c = [start[0] + u[0] * t2, start[1] + u[1] * t2], dd = d(c, p);
-            if (t2 > 0 && dd < 8 && (!best || dd < best.dd)) best = { c, q, dd };
-          }
-        }
-        if (best) return { p: best.c, kind: 'align', refs: [best.q] };
-      }
-      return { p, kind };
-    }
-    let best = null;
-    const offer = (p, kind, px, rank) => { const dd = d(p, raw); if (dd < px && (!best || rank < best.rank || (rank === best.rank && dd < best.dd))) best = { p, kind, rank, dd }; };
-    for (const [a, b] of segs) {
-      offer(a, 'end', 10, 0); offer(b, 'end', 10, 0);
-      offer([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], 'mid', 10, 1);
-      if (start) { const [t, q] = foot(start, [a, b]); if (t > 0 && t < 1 && d(q, start) > 4) offer(q, 'perp', 10, 2); }
-      const [t, q] = foot(raw, [a, b]);
-      if (t >= 0 && t <= 1) offer(q, 'on', 8, 3);
-    }
-    if (best) return { p: best.p, kind: best.kind };
-    // in line with a wall's end (across x or y of the plan, or both): the pointer tracks along it
-    const ends = segs.flatMap(([a, b]) => [a, b]);
-    if (start) ends.push(start);
-    let ax = null, ay = null;
-    for (const q of ends) {
-      const dx = d([q[0], raw[1]], raw), dy = d([raw[0], q[1]], raw);
-      if (dx < 8 && (!ax || dx < ax.dd)) ax = { q, dd: dx };
-      if (dy < 8 && (!ay || dy < ay.dd)) ay = { q, dd: dy };
-    }
-    if (ax || ay) return { p: [ax ? ax.q[0] : raw[0], ay ? ay.q[1] : raw[1]], kind: 'align', refs: [ax?.q, ay?.q].filter(Boolean) };
-    return { p: raw, kind: null };
+    return snapTo(segs, raw, e.shiftKey, start, d, { axes: this.ctx?.axes?.() });
   }
   // A drawn wall's end dragged (a plan view's ctx, or null for 3D): the point it snaps to, as Draw wall's
   // end does from the wall's other end. { p, kind }
@@ -1149,7 +1220,7 @@ export class ModelTools {
   pick(e) {
     const m = this.massing(), plan = this.planAt(e);
     if (!plan?.target) return;
-    const t = plan.target, same = (a) => (this.tool === 'merge' ? a === t.zone : JSON.stringify(a) === JSON.stringify(t)), at = this.picked.findIndex(same);
+    const t = plan.target, same = (a) => (this.tool === 'merge' ? a === t.zone : a.name ? a.name === t.name : JSON.stringify(a) === JSON.stringify(t)), at = this.picked.findIndex(same);
     if (at >= 0) this.picked.splice(at, 1);
     else if (this.tool === 'mergefaces' && this.picked.length && (this.picked[0].zone !== t.zone || ('face' in this.picked[0]) !== ('face' in t))) this.picked = [t]; // another zone, or faces and pieces mixed: start again
     else this.picked.push(this.tool === 'merge' ? t.zone : t);
@@ -1160,6 +1231,13 @@ export class ModelTools {
   mergePicked() {
     const list = this.picked;
     if (list.length < 2) return;
+    // an imported model: its own surfaces merged (a message says why not)
+    if (this.imported?.isOn()) {
+      this.picked = [];
+      if (this.tool === 'merge') this.imported.mergeZones(list[0], list.slice(1)); else this.imported.mergeSurfaces(list.map((x) => x.name));
+      if (this.last) this.preview(this.last);
+      return;
+    }
     let why = null;
     if (this.tool === 'merge') {
       this.onChange((x) => { const r = mergeZones(x, list, this.keepSeams()); if (typeof r === 'string') { why = r; return false; } return r; }, `${list.length} zones merged`);
@@ -1229,3 +1307,5 @@ export class ModelTools {
   // a plan view zoomed or panned under a preview: drawn again there
   redrawIn(ctx) { if (this.tool && this.ctx === ctx && this.plan && !this.pushing) ctx.svg.innerHTML = this.plan.draw(); }
 }
+
+Object.assign(ModelTools.prototype, OccTools);

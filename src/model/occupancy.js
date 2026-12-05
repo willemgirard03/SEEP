@@ -1,0 +1,506 @@
+// People and lights drawn into rooms (PLAN.md, Designing with people, furniture and loads, sections 2
+// and 5). A draft of the drawing tools: people scattered within a boundary drawn in plan, lights placed
+// singly or as arrays. Not yet written to EnergyPlus or given to the room air; their heat is counted.
+//
+// state: { crowds: [Crowd], lights: [Light], furniture: [Furniture], lib: [Preset], next }
+// Crowd { id, level, z (floor height, m), shape, count, posture: 'seated' | 'standing' | 'mixed',
+//   activity (a key of ACTIVITIES), seed, buffer (m: kept this far in from the boundary) }
+// Light { id, level, z, ceiling (m, under the room's ceiling build-up), type (a key of LIGHT_TYPES),
+//   watts (each), w, d (m, each fitting), box: { c: [x, y], u: [ux, uy] (its first direction, a unit
+//   vector), bw, bh (m; 0 for a single fitting) }, arr: { x, y } }, each direction set out as a window
+//   array is (the facade-windows skill): { by: 'number' | 'spacing', n, sp (m), just: 'start' | 'centre' | 'end' }
+// Furniture { id, level, z, preset, kind: 'chair' | 'table', w, d, h, seats, sides, box, arr, confine? }:
+//   laid out as a light array is; its sizes and seats copied from its preset.
+// Preset { id, cat: 'light' | 'furniture', name, kind, w, d, ... , own (made here, not a default) }:
+//   the library. Every light or piece of furniture names one and carries a copy of its figures; a
+//   preset changed changes them all (presets are linked, as the shading tool's library is).
+// A shape, in model coordinates: { kind: 'rect' | 'ellipse', c, u, hw, hh } (a centre, the direction of
+// its first half-width hw, hh square to it) or { kind: 'poly', pts }.
+
+export const newOccupancy = () => ({ crowds: [], lights: [], furniture: [], lib: PRESETS.map((p) => ({ ...p })), next: 1 });
+
+// Metabolic rates for typical tasks, ASHRAE 55-2010 Addendum g, Table 5.2.1.2 (from the ASHRAE
+// Handbook - Fundamentals); 1 met = 58.2 W/m2, an adult 1.8 m2 of skin.
+export const ACTIVITIES = {
+  seated: { label: 'Seated, quiet', met: 1.0 },
+  reading: { label: 'Reading, seated', met: 1.0 },
+  typing: { label: 'Typing', met: 1.1 },
+  standing: { label: 'Standing, relaxed', met: 1.2 },
+  filing: { label: 'Filing, standing', met: 1.4 },
+  walking: { label: 'Walking about', met: 1.7 },
+};
+export const wattsOf = (activity) => (ACTIVITIES[activity]?.met ?? 1) * 58.2 * 1.8;
+
+// The tool's own first assumptions, to be checked against a reference.
+export const CLEAR = 0.6; // m: people keep this far from walls
+export const SPACING = { standing: 0.65, seated: 0.85 }; // m between people's centres (standing: Vancouver's 0.40 m2 per person)
+
+export const LIGHT_TYPES = {
+  ceiling: { label: 'Ceiling', w: 0.6, d: 0.6, watts: 30, spacing: 1.8 },
+  suspended: { label: 'Suspended', w: 1.2, d: 0.2, watts: 40, drop: 0.7, spacing: 2.4 },
+  floor: { label: 'Floor lamp', w: 0.4, d: 0.4, watts: 20, height: 1.6, spacing: 3 },
+};
+
+// The library's starting presets: the tool's own defaults, editable (PLAN.md, Library sidebar).
+// Lights: spacing (m) both ways for an array; drop (m below the ceiling), height (a floor lamp's).
+// Furniture: h (m, the top), seats and sides (1: one long side, 2: both, 4: the ends too), spX and spY
+// (m, an array's spacing along and across).
+export const PRESETS = [
+  { id: 'ceiling', cat: 'light', name: 'Ceiling light', kind: 'ceiling', w: 0.6, d: 0.6, watts: 30, spacing: 1.8 },
+  { id: 'suspended', cat: 'light', name: 'Suspended light', kind: 'suspended', w: 1.2, d: 0.2, watts: 40, drop: 0.7, spacing: 2.4 },
+  { id: 'floor', cat: 'light', name: 'Floor lamp', kind: 'floor', w: 0.4, d: 0.4, watts: 20, height: 1.6, spacing: 3 },
+  { id: 'chair', cat: 'furniture', name: 'Chair', kind: 'chair', w: 0.5, d: 0.5, h: 0.45, seats: 1, sides: 1, spX: 0.6, spY: 0.9 },
+  { id: 'desk', cat: 'furniture', name: 'Desk', kind: 'table', w: 1.2, d: 0.6, h: 0.74, seats: 1, sides: 1, spX: 1.2, spY: 1.8 },
+  { id: 'meeting', cat: 'furniture', name: 'Meeting table', kind: 'table', w: 2.4, d: 1.2, h: 0.74, seats: 6, sides: 2, spX: 3.6, spY: 3.6 },
+];
+const PRESET_KEYS = { light: ['kind', 'w', 'd', 'watts', 'drop', 'height'], furniture: ['kind', 'w', 'd', 'h', 'seats', 'sides'] };
+export const presetOf = (state, id) => state.lib?.find((p) => p.id === id) || null;
+// A light or piece of furniture given its preset's figures (a light's kind is its type).
+export function applyPreset(item, p) {
+  item.preset = p.id;
+  for (const k of PRESET_KEYS[p.cat]) if (p[k] !== undefined) item[k === 'kind' && p.cat === 'light' ? 'type' : k] = p[k];
+  return item;
+}
+// The seats a table holds, about 700 mm each along a side, at least its preset's length unless sized by hand.
+export const SEAT_WIDTH = 0.7;
+const perSide = (p) => { const n = Math.max(0, Math.round(p.seats || 0)), ends = p.sides === 4 && n >= 4 ? 2 : 0, long = n - ends; return p.sides === 1 ? long : Math.ceil(long / 2); };
+// A preset's figure changed: its seats or sides grow a table to hold them (unless its length was set by
+// hand), its length set by hand is kept from then on, and everything made from it follows.
+export function setPreset(state, p, key, v) {
+  p[key] = v;
+  if (key === 'w') p.sized = true;
+  if ((key === 'seats' || key === 'sides') && p.kind === 'table' && !p.sized) p.w = Math.max(p.w, perSide(p) * SEAT_WIDTH);
+  for (const it of [...(state.lights || []), ...(state.furniture || [])]) if (it.preset === p.id) applyPreset(it, p);
+}
+// A copy of a preset, named after it ("Desk 2"), its own.
+export function duplicatePreset(state, p) {
+  let n = 2;
+  const base = p.name.replace(/ \d+$/, '');
+  while (state.lib.some((q) => q.name === `${base} ${n}`)) n++;
+  let id = `${p.id}-${n}`;
+  while (state.lib.some((q) => q.id === id)) id += 'x';
+  const q = { ...p, id, name: `${base} ${n}`, own: true };
+  state.lib.splice(state.lib.indexOf(p) + 1, 0, q);
+  return q;
+}
+// Where a piece of furniture's seats are, in its own axes from its middle (x along it, y across), and
+// the way each sitter faces (radians): a chair is its own seat; a table's are set along its front (and
+// back with two sides, and an end each with four), a chair's middle 300 mm out from its edge.
+export function seatsOf(f) {
+  if (f.kind === 'chair') return [{ x: 0, y: 0, a: Math.PI / 2 }];
+  const n = Math.max(0, Math.round(f.seats || 0)), ends = f.sides === 4 && n >= 4 ? 2 : 0, long = n - ends;
+  const front = f.sides === 1 ? long : Math.ceil(long / 2), back = long - front, out = [], off = 0.3;
+  const row = (k, y, a) => { for (let i = 0; i < k; i++) out.push({ x: -f.w / 2 + (f.w * (i + 0.5)) / k, y, a }); };
+  row(front, -f.d / 2 - off, Math.PI / 2);
+  row(back, f.d / 2 + off, -Math.PI / 2);
+  if (ends) out.push({ x: -f.w / 2 - off, y: 0, a: 0 }, { x: f.w / 2 + off, y: 0, a: Math.PI });
+  return out;
+}
+
+// A repeatable random sequence (mulberry32), so a crowd keeps its people as it is redrawn.
+export function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export const insidePoly = (P, [x, y]) => {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    const [xi, yi] = P[i], [xj, yj] = P[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+};
+export const segDist = ([x, y], [ax, ay], [bx, by]) => {
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L));
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+};
+export const polyArea = (P) => Math.abs(P.reduce((s, p, i) => { const q = P[(i + 1) % P.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+
+// The area loose lines enclose (picked walls and drawn lines, in any order): ends within tol joined,
+// lines split where they cross or one ends on another, lines left hanging taken away, and each set of
+// joined lines' outer edge kept (a line across an enclosed area divides nothing). Those edges nested
+// alternate in and out (even-odd), so a loop inside another is a hole (a donut). Returns the loops
+// (polygons) or null when nothing is enclosed.
+export function regionOf(segs, tol = 0.05) {
+  const S = segs.filter(([a, b]) => Math.hypot(b[0] - a[0], b[1] - a[1]) > tol);
+  const cuts = S.map(() => [0, 1]);
+  const along = (p, [a, b]) => { const r = [b[0] - a[0], b[1] - a[1]], L2 = r[0] * r[0] + r[1] * r[1], t = ((p[0] - a[0]) * r[0] + (p[1] - a[1]) * r[1]) / L2; return { t, d: Math.hypot(a[0] + t * r[0] - p[0], a[1] + t * r[1] - p[1]) }; };
+  for (let i = 0; i < S.length; i++) for (let j = i + 1; j < S.length; j++) {
+    const [a, b] = S[i], [c, d] = S[j], r = [b[0] - a[0], b[1] - a[1]], s = [d[0] - c[0], d[1] - c[1]], den = r[0] * s[1] - r[1] * s[0];
+    if (Math.abs(den) > 1e-12) {
+      const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den, w = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
+      if (t > 0 && t < 1 && w > 0 && w < 1) { cuts[i].push(t); cuts[j].push(w); }
+    }
+    for (const [p, k] of [[c, i], [d, i], [a, j], [b, j]]) { const q = along(p, S[k]); if (q.d < tol && q.t > 0 && q.t < 1) cuts[k].push(q.t); }
+  }
+  const nodes = [], node = (p) => { const i = nodes.findIndex((n) => Math.hypot(n[0] - p[0], n[1] - p[1]) < tol); if (i >= 0) return i; nodes.push([p[0], p[1]]); return nodes.length - 1; };
+  const edges = new Map();
+  S.forEach(([a, b], k) => {
+    const ts = [...new Set(cuts[k])].sort((x, y) => x - y), at = (t) => node([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+    for (let m = 1; m < ts.length; m++) { const u = at(ts[m - 1]), v = at(ts[m]); if (u !== v) edges.set(u < v ? `${u},${v}` : `${v},${u}`, [Math.min(u, v), Math.max(u, v)]); }
+  });
+  // lines left hanging (an end joined to nothing) taken away, until none are
+  let E = [...edges.values()];
+  for (;;) {
+    const deg = new Map();
+    for (const [u, v] of E) { deg.set(u, (deg.get(u) || 0) + 1); deg.set(v, (deg.get(v) || 0) + 1); }
+    const keep = E.filter(([u, v]) => deg.get(u) > 1 && deg.get(v) > 1);
+    if (keep.length === E.length) break;
+    E = keep;
+  }
+  if (!E.length) return null;
+  // faces: from each node the lines in turn anticlockwise; each traversal turns to the next line clockwise
+  const adj = new Map(), ang = (u, v) => Math.atan2(nodes[v][1] - nodes[u][1], nodes[v][0] - nodes[u][0]);
+  for (const [u, v] of E) { (adj.get(u) || adj.set(u, []).get(u)).push(v); (adj.get(v) || adj.set(v, []).get(v)).push(u); }
+  for (const [u, l] of adj) l.sort((x, y) => ang(u, x) - ang(u, y));
+  const up = new Map(), root = (x) => { while (up.has(x) && up.get(x) !== x) x = up.get(x); return x; };
+  for (const [u, v] of E) { const a = root(u), b = root(v); if (a !== b) up.set(a, b); }
+  const seen = new Set(), outer = new Map();
+  for (const [u0, v0] of E) for (const [s, t] of [[u0, v0], [v0, u0]]) {
+    if (seen.has(`${s},${t}`)) continue;
+    const cyc = [];
+    let u = s, v = t;
+    for (let guard = 0; guard < 4 * E.length + 4; guard++) {
+      seen.add(`${u},${v}`); cyc.push(u);
+      const l = adj.get(v), w = l[(l.indexOf(u) - 1 + l.length) % l.length];
+      u = v; v = w;
+      if (u === s && v === t) break;
+    }
+    const P = cyc.map((i) => nodes[i]), A = P.reduce((m, p, i) => { const q = P[(i + 1) % P.length]; return m + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
+    const c = root(s);
+    if (!outer.has(c) || A < outer.get(c).A) outer.set(c, { A, P });
+  }
+  const loops = [...outer.values()].filter((o) => o.A < -1e-6).map((o) => o.P.map((p) => [...p]).reverse());
+  return loops.length ? loops : null;
+}
+// The lines a shape is drawn from, for editing it again: a region's own (the lines that crossed it or
+// were left hanging too), else its outline's sides.
+export const linesOf = (sh) => (sh.kind === 'region' && sh.segs?.length ? sh.segs.map((s) => s.map((p) => [...p])) : loopsOf(sh).flatMap((L) => L.map((p, i) => [[...p], [...L[(i + 1) % L.length]]])));
+// A shape's loops: a region's, else its outline.
+export const loopsOf = (sh) => (sh.kind === 'region' ? sh.loops : [outline(sh)]);
+// Inside a shape (a region's loops alternate in and out).
+export const insideShape = (sh, p) => (sh.kind === 'region' ? sh.loops.reduce((n, L) => n + (insidePoly(L, p) ? 1 : 0), 0) % 2 === 1 : insidePoly(outline(sh), p));
+// A shape's area (a region's holes taken off).
+export function shapeArea(sh) {
+  if (sh.kind !== 'region') return polyArea(outline(sh));
+  return sh.loops.reduce((s, L, i) => { const depth = sh.loops.filter((M, k) => k !== i && insidePoly(M, L[0])).length; return s + (depth % 2 ? -1 : 1) * polyArea(L); }, 0);
+}
+
+// A shape's outline (an ellipse as 48 points; a region's first loop).
+export function outline(sh) {
+  if (sh.kind === 'region') return sh.loops.reduce((m, L) => (polyArea(L) > polyArea(m) ? L : m), sh.loops[0]).map((p) => [...p]);
+  if (sh.kind === 'poly') return sh.pts.map((p) => [...p]);
+  const [ux, uy] = sh.u, at = (a, b) => [sh.c[0] + a * ux - b * uy, sh.c[1] + a * uy + b * ux];
+  if (sh.kind === 'rect') return [at(-sh.hw, -sh.hh), at(sh.hw, -sh.hh), at(sh.hw, sh.hh), at(-sh.hw, sh.hh)];
+  return Array.from({ length: 48 }, (_, i) => { const t = (i / 48) * Math.PI * 2; return at(sh.hw * Math.cos(t), sh.hh * Math.sin(t)); });
+}
+export const centreOf = (sh) => {
+  if (sh.kind === 'region') { const P = sh.loops.flat(), xs = P.map((p) => p[0]), ys = P.map((p) => p[1]); return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]; }
+  if (sh.kind !== 'poly') return [...sh.c];
+  const P = sh.pts;
+  return [P.reduce((s, p) => s + p[0], 0) / P.length, P.reduce((s, p) => s + p[1], 0) / P.length];
+};
+// A shape moved by d, or turned by a (rad) about point o.
+export function moveShape(sh, d) {
+  const M = (p) => [p[0] + d[0], p[1] + d[1]];
+  if (sh.kind === 'region') return { ...sh, loops: sh.loops.map((L) => L.map(M)), ...(sh.segs && { segs: sh.segs.map((s) => s.map(M)) }) };
+  if (sh.kind === 'poly') return { ...sh, pts: sh.pts.map(M) };
+  return { ...sh, c: M(sh.c) };
+}
+export function turnShape(sh, a, o) {
+  const c = Math.cos(a), s = Math.sin(a), T = (p) => [o[0] + (p[0] - o[0]) * c - (p[1] - o[1]) * s, o[1] + (p[0] - o[0]) * s + (p[1] - o[1]) * c];
+  if (sh.kind === 'region') return { ...sh, loops: sh.loops.map((L) => L.map(T)), ...(sh.segs && { segs: sh.segs.map((s) => s.map(T)) }) };
+  if (sh.kind === 'poly') return { ...sh, pts: sh.pts.map(T) };
+  return { ...sh, c: T(sh.c), u: [sh.u[0] * c - sh.u[1] * s, sh.u[0] * s + sh.u[1] * c] };
+}
+
+// The rooms' floors at a height: each zone's floor surfaces whose lowest corner is there (within 5 cm),
+// as plan polygons. model: an imported model (surfaces with vertices in model coordinates).
+export function floorsAt(model, z) {
+  const out = [];
+  for (const s of Object.values(model.surfaces)) {
+    if (!/floor/i.test(String(s.surfaceType))) continue;
+    const zs = s.vertices.map((p) => p[2]);
+    if (Math.abs(Math.min(...zs) - z) > 0.05) continue;
+    out.push({ zone: s.zone, poly: s.vertices.map((p) => [p[0], p[1]]) });
+  }
+  return out;
+}
+
+// People scattered within a crowd's boundary: inside a room's floor, CLEAR from its walls, never closer
+// than SPACING to each other (dart throwing, a Poisson-disk sample), each turned at random and seated or
+// standing by its posture, and at least buffer (m) in from the boundary (it holds them in, it does not
+// take any away: as many as fit). A room's walls are its floor's outer edges: where a zone's floor is in
+// pieces, the seams between them are not walls. Returns { people: [{ x, y, yaw, seated, zone, phase }], fitted }.
+export function scatter(crowd, floors) {
+  const r = rng(crowd.seed), P = loopsOf(crowd.shape).flat(), buf = Math.max(0, crowd.buffer || 0);
+  const x0 = Math.min(...P.map((p) => p[0])), x1 = Math.max(...P.map((p) => p[0])), y0 = Math.min(...P.map((p) => p[1])), y1 = Math.max(...P.map((p) => p[1]));
+  const bounds = loopsOf(crowd.shape).flatMap((L) => L.map((a, i) => [a, L[(i + 1) % L.length]]));
+  const walls = wallsOf(floors);
+  const people = [];
+  for (let tries = 0; people.length < crowd.count && tries < crowd.count * 150; tries++) {
+    const p = [x0 + r() * (x1 - x0), y0 + r() * (y1 - y0)];
+    const seated = crowd.posture === 'seated' || (crowd.posture === 'mixed' && r() < 0.5);
+    if (!insideShape(crowd.shape, p)) continue;
+    if (buf > 0 && bounds.some(([a, b]) => segDist(p, a, b) < buf)) continue;
+    const room = floors.find((f) => insidePoly(f.poly, p));
+    if (!room) continue;
+    let ok = !walls.get(room.zone)?.some(([a, b]) => segDist(p, a, b) < CLEAR);
+    const gap = SPACING[seated ? 'seated' : 'standing'];
+    for (const q of people) if (ok && Math.hypot(q.x - p[0], q.y - p[1]) < Math.max(gap, SPACING[q.seated ? 'seated' : 'standing'])) ok = false;
+    if (!ok) continue;
+    people.push({ x: p[0], y: p[1], yaw: r() * Math.PI * 2, seated, zone: room.zone, phase: r() * Math.PI * 2 });
+  }
+  return { people, fitted: people.length };
+}
+
+// Floor pieces made to meet exactly where they meet nearly (before they are joined: a union of pieces
+// off by a fraction of a millimetre leaves them apart, their seams drawn): corners within tol (m) of
+// each other made one, and a corner lying within tol of another piece's edge (a T-junction) put into
+// that edge. Returns new polygons.
+export function weldPolys(polys, tol = 0.005) {
+  const reps = [], snapPt = (p) => { const r = reps.find((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) <= tol); if (r) return r; reps.push(p); return p; };
+  const snapped = polys.map((P) => P.map(snapPt).filter((p, i, A) => p !== A[(i + 1) % A.length]));
+  return snapped.map((P) => P.flatMap((a, i) => {
+    const b = P[(i + 1) % P.length], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+    if (L2 < 1e-12) return [a];
+    const on = [];
+    for (const v of reps) {
+      if (v === a || v === b) continue;
+      const t = ((v[0] - a[0]) * dx + (v[1] - a[1]) * dy) / L2;
+      if (t <= 0 || t >= 1) continue;
+      if (Math.hypot(a[0] + t * dx - v[0], a[1] + t * dy - v[1]) <= tol) on.push([t, v]);
+    }
+    return [a, ...on.sort((x, y) => x[0] - y[0]).map(([, v]) => v)];
+  }).map((p) => [p[0], p[1]]));
+}
+
+// Each zone's walls on a level: its floor pieces' edges, less the seams between pieces of the same zone
+// (an edge with that zone's floor on both sides). Map zone -> [[a, b]].
+export function wallsOf(floors) {
+  const out = new Map(), zoneAt = (q) => floors.find((f) => insidePoly(f.poly, q))?.zone;
+  for (const f of floors) f.poly.forEach((a, i) => {
+    const b = f.poly[(i + 1) % f.poly.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 1e-6) return;
+    const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], n = [-(b[1] - a[1]) / L * 0.05, (b[0] - a[0]) / L * 0.05];
+    if (zoneAt([m[0] + n[0], m[1] + n[1]]) === f.zone && zoneAt([m[0] - n[0], m[1] - n[1]]) === f.zone) return; // a seam
+    (out.get(f.zone) || out.set(f.zone, []).get(f.zone)).push([a, b]);
+  });
+  return out;
+}
+
+// Every place someone can be, in model coordinates: each crowd's scatter (peopleOf(crowd).people) and
+// each seat of each piece of furniture, with the zone it is in and a fixed random rank (from the crowd's
+// seed and the person's place in it; from the piece's id and the seat's place). { x, y, z, yaw, seated,
+// chair (a figure brings its own chair: false at furniture, which has one), zone, phase, name, key, rank }
+export function placesOf(state, peopleOf, floorsAt) {
+  const out = [], floors = new Map(), fl = (z) => floors.get(z) || floors.set(z, floorsAt(z)).get(z);
+  for (const c of state.crowds) peopleOf(c).people.forEach((p, i) => { const rank = rng(c.seed * 7919 + i * 31 + 1)(); out.push({ ...p, z: c.z, chair: true, seat: false, unitRank: rank, rank, name: `crowd:${c.id}`, key: `c${c.id}.${i}` }); });
+  for (const F of state.furniture || []) {
+    const u = F.box.u, v = [-u[1], u[0]], turn = Math.atan2(u[1], u[0]), seats = seatsOf(F);
+    fittings(F).forEach((q, k) => { const unitRank = rng(F.id * 7907 + k * 17 + 3)(); seats.forEach((s, j) => {
+      const x = q[0] + s.x * u[0] + s.y * v[0], y = q[1] + s.x * u[1] + s.y * v[1];
+      // a seated figure faces its +y: turned so that is the seat's way
+      out.push({ x, y, z: F.z, yaw: turn + s.a - Math.PI / 2, seated: true, chair: false, seat: true, unitRank, rank: j, zone: fl(F.z).find((f) => insidePoly(f.poly, [x, y]))?.zone ?? null, phase: (F.id * 7 + k * 3 + j) * 0.61, name: `furn:${F.id}`, key: `f${F.id}.${k}.${j}` });
+    }); });
+  }
+  return out;
+}
+// Who is present at a moment: in each zone, round(target x fraction) people (target(zone): the zone's
+// target count, or null for one with none: then its places), fraction(zone) its occupancy schedule now.
+// They take its places seats first, each piece of furniture filling whole before the next (a meeting
+// table in use or not; desks one by one), then crowds' places, each in a fixed random order: so people
+// arrive as the schedule rises and none move, and the same hour shows the same people. Returns the keys
+// of the places taken, with each zone's people present and unplaced: { keys: Set, zones: { zone: { present, unplaced } } }.
+export function presentOf(places, fraction, target = () => null) {
+  const by = new Map(), keys = new Set(), zones = {};
+  for (const p of places) (by.get(p.zone) || by.set(p.zone, []).get(p.zone)).push(p);
+  for (const [zone, list] of by) {
+    const f = zone == null ? 1 : Math.max(0, Math.min(1, fraction(zone))), t = zone == null ? null : target(zone);
+    const n = Math.round((t ?? list.length) * f);
+    const order = [...list].sort((a, b) => (a.seat === b.seat ? 0 : a.seat ? -1 : 1) || a.unitRank - b.unitRank || a.rank - b.rank);
+    for (const p of order.slice(0, n)) keys.add(p.key);
+    if (zone != null) zones[zone] = { present: n, unplaced: Math.max(0, n - list.length) };
+  }
+  return { keys, zones };
+}
+// Each zone's measured loads, from what is drawn within its floor: its places (seats and crowds'
+// people) and its lights' fittings and watts. { zone: { people, seats, lights (W), fittings } }
+export function measuredOf(state, places, floorsAt) {
+  const out = {}, at = (z) => (out[z] ||= { people: 0, seats: 0, lights: 0, fittings: 0 }), floors = new Map(), fl = (z) => floors.get(z) || floors.set(z, floorsAt(z)).get(z);
+  for (const p of places) if (p.zone) { const m = at(p.zone); m.people++; if (p.seat) m.seats++; }
+  for (const L of state.lights) for (const q of fittings(L)) { const z = fl(L.z).find((f) => insidePoly(f.poly, q))?.zone; if (z) { const m = at(z); m.lights += L.watts; m.fittings++; } }
+  return out;
+}
+
+// Loops moved in by b (m) towards the inside of the area they bound (inside(p): whether p is in it):
+// each edge moved square to itself that way, each corner where its two edges' moved lines meet (a
+// mitre; edges in line keep their moved point). For drawing a buffer; deep buffers in tight corners
+// may cross themselves.
+export function insetLoops(loops, b, inside) {
+  return loops.map((L) => {
+    const n = L.length, lines = [];
+    for (let i = 0; i < n; i++) {
+      const a = L[i], c = L[(i + 1) % n], len = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1;
+      let nx = -(c[1] - a[1]) / len, ny = (c[0] - a[0]) / len;
+      const m = [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2];
+      if (!inside([m[0] + nx * 0.01, m[1] + ny * 0.01])) { nx = -nx; ny = -ny; }
+      lines.push({ p: [a[0] + nx * b, a[1] + ny * b], d: [(c[0] - a[0]) / len, (c[1] - a[1]) / len] });
+    }
+    return lines.map((l, i) => {
+      const k = lines[(i - 1 + n) % n], den = k.d[0] * l.d[1] - k.d[1] * l.d[0];
+      if (Math.abs(den) < 1e-9) return l.p;
+      const t = ((l.p[0] - k.p[0]) * l.d[1] - (l.p[1] - k.p[1]) * l.d[0]) / den;
+      return [k.p[0] + k.d[0] * t, k.p[1] + k.d[1] * t];
+    });
+  });
+}
+
+// One direction of a light array along a length: each fitting has a cell of the pitch. By number, n
+// cells fill the length; by spacing, as many cells of sp as fit (at least one), the group set at the
+// length's start, centre or end. Returns { n, pitch, first } (first: the first fitting's place from the
+// middle of the length).
+export function layoutAxis(len, a) {
+  if (!(len > 1e-6)) return { n: 1, pitch: a.sp, first: 0 };
+  if (a.by === 'number') { const n = Math.max(1, Math.round(a.n)), p = len / n; return { n, pitch: p, first: -len / 2 + p / 2 }; }
+  const p = Math.max(0.1, a.sp), n = Math.max(1, Math.floor(len / p + 1e-9)), g = n * p;
+  const start = a.just === 'start' ? -len / 2 : a.just === 'end' ? len / 2 - g : -g / 2;
+  return { n, pitch: p, first: start + p / 2 };
+}
+// -1, 0 or 1: where a justification sits along a length (its start, middle or end)
+export const justSign = (j) => (j === 'start' ? -1 : j === 'end' ? 1 : 0);
+// The point an array is held at: its box's corner, edge middle or centre by its justifications.
+export function anchorOf(light) {
+  const { c, u, bw, bh } = light.box, a = (justSign(light.arr.x.just) * bw) / 2, b = (justSign(light.arr.y.just) * bh) / 2;
+  return [c[0] + a * u[0] - b * u[1], c[1] + a * u[1] + b * u[0]];
+}
+// Each fitting of a light, in model coordinates.
+export function fittings(light) {
+  const { c, u, bw, bh } = light.box, X = layoutAxis(bw, light.arr.x), Y = layoutAxis(bh, light.arr.y);
+  const out = [];
+  for (let i = 0; i < X.n; i++) for (let j = 0; j < Y.n; j++) {
+    const a = X.first + i * X.pitch, b = Y.first + j * Y.pitch;
+    const p = [c[0] + a * u[0] - b * u[1], c[1] + a * u[1] + b * u[0]];
+    if (kept(light, p)) out.push(p);
+  }
+  return out;
+}
+// An array laid in a drawn boundary (Boundary): its first direction along the boundary's own (a box's or
+// ellipse's), or, for an outline, the way most of its edges' length runs (to the nearest degree, square
+// ways counted together); its box the boundary's extent along those axes. { c, u, bw, bh }
+export function boxIn(sh) {
+  let u = sh.u ? [...sh.u] : null;
+  if (!u) {
+    const bins = new Float64Array(90);
+    for (const L of loopsOf(sh)) L.forEach((a, i) => { const b = L[(i + 1) % L.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]); if (len > 1e-9) bins[Math.round((((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI) % 90 + 90) % 90) % 90] += len; });
+    const k = bins.indexOf(Math.max(...bins)), t = (k * Math.PI) / 180;
+    u = [Math.cos(t), Math.sin(t)];
+  }
+  return boxAlong(sh, u);
+}
+// A boundary's extent along a direction u: { c, u, bw, bh }
+export function boxAlong(sh, u) {
+  const v = [-u[1], u[0]], P = loopsOf(sh).flat(), a = P.map((q) => q[0] * u[0] + q[1] * u[1]), b = P.map((q) => q[0] * v[0] + q[1] * v[1]);
+  const a0 = Math.min(...a), a1 = Math.max(...a), b0 = Math.min(...b), b1 = Math.max(...b), ac = (a0 + a1) / 2, bc = (b0 + b1) / 2;
+  return { c: [ac * u[0] + bc * v[0], ac * u[1] + bc * v[1]], u, bw: a1 - a0, bh: b1 - b0 };
+}
+// A member kept: only where its footprint (a fitting's or table's outline, with its chairs) lies wholly
+// over the level's floors (inside the building); and an array confined to zones (or laid in a drawn
+// boundary, confine.shape) keeps only those lying wholly over their floors, at least its buffer (m) in from their edges.
+// Tested on the footprint grown by the buffer, its outline sampled every 0.2 m or closer: each sample
+// over one of the zones' floor pieces (so pieces of a zone count as one floor).
+// A member's footprint in its array's own axes, from its middle: its outline, with its chairs.
+export function footprintOf(item) {
+  let x0 = -item.w / 2, x1 = item.w / 2, y0 = -item.d / 2, y1 = item.d / 2;
+  if ('seats' in item) for (const s of seatsOf(item)) { const h = item.kind === 'chair' ? item.w / 2 : 0.225; x0 = Math.min(x0, s.x - h); x1 = Math.max(x1, s.x + h); y0 = Math.min(y0, s.y - h); y1 = Math.max(y1, s.y + h); }
+  return { x0, x1, y0, y1 };
+}
+// The floors of the level an array stands on (their outlines, model axes), when the page has a model:
+// every member must stand over them as well, so nothing is placed outside the building (setFloorsOf).
+let floorsOf = null;
+export const setFloorsOf = (fn) => { floorsOf = fn; };
+// its footprint, grown by g, sampled every 0.2 m or closer: each sample passing test
+function footprintIn(item, p, g, test) {
+  const [ux, uy] = item.box.u;
+  let { x0, x1, y0, y1 } = footprintOf(item);
+  x0 -= g; x1 += g; y0 -= g; y1 += g;
+  const over = (a, c) => test([p[0] + a * ux - c * uy, p[1] + a * uy + c * ux]);
+  const nx = Math.max(1, Math.ceil((x1 - x0) / 0.2)), ny = Math.max(1, Math.ceil((y1 - y0) / 0.2));
+  for (let i = 0; i <= nx; i++) { const a = x0 + ((x1 - x0) * i) / nx; if (!over(a, y0) || !over(a, y1)) return false; }
+  for (let j = 1; j < ny; j++) { const c = y0 + ((y1 - y0) * j) / ny; if (!over(x0, c) || !over(x1, c)) return false; }
+  return over(0, 0);
+}
+export function kept(item, p) {
+  const P = item.confine?.polys, S = item.confine?.shape, F = floorsOf?.(item.z);
+  if (F && !footprintIn(item, p, 0, (q) => F.some((poly) => insidePoly(poly, q)))) return false;
+  if (!P?.length && !S) return true;
+  return footprintIn(item, p, Math.max(0, item.buffer || 0), (q) => (S ? insideShape(S, q) : P.some((poly) => insidePoly(poly, q))));
+}
+export const countOf = (light) => fittings(light).length;
+
+// Arrays that may not overlap share a layer: lights overhead (ceiling and suspended), and things on the
+// floor (furniture and floor lamps).
+export const layerOf = (it) => ('seats' in it || it.type === 'floor' ? 'floor' : 'ceiling');
+// Each kept member's footprint as a rectangle (its corners, model coordinates).
+export function memberRects(item) {
+  const f = footprintOf(item), [ux, uy] = item.box.u;
+  return fittings(item).map((p) => [[f.x0, f.y0], [f.x1, f.y0], [f.x1, f.y1], [f.x0, f.y1]].map(([a, c]) => [p[0] + a * ux - c * uy, p[1] + a * uy + c * ux]));
+}
+// Two convex outlines overlap (no line between them separates them; touching is not overlapping).
+export function convexOverlap(A, B) {
+  for (const P of [A, B]) for (let i = 0; i < P.length; i++) {
+    const a = P[i], b = P[(i + 1) % P.length], n = [a[1] - b[1], b[0] - a[0]];
+    const pa = A.map((q) => q[0] * n[0] + q[1] * n[1]), pb = B.map((q) => q[0] * n[0] + q[1] * n[1]), eps = 1e-6 * Math.hypot(n[0], n[1]);
+    if (Math.max(...pa) <= Math.min(...pb) + eps || Math.max(...pb) <= Math.min(...pa) + eps) return false;
+  }
+  return true;
+}
+// How many of a's members overlap one of b's.
+export function overlapCount(a, b) {
+  const box = (R) => R.map((P) => [Math.min(...P.map((q) => q[0])), Math.min(...P.map((q) => q[1])), Math.max(...P.map((q) => q[0])), Math.max(...P.map((q) => q[1]))]);
+  const RA = memberRects(a), RB = memberRects(b), BA = box(RA), BB = box(RB);
+  let n = 0;
+  RA.forEach((P, i) => { const p = BA[i]; if (RB.some((Q, j) => { const q = BB[j]; return p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3] && convexOverlap(P, Q); })) n++; });
+  return n;
+}
+
+// The heat drawn in, by zone: people (W, at their activity) and lights (W), for the zone summary.
+export function heatByZone(state, model, peopleOf) {
+  const out = {};
+  const add = (z, k, w) => { if (!z) return; (out[z] ||= { people: 0, count: 0, lights: 0 })[k] += w; };
+  for (const c of state.crowds) for (const p of peopleOf(c).people) { add(p.zone, 'people', wattsOf(c.activity)); add(p.zone, 'count', 1); }
+  for (const L of state.lights) {
+    const floors = floorsAt(model, L.z);
+    for (const q of fittings(L)) add(floors.find((f) => insidePoly(f.poly, q))?.zone, 'lights', L.watts);
+  }
+  return out;
+}
+
+// Line segments (as drawn with Chain off) joined into one closed outline, or null when they do not
+// close a single loop. Ends closer than tol are one point.
+export function loopOf(segs, tol = 0.05) {
+  const pts = [], key = (p) => { let i = pts.findIndex((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < tol); if (i < 0) { pts.push(p); i = pts.length - 1; } return i; };
+  const adj = new Map();
+  for (const [a, b] of segs) {
+    const i = key(a), j = key(b);
+    if (i === j) continue;
+    for (const [x, y] of [[i, j], [j, i]]) { if (!adj.has(x)) adj.set(x, []); adj.get(x).push(y); }
+  }
+  if (adj.size < 3 || [...adj.values()].some((v) => v.length !== 2)) return null;
+  const start = adj.keys().next().value, ring = [start];
+  let prev = null, cur = start;
+  for (;;) {
+    const nx = adj.get(cur).find((k) => k !== prev);
+    if (nx === start) break;
+    if (ring.includes(nx)) return null;
+    ring.push(nx); prev = cur; cur = nx;
+  }
+  return ring.length === adj.size ? ring.map((i) => [...pts[i]]) : null;
+}

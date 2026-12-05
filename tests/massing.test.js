@@ -633,3 +633,17 @@ test('a window of an array taken out and put back; an array made separate window
   assert.equal(m.openings.length, made);
   assert.equal(count(), n0 - 1, 'every window still there but the one taken out, each its own');
 });
+
+test('a zone\'s peak people typed as a number, per m2 or m2 per person: EnergyPlus given that method', async () => {
+  const { edit, setZoneSetting, zoneSettings } = await import('../src/model/edit.js');
+  const ep = massingEpJSON(massing0()), zone = 'Floor1_0', A = importEpJSON(ep).zones[zone].floorArea.value;
+  edit(ep, (tx) => setZoneSetting(tx, zone, 'peopleCount', 12));
+  assert.equal(zoneSettings(ep, zone).peopleMethod, 'People');
+  near(importEpJSON(ep).zones[zone].people.density.value * A, 12);
+  edit(ep, (tx) => setZoneSetting(tx, zone, 'areaPerPerson', 10));
+  assert.equal(zoneSettings(ep, zone).peopleMethod, 'Area/Person');
+  near(importEpJSON(ep).zones[zone].people.density.value, 0.1);
+  edit(ep, (tx) => setZoneSetting(tx, zone, 'peoplePerArea', 0.05));
+  const p = Object.values(ep.People).find((o) => o.zone_or_zonelist_or_space_or_spacelist_name === zone);
+  assert.deepEqual([p.number_of_people_calculation_method, p.people_per_floor_area, p.number_of_people, p.floor_area_per_person], ['People/Area', 0.05, undefined, undefined]);
+});

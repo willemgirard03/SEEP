@@ -321,7 +321,7 @@ export class View3D {
   constructor(container, { onSelect = () => {} } = {}) {
     this.container = container;
     this.onSelect = onSelect;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true }); // stencil: people and lights drawn over the cuts (occupancy3d.js)
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.localClippingEnabled = true;
     this.renderer.shadowMap.enabled = true;
@@ -1362,7 +1362,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     const cut = bounds(found.polys.flatMap((p) => p.vertices)).min[2] + 1.5;
     if (cut < this.zRange[1]) this.sections.planAt(cut - this.origin[2]);
     this.select(name);
-    this.frame(zone ? zone.surfaces.map((n) => this.model.surfaces[n]) : found.polys, new THREE.Vector3(-0.45, -0.8, 1.4));
+    this.frame(zone ? zone.surfaces.map((n) => this.model.surfaces[n]) : found.polys, this.fromNorth(new THREE.Vector3(-0.45, -0.8, 1.4)));
   }
 
   // The camera turned about the vertical through its target, by degrees anticlockwise seen from above.
@@ -1373,9 +1373,13 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     this.controls.update();
   }
 
-  // Points the camera at a set of polygons (the whole building by default), from the south-west.
+  // A direction given as if the north chosen on the view cube (the building's by default) were +y,
+  // turned into the model's axes.
+  fromNorth(v) { return v.clone().applyAxisAngle(new THREE.Vector3(0, 0, 1), THREE.MathUtils.degToRad(this.cube?.norths?.[this.cube.northUp || 'true'] ?? 0)); }
+  // Points the camera at a set of polygons (the whole building by default), from the south-west of that
+  // north unless a direction is given (model axes).
   // The whole building also takes in what is drawn on the ground around it (the wind rose).
-  frame(polys = this.surfaces, from = new THREE.Vector3(-0.55, -1, 0.75)) {
+  frame(polys = this.surfaces, from = this.fromNorth(new THREE.Vector3(-0.55, -1, 0.75))) {
     let b = bounds(polys.flatMap((p) => p.vertices));
     if (!Number.isFinite(b.min[0])) b = { min: [-8, -8, 0], max: [8, 8, 3.5] }; // nothing modelled yet
     const centre = new THREE.Vector3(...[0, 1, 2].map((i) => (b.min[i] + b.max[i]) / 2 - this.origin[i]));

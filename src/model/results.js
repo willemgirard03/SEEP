@@ -12,7 +12,7 @@ const WANTED = [
   'Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air Relative Humidity',
   'Zone Ventilation Total Heat Loss Energy', 'Zone Ventilation Total Heat Gain Energy',
   'AFN Zone Ventilation Air Change Rate', 'AFN Surface Venting Window or Door Opening Factor',
-  'Surface Inside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Air CO2 Concentration',
+  'Surface Inside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration',
 ];
 export const keepZoneResults = (key, variable) => WANTED.includes(variable);
 
@@ -72,6 +72,8 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
       w: hourly(eso, 'Zone Air Humidity Ratio', name, hours),
       rh: hourly(eso, 'Zone Air Relative Humidity', name, hours),
       co2: hourly(eso, 'Zone Air CO2 Concentration', name, hours),
+      // system-less reruns: the area-rate tracer (1 = the zone receives exactly ASHRAE's Ra x area)
+      tracer: hourly(eso, 'Zone Air Generic Air Contaminant Concentration', name, hours),
       // Ventilation ran in an hour if it moved any heat (simple airflow) or air (airflow network).
       vent: loss || gain || ach ? t.map((_, i) => (loss?.[i] || 0) + (gain?.[i] || 0) + (ach?.[i] || 0) > 0) : null,
     };
@@ -103,6 +105,7 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
         w: stepped(eso, 'Zone Air Humidity Ratio', name, hours, per),
         rh: stepped(eso, 'Zone Air Relative Humidity', name, hours, per),
         co2: stepped(eso, 'Zone Air CO2 Concentration', name, hours, per),
+        tracer: stepped(eso, 'Zone Air Generic Air Contaminant Concentration', name, hours, per),
         vent: loss || gain || ach ? t.map((_, i) => (loss?.[i] || 0) + (gain?.[i] || 0) + (ach?.[i] || 0) > 0) : null,
       };
     }
@@ -189,6 +192,7 @@ export function zoneAtTime(results, zone, H, pressure = 101325) {
     t, w: w ?? (rh !== null ? humidityRatioFromRH(t, rh, pressure) : 0.008),
     vent: z.vent || f?.vent ? meanAt(results, z.vent, f?.vent, H) : null,
     co2: z.co2 || f?.co2 ? lerpAt(results, z.co2, f?.co2, H) : null,
+    tracer: z.tracer || f?.tracer ? lerpAt(results, z.tracer, f?.tracer, H) : null,
   };
 }
 // How far a window or door was open at moment H (0 to 1), or null if not reported. span (hours): the

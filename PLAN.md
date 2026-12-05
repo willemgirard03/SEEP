@@ -11,6 +11,7 @@ It fills the gap ClimateStudio leaves: ClimateStudio reports zone temperatures a
 - **Audience:** architecture students anywhere. A course that teaches ClimateStudio (starting January) prompted the idea and is a likely first audience, but the tool is not designed for one class.
 - **Primary job:** show how whole-building strategies (atria, double-height spaces, stacks and shafts, cross ventilation) move air through a building, and how those big moves are felt as comfort in the rooms. Particle flows are shown where the big moves happen; window type, position and opening size refine them. Not code compliance.
 - **Not in scope:** annual energy simulation, HVAC, solar gains (for now), validated quantitative CFD. ClimateStudio and OpenFOAM remain the tools for those.
+- **System-less buildings (26 Nov):** the tool is aimed at buildings without mechanical systems, like the 2226 buildings, heated and cooled by people, equipment, lights, the sun and window operation (and ceiling fans). HVAC stays out of scope but is not ruled out. See Designing with people, furniture and loads.
 - **Licen****s****e stance:** works with a ClimateStudio model when one exists, and works fully without ClimateStudio.
 
 ## Requirements
@@ -595,89 +596,223 @@ No ClimateStudio license is available, so validation works only from the two run
 
 **On the laptop, once:** set the Git name and email (`git config --global user.name` / `user.email`, as on the desktop), install the GitHub CLI and sign in (`winget install --id GitHub.cli -e`, then `gh auth login --hostname github.com --git-protocol https --web`), trust the repository folder (`git config --global --add safe.directory "E:/ARCH 540/A2/natural-ventilation-visualizer"`, adjusting the drive letter), run `git pull`, then `%USERPROFILE%\.rhinocode\py39-rh8\python.exe tools\run_alignment.py example02`. The first run copies EnergyPlus to C:; a pass on the laptop also shows how close a third computer comes.
 
-## Milestones and open questions
+## Designing with people, furniture and loads (planned 26 Nov)
 
-Four phases, each ending at a gate the next phase depends on. Phase ends follow the review dates in the schedule below.
+User feedback (26 Nov): the tool shows air moving through empty rooms. To design with it, people need to place the things that make the heat: people, furniture with its equipment, lights, and ceiling fans. They need to see comfort where people actually sit.
 
-&#91;embedded content: roadmap · 4 phases, 3 gates\]
+**Direction: system-less buildings.** The tool narrows to buildings that run without mechanical systems, like the 2226 buildings (Emmenweid 2226 is the bundled example). Rooms are heated and cooled only by people, equipment, lights, the sun through the envelope, and window operation, plus ceiling fans where placed. HVAC is not modelled now, but nothing below should rule it out later.
+- **Consequence for reruns:** ClimateStudio models keep ideal-loads units that supply mechanical outdoor air even when their heating and cooling are off (see Thermal gains, CO2 per zone). A system-less rerun removes them, so windows are the only fresh air. This is to be a visible setting, not a silent change: switching it off turns the units back on.
+- **The rule that runs through it all:** EnergyPlus stays the heat balance; the tool only places the heat. Each kind of load (people, equipment, lights, fan motors) is counted from what the person draws, written to EnergyPlus as the room total its objects expect (People, ElectricEquipment, Lights), and placed by the tool where it is drawn. The room's even correction (METHODS.md section 7) should shrink as more heat is placed.
 
-The results folders replaced the licensed desktop session: ClimateStudio's EnergyPlus input files provide the settings, and its outputs provide the comparison data.
+### 1. Occupancy in zone settings
 
-**Schedule to 10 December.** User reviews on 12 November, 27 November and 3 December set the phase ends, with peer reviews between them.
+- **Occupancy type:** a list from Vancouver Building By-law 2025, Table 3.1.17.1 (Occupant Load). The table gives **area per person (m²)**, so the occupant load is the floor area divided by it. A 25 m² classroom at 1.85 m² per person holds 25 / 1.85 = 13.5, rounded up to **14 people**, not 25 × 1.85.
+  - Rounding up is the tool's assumption; the table does not say how to round.
+  - Other values in the table: offices 9.30, assembly with non-fixed seats and tables 0.95, standing space 0.40, dining 1.20, reading rooms and lounges 1.85, laboratories in schools 4.60, dormitories 4.60.
+  - Clause 3.1.17.1.(1)(c) allows a room designed for fewer people when that is shown. So the count is editable, and the code figure is a starting point (it is a maximum for exits, not a typical day).
+- **What follows from the count:** "seats remaining" for furniture (section 3), and each type's preset configurations (section 2).
+- **Schedules:** the occupancy schedule decides how many of the people are present at the hour shown. Seats are filled at random but repeatably: the same hour always shows the same people.
 
-| Dates | Work | Ends with |
-| --- | --- | --- |
-| 17–26 Oct | Repository setup; Example\_02 `.epJSON` importer (done 20 Oct); EnergyPlus runner and the alignment test on your own computer (GPU, so exact shading; done 20 Oct); 3D view of the imported zones (done 20 Oct) | — |
-| 27 Oct – 11 Nov | Network solver for the whole building, following EnergyPlus's airflow network method (done 20 Oct); the tool writes an airflow-network `.epJSON` and runs EnergyPlus to check it (done 20 Oct); window interpretation, casement default, awning stress test (done 21 Oct); first whole-building particle view from network flows (done 21 Oct) | User review 1 (12 Nov): Example\_02 imported, EnergyPlus alignment shown, airflow paths through the building |
-| 12–26 Nov | 3D grid solver for the big moves (double-height office, stairwell) with particles (first version 21 Oct, whole building, with heat gains); plan and section slices; heat gains from people, lights and equipment; CO2 checked against Example\_02 | User review 2 (27 Nov) |
-| 27 Nov – 2 Dec | Comfort readouts in rooms; model checks; atrium variant of Example\_02 checked against EnergyPlus; fixes from reviews | User review 3 (3 Dec) |
-| 3–10 Dec | Example\_01 as the advanced check; documentation; demo; final fixes | Final deadline (10 Dec) |
-| After 10 Dec | Rhino live sync and write-back, measured occupancy schedules, pressure coefficient export, Carbonfly comparison, possible pilot with the January class | — |
+### 2. People: Add crowd
 
-**Open questions**
+- **Add crowd:** a box drawn in plan opens a pop-up with the number of people (or a density), standing or sitting, the schedule and the activity. People are scattered in the box:
+  - at least 600 mm from any wall;
+  - never overlapping, with a minimum spacing between bodies (Poisson-disk sampling; about 0.6 m between centres for a standing crowd, from the table's 0.40 m² per person standing);
+  - grouped or spread as chosen.
+- **Presets by occupancy type:** parametric layouts that fill a room to its occupant load: classroom rows, seminar U, meeting table, open-plan desk clusters, lecture rows, dining tables, lounge groups. Each has stated assumptions (desk sizes, aisle widths, circulation path clear of doors) shown in its tooltip.
+- **Whole-room occupancy still works:** a room with an occupancy type and no crowds drawn uses a preset, or spreads its people evenly as now.
+- **To EnergyPlus:** the room's people, summed from its crowds and seats, written as its People count. EnergyPlus spreads them evenly, as it always does. The tool keeps their positions for the room air.
+- **In the room air:** each person is a heat source the size of a body (about 0.45 × 0.3 m, 1.2 m tall seated and 1.7 m standing), giving the air EnergyPlus's convective share of their heat (Thermal gains; item 3 of the EnergyPlus switches). Each also breathes CO₂ at head height. This replaces spreading people's heat through the 0.1–1.8 m layer, and is where local warmth and stale air around groups will show.
+- **Metabolism:** activity level in met per crowd (seated quiet, typing, standing, walking), from the ASHRAE 55 / ISO 7730 tables. 1 met = 58.2 W/m², about 104 W for a seated adult (Thermal gains). It drives heat, CO₂ and comfort.
+- **Figures:**
+  - low-poly, with a sitting and a standing pose, and a walking animation for people moving between seats and doors when the schedule changes;
+  - small ambient motions (shifting weight, turning heads, gestures) so a held hour is not frozen.
+  - **Reference needed from you:** a style reference, or a rigged low-poly model you have the rights to. Otherwise the tool builds a simple mannequin itself. A loaded model needs three.js's glTF loader (part of three.js, no new dependency) and a licence check of the model.
+- **Thermal camera view:** people, surfaces and air shown as an infrared camera would.
+  - Skin is about 33–34 °C and clothing about 28–31 °C, so on the cut's legend (typically 19–23 °C) every body saturates. The camera view therefore uses its own fixed range (about 15–37 °C) and an ironbow-style palette, with its own legend, applied to everything shown, not mixed with the air's legend.
+  - Body surface temperatures come from the comfort model (section 6).
 
-- [x] What does Deconstruct CS Energy Model output? Classified geometry only (fourteen categories), not settings or results; and without a license the ClimateStudio components do not compute at all.
-- [x] Which ClimateStudio version produced the runs? 2.2.9338, using EnergyPlus 23.1.0-87ed9199d4.
-- [x] Sensible share of metabolic heat? EnergyPlus calculates it (sensible heat fraction set to autocalculate).
-- [x] Does ClimateStudio model CO2? Yes, always; reporting it is optional (Example\_02 reports it).
-- [x] Which weather file did the runs use? `CAN_BC_Vancouver_Intl_AP_718920_TDY-CWEC2020v2.epw`.
-- [x] Where is sash type stored? Saved in the tool and written back to the Rhino window objects (lower priority).
-- [x] Default sash type? Casement; awning as the stress test.
-- [x] What should the tool answer first? Whole-building strategies (atria, stacks) and their effect on room comfort.
-- [x] Primary validation case? Example\_02, with Example\_01 as the advanced check.
-- [x] Who is it for? Architecture students anywhere; a January ClimateStudio course is a likely first audience.
-- [x] Code license for the public repository? MIT, copyright Willem Girard (chosen 20 Oct at repository setup).
-- [ ] Where EnergyPlus runs for other students (local install or a server); decide after review 1. The dev server's rerun (21 Oct) is the local route, working on any computer with EnergyPlus on an internal drive.
-- [ ] Target student laptops: measure solver speed on the GTX 1660 Ti laptop before choosing grid resolution defaults.
+### 3. Furniture
 
-## Reference library
+- **Add furniture** opens a library as a sidebar on the left of the views, in tiles or full screen. Items are dragged into a plan, or clicked and then placed with a second click.
+- **Items:** desks, meeting tables, classroom tables, benches, lounge seating, counters; and storage (shelving, cabinets), which holds no one.
+- **Seats set the size.** Each item has a number of seats, and the size follows unless overridden. Examples (assumptions, to be checked against a reference):
+  - 1 person: a shallow, narrow desk (about 1200 × 600 mm);
+  - 4 people: two each side, wider and deeper (about 1600 × 1400 mm);
+  - a meeting table grows in length about 600–700 mm a seat.
+- **Edit dimensions:** grips on the item's edges and typed figures. These work as Edit window in 3D did, and that code still exists (`app/winedit.js`, after the facade-windows skill): edge grips, typed figures and a gumball for free items.
+- **Arrays in two dimensions:** as the window arrays (count or spacing, drag to renumber), with a second direction, and handles on the array's box to resize it. Arrays respect walls, the 600 mm clearance where it applies, and door swings.
+- **Seats remaining:** with the room's occupant load set, a counter shows seats placed against the load, so furniture can be laid out until everyone has a seat.
+- **Populating:** once seats are placed, people fill them at random by the schedule (section 1).
+- **In the room air:** at 0.5 m cells, desks and tables are thin plates that the grid cannot hold, so they block no air. Tall, solid pieces (shelving, cabinets, high counters) can mark cells solid. This is the tool's own rule, flagged as such.
 
-Everything this plan relies on, so each claim can be traced. Statements not traceable to a row here come from general knowledge and are marked "unverified" in the text.
+### 4. Equipment
 
-**ClimateStudio documentation**
+- Equipment load is a property of furniture: each desk can carry a computer or other electronics, with a wattage.
+- Drawn as simple objects on the desk surface, giving their heat at desk height.
+- **Equipment load remaining:** as seats remaining, against the zone setting's equipment load.
+- **To EnergyPlus:** the room's total as ElectricEquipment, with EnergyPlus's radiant and latent fractions. The convective share goes to the room air.
 
-| Page | Used for | Read |
-| --- | --- | --- |
-| [Thermal Zone Settings](https://climatestudiodocs.com/docs/thermalZoneSettings.html) | People density, metabolic rate, schedules, natural ventilation methods, AirflowNetwork override, the seven construction types | Yes |
-| [Zone](https://climatestudiodocs.com/docs/thermal_zone.html) | Zone geometry rules (closed solids, touching neighbours) | Yes |
-| [Windows](https://climatestudiodocs.com/docs/thermal_window.html) | Window geometry and ventilation settings (operable fraction, opening temperature) | Yes |
-| [Thermal Model](https://climatestudiodocs.com/docs/thermalModel.html) | Separate thermal model convention | Yes |
-| [Thermal Analysis](https://climatestudiodocs.com/docs/thermalAnalysis.html) | Simulation workflow; listed zone outputs (no CO2) | Yes |
-| [Schedule Editor](https://climatestudiodocs.com/docs/scheduleEditor.html) | 8,760-hour schedules, day schedules, clipboard import | Yes |
-| [Manage Library](https://climatestudiodocs.com/docs/manageLibrary.html) | Templates, materials, constructions; CSV export and import | Yes |
-| [EnergyPlus Simulation Settings](https://climatestudiodocs.com/docs/EnergyPlus.html) | Three airflow modes, timestep, terrain wind correction, ground temperatures | Via research report only |
-| [Results Panel](https://climatestudiodocs.com/docs/results.html) | `.CSR` result files, CSV export | Via research report only |
-| [Grasshopper Workflow Templates](https://climatestudiodocs.com/docs/grasshopperTemplates.html) | Natural Ventilation and Airflow Network Model templates | Via research report only |
-| [Shading](https://climatestudiodocs.com/docs/thermal_shading.html#shading) | Shading objects | Not yet |
-| [Ground and adiabatic boundary conditions](https://climatestudiodocs.com/docs/thermal_boundaryConditions.html) | Ground and adiabatic surfaces | Partly (summary on Thermal Zone Settings) |
+### 5. Lights
 
-**Rhino and Grasshopper files**
+- **Lighting load remaining:** the zone setting's total lighting load (W or W/m²) against the lights placed, as with seats.
+- **Each light has a wattage**, as people have a metabolism. Each has default sizes, can be resized, and has 2D arrays.
+- **Variants:**
+  - ceiling (recessed or surface);
+  - suspended (a height below the ceiling);
+  - floor lamps (on the floor, a head height).
+- **To EnergyPlus:** the room's total as Lights, with its return-air, radiant and visible fractions. The convective share is placed at the fitting's height in the room air.
 
-| File | Contents | Used for |
-| --- | --- | --- |
-| CS\_Building\_Model.3dm | 47 zone solids on `CS::<Floor>::<Zone>` layers, 85 glazing planes, ground, topography, shading | Test building; geometry and layer conventions |
-| CS\_Simulation.gh | Full ClimateStudio thermal pipeline: CS Intersector, CS Energy Zone, CS Window, Internal Window, CS Boundary Object, CS Model Maker, Deconstruct CS Energy Model; natural ventilation and HVAC settings as JSON | Pipeline to replicate; source of settings |
-| Assemblies.gh | Get CS Material, Construct CS Layer, Construct CS Construction | Manual construction workflow to mirror |
+### 6. Comfort
 
-**Other**
+- **Measured where people are:** at each person, or at points on a cut, from the room air's local air temperature and air speed, and EnergyPlus's mean radiant temperature and humidity. The MRT is the zone's mean until a local MRT exists, and the readout says so.
+- **Metrics:**
+  - PMV/PPD (ISO 7730, ASHRAE 55), with the met and clo of each crowd. Clo by season or schedule: about 0.5 summer, 1.0 winter.
+  - The ASHRAE 55 elevated air speed method (SET): still air underestimates comfort when air moves, and air speed is what natural ventilation and fans change.
+  - Optionally, the ASHRAE 55 adaptive model for naturally ventilated buildings, which fits system-less buildings.
+- **EnergyPlus counterpart:** EnergyPlus computes zone PMV (Fanger) and SET (Pierce two-node) from the People object's met, clo and an air speed. The tool's local figures should be checkable against EnergyPlus's zone figures with the same inputs: a switch, by the EnergyPlus-versus-own rule.
+- **Sources to read before building:** ASHRAE 55 (its normative PMV and SET code) and ISO 7730.
 
-| Item | Used for |
-| --- | --- |
-| deep-research-report.md (ChatGPT deep research, October 2026) | ClimateStudio internals with confidence labels; confirms the three airflow modes and that most internals are not public |
-| [EnergyPlus airflow reference](https://bigladdersoftware.com/epx/docs/22-1/input-output-reference/group-airflow.html) and [airflow network reference](https://bigladdersoftware.com/epx/docs/22-1/input-output-reference/group-airflow-network.html) | Equations behind ClimateStudio's ventilation modes (via research report) |
-| [McNeel Discourse: window does not fit into any parent surface](https://discourse.mcneel.com/t/window-4-does-not-fit-into-any-parent-surface/150302) | Example window-parenting error (via research report) |
-| [MDPI Atmosphere 9(3):113](https://www.mdpi.com/2073-4433/9/3/113) | Pressure coefficients from wind and context; airflow network concept |
-| [Section airflow prototype](https://claude.ai/artifact/V7BKiPBqGzpKDNRDRbCRME) | Phase 1 solver and renderer |
-| Fast Fluid Dynamics papers (Zuo and Chen), FluidX3D, Carbonfly, Eddy3D | Solver approach and validation tools, found by web search earlier in this project |
-| Jin, Zuo and Chen (2012), Improvements of fast fluid dynamics for simulating air flow in buildings, Numerical Heat Transfer B 62(6) (PDF supplied, read 13 Nov 2026) | The three-step FFD scheme, staggered grid, no-slip walls, numerical viscosity in place of a turbulence model; its benchmark cases (Wang and Chen 2009) for validation |
-| Modelica Buildings library, Buildings/Resources/src/FastFluidDynamics (github.com/lbl-srg/modelica-buildings), read 13 Nov 2026 | Chen's zero-equation turbulence model as implemented: constant 0.03874, wall distance, implicit diffusion, Pr_t 0.9 |
-| Chen and Xu (1998), A zero-equation turbulence model for indoor airflow simulation, Energy and Buildings 28(2) | Original of the turbulence model (not read; formula verified in the code above) |
-| METHODS.md (this repository) | The list of every method the simulation uses, with its source and validation status; kept up to date with the code |
-| Carbonfly repository (github.com/RWTH-E3D/carbonfly), read directly | CO2 generation table, breathing defaults, air quality bands, Maas window formula, EN 1991-1-4 pressure coefficients; CO2 validation reference |
-| Persily and de Jonge (2017), Carbon dioxide generation rates for building occupants, Indoor Air 27(5) | Original source of the CO2 generation table (cited by Carbonfly; not yet read directly) |
-| CS\_Results.zip (Willem\_Girard\_CS\_V3 results folder) | ClimateStudio's full EnergyPlus input (.idf, .epJSON) and hourly outputs (.eso) for a simple-airflow run; source of the Findings section |
-| EnergyPlus repository (github.com/NatLabRockies/EnergyPlus) and documentation (energyplus.readthedocs.io) | The reference engine: input objects, equations, Python API; BSD-3-like license |
-| ASHRAE Global Occupant Behavior Database (ashraeobdatabase.com), obplatform package, data.zip (studies 8 and 9) | Measured occupancy, window and lighting behaviour; API for querying studies |
-| Example\_02.zip (2226\_Emmenweid: .3dm, .gh and results folder) | Lighter validation case (12 zones) with hourly CO2 results |
-| Vancouver weather files: TDY-CWEC2020v2 (matches both runs), CWEC2020v2, TMYx 2004–2018, morphed SSP5-8.5 2040s/2050s/2060s | Weather input for EnergyPlus runs; the morphed files allow future-climate comparisons |
-| Scripts written in this chat: cs\_desktop\_kit (component dump, object probe, EnergyPlus capture and input summarizer), compare\_eso.py | Inspecting ClimateStudio Grasshopper components; summarizing .idf/.epJSON files; comparing two EnergyPlus runs output by output |
+### 7. Ceiling fans
+
+- **Placing:** fans placed and arrayed like lights, each with a diameter, a mounting height and a speed setting (air delivered, and motor watts, from the fan's rating).
+- **In the room air:** realistic as a momentum source, not as blades. CFD practice for fans and diffusers that are too small to model is a disc of cells that pushes the air (an actuator disc), sized so the air through it matches the fan's rated flow. At 0.5 m cells a 1.3 m fan is 2–3 cells across, enough for:
+  - the downdraft column;
+  - its spread across the floor;
+  - the return up the walls;
+  - the higher air speeds that comfort (section 6) needs.
+
+  It cannot show blade swirl or the profile just under the fan. 0.25 m cells near fans would help, and the numerical smearing (METHODS.md) widens the jet.
+- **Sources:** published actuator-disc and momentum-source studies of ceiling fans, to be found and read; none cited yet.
+- **To EnergyPlus:** the motor's watts as equipment heat. EnergyPlus's well-mixed rooms have no air speed, so a fan's cooling shows only in the tool's comfort figures and in EnergyPlus's comfort outputs when given an air speed.
+
+### 8. Fresh air without systems (discussed 26 Nov)
+
+**Templates from ASHRAE (read 26 Nov).** The user supplied two ASHRAE documents (kept outside the repository):
+- **ASHRAE 62.1-2013 with Addendum p (2015), Table 6.2.2.1 (Minimum Ventilation Rates in Breathing Zone).** Each occupancy category gives:
+  - a people outdoor-air rate Rp (L/s per person);
+  - an area outdoor-air rate Ra (L/s per m²);
+  - a default occupant density (people per 100 m²);
+  - an air class.
+
+  Examples: office space 2.5 / 0.3 / 5 per 100 m² / class 1; conference/meeting 2.5 / 0.3 / 50; classrooms (age 9 plus) 5 / 0.6 / 35; lecture classroom 3.8 / 0.3 / 65; corridors – / 0.3 / – . These become the occupancy presets, with the source shown.
+- **ASHRAE 55-2010 with Addendum g, Table 5.2.1.2 (Metabolic Rates for Typical Tasks)**, from the ASHRAE Handbook – Fundamentals. Examples: seated quiet 1.0 met, typing 1.1, standing relaxed 1.2, walking about 1.7, filing standing 1.4. These become the activity presets for people (section 2).
+  - The standard's rules carry over: groups with different activities are not averaged into one rate; a person's activities may be time-averaged over an hour or less; PMV does not apply above 2.0 met.
+- **ASTM D6245** (CO₂ as an indicator of ventilation) is not available, so it is not used.
+
+**Two head counts, two purposes.** Vancouver's Table 3.1.17.1 gives the most people a room may hold, for exits. ASHRAE 62.1 gives a default design density, for ventilation. Offices differ by about two times: Vancouver gives 9.30 m² per person, about 10.8 per 100 m², against ASHRAE's 5 per 100 m². The tool shows both; which one sets the default count is an open question below.
+
+**Fresh air.** EnergyPlus, not the tool, decides when windows and doors open. The control program runs each timestep (as the gradual opening does now).
+
+1. **People's share by CO₂.**
+   - Windows open in proportion to how far the room's CO₂ is above its limit. Rooms without windows open their doors the same way.
+   - Each room's limit comes from its ASHRAE rate and design head count by the steady-state balance: outdoor CO₂ + people × CO₂ per person ÷ (Rp × people + Ra × area). This is a standard mass balance; it does not replace the standard. ASHRAE 62.1 names CO₂ sensors among the ways to reset ventilation to the number of people present (Addendum p, Section 6.2.7.1).
+   - EnergyPlus already carries CO₂ between rooms through every door and crack. So air from a stale room does not lower a room's CO₂, and opening a door to it does not count as fresh air.
+2. **The floor-area share (Ra × area), by a second tracer.** CO₂ cannot see it: people do not make it.
+   - ASHRAE requires it whenever the room is in occupied mode, even with CO₂ control (Addendum p, Section 6.2.7.1.2). Note H would let it fall to zero when occupancy sensors show the room empty, but Vancouver excludes both that exception and Note H (VBBL 6.3.1.1.(2)(a)). So in Vancouver it applies through all occupied hours.
+   - **The tracer (agreed 26 Nov):** EnergyPlus's generic contaminant, given off in each room at a rate in proportion to its floor area. The rate is scaled so that a room receiving exactly Ra × area of outdoor air settles at a level of 1.0.
+     - This is ASHRAE's rate put in a form a controller can act on each timestep. It is not a prediction of real pollutant levels, and it is shown as "share of ASHRAE's area rate met", never as a concentration.
+     - Like CO₂, it travels between rooms with the air, so air from a stale room does not count as fresh.
+     - It lags changes as CO₂ does; in steady state it equals the outdoor-air check below.
+   - Windows (and doors of rooms without windows) open when either tracer is over its limit.
+   - **Check:** each room's actual outdoor air from the network's flows, against Ra × area. Air arriving through other rooms counts only by its share of outdoor air.
+3. **Exhaust where a code expects it.** Toilets (and other air class 2 or 3 rooms, such as kitchens) get a small exhaust fan. Its air is replaced through cracks and doors from neighbouring rooms, so air flows into toilets, not out. ASHRAE's air classes say the same: class 2 air may not be moved into class 1 rooms.
+   - EnergyPlus models this in its airflow network (`AirflowNetwork:MultiZone:Component:ZoneExhaustFan` with `Fan:ZoneExhaust`). The tool's network adds the same fixed outflow.
+   - The rates come from ASHRAE 62.1's exhaust table (Table 6.5), which is **not in the supplied addendum**. Until it is supplied, the rates are editable figures, not presets.
+4. **No mechanical supply in system-less buildings.** The ideal-loads units (mechanical outdoor air at outdoor temperature, heat recovery off) are removed in system-less reruns.
+   - Mechanical supply returns only as a future option. It would be balanced supply and exhaust with heat recovery (an HRV or ERV), modelled with EnergyPlus's ideal-loads outdoor air with heat recovery on (its sensible and latent effectiveness fields).
+   - Supply without heat recovery would bring cold outdoor air straight in during winter, so the tool would not offer it alone.
+
+**Vancouver's ventilation requirements (VBBL 2025, Book I, Section 6.3, supplied 26 Nov):**
+- **Three routes to outdoor air** (6.3.1.1.(2)): ASHRAE 62's Ventilation Rate Procedure (Section 6.2, without the 6.2.7.1.2 exception and Note H), its Indoor Air Quality Procedure (6.3), or its **Natural Ventilation Procedure (6.4)**, not for residential occupancies. A system-less building takes the third route.
+  - Section 6.4 of ASHRAE 62.1 is not in the documents supplied. From memory, and to be checked against the text, it sets geometric rules: an opening area as a share of the floor area, a maximum distance from openings, and rooms without windows ventilated through permanently unobstructed openings to an adjoining room. If that is right, doors that close would not count, and the tool should check those rules as well as simulate.
+- **Exhaust** by ASHRAE 62.1 Section 6.5 (6.3.1.1.(3)): toilets need it.
+- **Makeup air** (6.3.2.8): an exhaust system needs provision for makeup air. Air brought straight from outdoors into occupied rooms in winter must be tempered. Makeup drawn from neighbouring rooms, as planned for toilets, is not air straight from outdoors.
+- **Filters:** the "Cleaning Devices" article in 6.3.2 requires the required ventilation to come through a system with MERV 13 filtration (ASHRAE 52.2) before outdoor air enters occupied spaces. Windows cannot filter. How the City applies this to the Natural Ventilation Procedure cannot be told from the excerpt; it is an open question.
+- **HRVs** of 25–200 L/s follow Subsection 9.32.3 (6.3.1.4).
+
+**Compute time.** Not noticeable:
+- EnergyPlus's CO₂ balance is one more number per room per timestep, and the control program a few lines per room.
+- The tool's room air already carries CO₂, so no new field is needed there.
+- The outdoor-air check is a balance over the network's rooms, taking microseconds.
+- An exhaust fan is one more fixed flow, in the network and on the grid's faces.
+
+### Demo draft (built 26 Nov)
+
+Drawing tools only, for showing the idea; nothing here is written to EnergyPlus or given to the room air yet, and the pop-ups say so. The steps below still stand; this draft is a head start on parts of steps 2 and 4.
+- **People** (Create ▸ People): a box dragged in a plan is filled with people, 600 mm from the walls and 0.65 m (standing) or 0.85 m (seated) apart, scattered at random but repeatably (Shuffle for another scatter). As many as the room's own density gives for the box, editable. Seated, standing or mixed; activity from ASHRAE 55's metabolic rates, giving each person's heat and the crowd's. Low-poly figures on chairs or standing, with small idle movements; drawn in plans as circles (seated with the chair behind). In 3D they show whole through clipping planes.
+- **Lights** (Create ▸ Light): clicked into a plan; ceiling, suspended (0.7 m below the ceiling, on cables) or floor lamp; wattage, size and a 2D array (number and spacing each way, along the building's axes). Hung under the room's ceiling build-up. Drawn in plans with the luminaire cross.
+- A zone's info lists the people and light wattage drawn in it.
+- **27 Nov, the drawing tools filled in:**
+  - People's boundary: Rectangle (Shift: square), Ellipse (Shift: circle), Lines (Chain on: one outline, closed on the first corner or Enter; off: separate lines, made into a boundary once they close a loop) or Pick walls (a room's walls). Drawn along the plan's right and up, so along world or building north as the plan shows it.
+  - Spread (gathered at the middle to throughout) and Seed (another arrangement); Shuffle picks a seed.
+  - Selected in a plan: grips on the outline (corners, edges, a polygon's points), a gumball (arrows along the plan's axes, a square for a free move, a round grip to turn it; 50 mm and 5° steps, 15° with Shift).
+  - Lights: a click places one, a box dragged makes an array. Each way it is set out as a window array is (the facade-windows skill): by Number (spread evenly over the box) or by Spacing (as many as fit), justified Start, Centre or End. Bracketed like a window array: a dotted line, ticks, `6 lights` and `@ 1800 mm`, each dragged along it (the number adds or takes away fittings at the same spacing; the spacing widens or closes them) or clicked and typed (a number sets it out by number, a spacing by spacing). The array holds at its justification as it changes, and its gumball stands there. Edge grips stretch the box.
+  - (28 Nov) People's boundary settings are a bar at the top of the active view, as Wall's and Roof's; the number of people in the pop-up is dragged left or right (one undo step a slide).
+  - (28 Nov, later) Light arrays: one Set out for both ways; a length grip at each end of each bracket (the other end held) in place of the box's edge grips; the box drawn only while selected, a fitting picked to select the array; a fitting dragged sets the spacing as a window of an array sets its pitch (the length kept), and wins over the plan's box selection. Gumballs (arrays and crowds) are the floor gumball used for storeys, along the array's or boundary's own axes; clicking an arrow types a move, the arc a turn. People: a Centre toggle draws a rectangle or ellipse from its middle (two clicks).
+  - (28 Nov, third round) People: Lines and Pick walls gather loose lines together (Pick walls lights the wall surface under the pointer and puts a line on it; clicked again, takes it off; it never closes a boundary by itself). Enter makes the boundary of the area the lines enclose (`regionOf`: ends joined within 5 cm, lines split where they cross, lines left hanging and lines across the area ignored; loops nested alternate in and out, so a loop inside another is a hole, as a floor around a core). Shown filled while drawing. A crowd's boundary and count are drawn only while it is selected; a click on one of its people selects it. Light: a Light bar at the top of the view (type, wattage, set out by spacing or number for the next array). Array grips: the bracket ends' grips are drawn (they were missing), and a corner grip where the brackets meet sets both lengths (the far corner held; Shift: only the way moved most); a fitting dragged sets both spacings at once (Shift: only the way moved most). Confine to zone(s) (the light pop-up): the zones picked in a plan of the array's level keep its fittings, the rest are left out of it; Enter keeps them, Clear gives the whole array back.
+  - Every change is one undo step (Ctrl+Z). Ctrl+C / Ctrl+V: the copy follows the pointer into any plan (any level) until a click places it; Enter or a right click pastes it in place on the level of the plan last pointed at.
+  - In 3D, people and fittings are drawn over the cuts' fills (a second pass through the stencil buffer), and are not cut by clipping planes: each shows whole until all of it lies beyond a plane.
+- Roofs are shown and edited only in the plans of their eave and ridge levels (27 Nov).
+- Kept beside the model in the page: not saved with the model, and gone when another model is opened (`src/model/occupancy.js`, `app/occtools.js`, `app/occupancy3d.js`).
+
+### Next round: libraries, layouts, options and snapshots (agreed 27 Nov)
+
+**What is drawn is not kept in EnergyPlus.** People, furniture and lights are drawn for the room air and counted for EnergyPlus: each zone's totals (people, lighting watts, equipment watts, per area where EnergyPlus wants it) are written to its People, Lights and ElectricEquipment objects at a rerun. The objects themselves live only in the tool's own files.
+
+**People's boundary (built 27 Nov):**
+- **Edit boundary** (the crowd's pop-up): the People tool opens again with the crowd's own lines, including lines that crossed it or were left hanging. A line under the pointer is taken off with Delete; Lines and Pick walls add more; Enter makes the boundary again (one undo step). Esc turns to selecting: click a line (Shift: add), drag a selected line to push or pull it square to itself (the lines meeting its ends stretch with it; 50 mm steps), click it to type a distance (out from the area positive), Delete takes the selected ones off; Lines or Pick walls draw again. Esc again leaves the boundary as it was.
+- **Tab in Pick walls** cycles what a click takes: the wall under the pointer; its run (walls in line with it, through any junction, and around a corner where no other wall meets it: an L is followed, a T stops it); the walls of the zone on the pointer's side.
+
+**Built 27 Nov (furniture round):** Modelling has a Populate group (People, Light, Furniture). The library sidebar opens with Light or Furniture, or with a light or piece of furniture selected: tiles drawn as in plan, a click picks what is placed next (named in the tool's bar), the picked preset's figures below (name, sizes, wattage, seats and sides, spacings), Duplicate, and Delete for a preset made here and unused. Lights and furniture carry a copy of their preset's figures and follow every change to it (one undo step). Furniture: chair, desk and meeting table, with chairs at the seats (one side, two, or four with the ends), arrays as lights', Confine to zone(s), drawn in plan and 3D. Pop-ups: the preset (switch or Duplicate for this one alone), its figures (linked), Edit dimensions (edge grips on one member and its width and depth to type: the preset's sizes). The library lives with the page: kept when another model opens, gone on reload until the project file. Boundary lines snap as Draw wall does (`app/snap.js`, shared with Draw wall). An imported model's plans open with the building's north up.
+
+**Built 27 Nov (later):**
+- **Buffer.** An array confined to zones keeps a member only when its whole footprint (a fitting's or table's outline with its chairs) lies over the zones' floors, at least the buffer in from their edges (the pop-up's Buffer, dragged or typed; a zone's floor pieces count as one floor). A crowd's Buffer replaces Spread: people are held that far in from the boundary, none taken away while they fit. People's 600 mm from walls now ignores the seams between pieces of a zone's floor.
+- **Sidebar:** an array's spacing is its own (pop-up and brackets), so the library no longer shows spacings; new arrays start from the preset's.
+- **Reflected ceiling plans:** each plan is in the view list again as its ceiling plan ("Level 2 ceiling plan"): the drawing halftoned, ceiling and suspended lights drawn and edited there. In a plan those show only while selected; floor lamps, people and furniture stay in the plan.
+- **Filling:** Populate's Full / By schedule. Full shows every seat taken and every crowd whole. By schedule shows, in each zone, round(places x the zone's occupancy schedule at the hour shown) of its places (furniture's seats and crowds' people), the lowest fixed ranks, redrawn as the hour changes. Seats are taken by seated figures (the furniture's own chair). A zone's info gives its places, seats and how many the schedule has there now.
+- **Buffer line:** a selected crowd's or confined array's buffer is drawn as a grey dotted line inside its boundary or zones (`insetLoops`: each edge moved in, corners mitred).
+- **No overlaps:** arrays on one layer (overhead lights; furniture and floor lamps) may not overlap. A drag (ends, corner, a member, the figures, the gumball) stops at the last state that overlapped no more than at its start; a number typed or slid that would overlap is lowered until it does not; other figures, moves and turns that would are refused (a message says so). An array is not placed, nor pasted, where it would overlap another; one already overlapping (drawn before this rule) can only be brought clear, never further in. The pop-up's number and spacing inputs went (they are on the brackets in the view); Set out and the justifications are buttons.
+- **Boundary (28 Nov):** Light and Furniture bars have Box | Boundary. With Boundary the People bar's drawing settings show (titled Boundary) and the array is laid in what is drawn: along its main directions (a box's or ellipse's own; an outline's, the way most of its edges' length runs), its box the boundary's extent, kept within it as Confine to zone(s) keeps one in zones (confine.shape; buffer and buffer line as for zones). The boundary moves and turns with the array, and goes with a copy; a copy confined to zones is freed of them. The pop-up shows Boundary with Clear.
+- **Edit boundary for arrays (28 Nov)** replaces Confine to zone(s): the light's or piece's tool opens set to Boundary with the lines of its boundary (or of its box), to edit as a crowd's (Delete, draw, pick walls, take zones; Esc to select lines); Enter keeps it, the array laid along it again. The pop-up holds only the array's own settings (set out, justification, boundary with Clear and Edit boundary, buffer, totals, Edit in view, Delete); its preset, sizes, wattage and seats are the sidebar's. With a light or piece selected, a tile picked in the sidebar makes it of that preset, and Duplicate gives it the copy.
+- **Drawing boundaries (28 Nov, later):** a rectangle or ellipse by clicks: a corner, then the opposite corner (press and drag still works). 3 point: a corner, the next corner (its first side at any angle), then the far side (with Centre: the middle, the middle of a side, the width). Snap (on by default) snaps every click and drag as Draw wall does, rectangles and ellipses included; off, the pointer (Shift still 45° steps). Plans' Layers has Zone names, on or off, with an opacity figure to drag or type.
+- **Landing page (28 Nov):** the page opens asking where to start: open or drop a model (.epJSON, .idf, .3dm), draw from scratch (a new massing, Draw wall on in its Level 1 plan), or an example (the bundled ones, the example massing, the Rhino example). File offers the same afterwards. Plans open with the building's north up for every model (massings too) unless a plan chooses another. Boundary snapping takes the walls and what is drawn (ends, middles, square onto, on) and lines up only with drawn points, along the plan's right and up as shown; Shift's 45° steps are from them too (snap.js options axes and alignTo; Draw wall keeps its own rules).
+- **3D view (28 Nov):** the legend under it keeps only colour scales (surface colours, CO₂, occupancy, pressure, cut and particle gradients, weather hours, geometry faults); the wind rose's speeds and this hour's wind show in a tip on pointing at a petal or the arrow. Each Labels box in Layers has its own opacity figure (sky, sun, selection preview, wind rose). The sky starts with only the sun, its paths and the compass (hour lines, rings and meridians off). The wind rose starts off; this hour's wind is a gust blowing from a cloud (the cloud the handle, dragged round for direction and in or out for speed), shown with or without the rose (Layers: Wind rose ▸ This hour's wind). Dropdown menus taller or wider than the window are held within it and scroll.
+- **Zone** in boundary drawing (People, Light, Furniture): click zones to take them, Enter makes the boundary the outline of their floors joined (holes kept: the office around its core).
+- Window pop-up: the Opening text read the angle back from the free share of the opening, which a wide sash reaches before its travel ends (100% and 90° shown with the slider at a quarter); it now reads the slider's own amount where one is set.
+- Plans turned to building north keep the view's frame square (its edges were drawn turned).
+- Not done: the project file and autosave; design options; snapshots. Pop-ups live in the 3D view's panel, so with no 3D view showing they do not appear (as before).
+
+**Library sidebar:**
+- Light, and a new Furniture command, open a sidebar on the left of the views with the presets as tiles. Each preset holds its sizes and wattage. Presets are linked, as in the shading tool: changing one changes every placed copy; Duplicate makes a variant. Edit dimensions (a button in the view) gives the selected item's grips and typed figures.
+- Starting presets (the tool's own defaults, editable):
+
+  | Preset | Size | Other |
+  |---|---|---|
+  | Ceiling light | 600 × 600 | 30 W, 1.8 m spacing |
+  | Suspended light | 1200 × 200 | 40 W, 700 mm below the ceiling, 2.4 m spacing |
+  | Floor lamp | Ø 400, 1.6 m tall | 20 W, 3 m spacing |
+  | Chair | 500 × 500 | seat 450 high |
+  | Desk | 1200 × 600, 740 high | 1 seat, 1 side |
+  | Meeting table | 2400 × 1200 | 6 seats, 2 sides |
+- Seats and sides: 1 side (one long side), 2 (both long sides) or 4 (the ends too). A table grows about 700 mm a seat along a side unless sized by hand. Chairs are drawn at the seats.
+- Desk and table arrays work as light arrays: brackets, number or spacing, end and corner grips, a member dragged, Confine to zone(s).
+- **Carrying the library between sessions:** three layers.
+  1. The bundled defaults (the table above), in the repository, so every copy of the tool starts with them.
+  2. Your own presets, kept automatically in the browser's storage (IndexedDB). This is per browser on one computer (each browser profile its own), not per person and not by IP address: the tool has no accounts, and GitHub Pages serves files only, with nowhere to keep anyone's data. A browser keeps it per site, so the local tool and the GitHub Pages copy keep separate libraries, and clearing site data empties it. Libraries that follow a person between computers would need sign-in and a server (for example a small hosted database), a later choice.
+  3. Export library / Import library as a file, for moving to another computer or handing a class a library. A project file (below) also carries copies of the presets it uses, so it opens complete anywhere.
+
+**Target and measured (agreed 28 Nov; replaces the first idea of filling seats):**
+- **Target:** the zone's settings: its people (density × floor area), lighting power and equipment power. The target decides what is seen while configuring: at the hour shown, round(target × the zone's occupancy schedule) people are present (Full: the whole target).
+- **Measured:** what is drawn within the zone's floor (each seat, crowd person and fitting counted in the zone it stands in): its people (places) and lighting watts. The measured loads are what EnergyPlus gets at a rerun, so the drawing does change the simulation. Where nothing of a kind is drawn in a zone, measured is its target, and its pop-up says that no such loads are modelled.
+- **Remaining:** a zone's pop-up shows target, measured and the difference; a light's, piece's or crowd's pop-up shows the same for the zone(s) it stands in.
+- **Who sits where:** of the people present, places are taken seats first (each piece of furniture filling whole before the next: a meeting table is in use or not; desks one by one), then crowds' places, each in a fixed random order, so the same hour shows the same people and none move as more arrive. More present than places: the rest are unplaced (their heat spread evenly in the room air). More places than present at the target: spare seats, shown.
+- **To EnergyPlus:** a zone with people drawn gets its People object(s) set to that count (the schedule and activity kept); with lights drawn, its Lights set to that power. A People or Lights object shared by a zone list cannot be set for one zone: the rerun keeps its target, and the pop-up says so.
+- **Occupancy schedule editor:** the occupancy schedule opens into its own pop-up: each day profile it uses (a weekday, a weekend...) as 24 bars, 0.00–1.00, each pushed or pulled up or down, typed, or slid; Duplicate and New; beside them, the number of people each bar gives at the zone's target and at its measured count.
+  - *Built (28 Nov – 3 Dec):* in the zone pop-up and the Zones window, under the schedule picker (no pop-up of its own); the bars fill the width, the pop-up resizes; the hour picked darker with a dot.
+  - *Stage 1, built 3 Dec:* a week strip (Sunday to Saturday and holidays, each with its profile drawn small) for the week schedule the day picked falls in; the chosen day's profile as the bars; **Applies to** ticks: ticking a day gives it this profile, unticking gives it a copy of its own; a profile no week uses any more is taken out.
+  - *Stage 2, built 4 Dec (src/model/schedrules.js, app/schededit.js):* the schedule is the tool's own rules, written as EnergyPlus's Schedule:Year, Week:Daily and Day:Hourly at every change and read back from them for a model opened (one rule per profile and period, joined; the profile on most days the default). Cards, highest first: a profile and either *Repeats* (day circles, every N weeks counted from the week of its From date, From and To; a range may run across the new year) or an *event* (dates picked on the calendar: a click a day, a drag a run). A higher card takes the days it shares with those below; each card says on how many days it applies and how many a card above covers ("never applies" when none); the Default card, last, takes the rest. New events go to the top, new rules under the events; cards reorder by their grip. The year calendar (a column a week) colours each day by its profile; for the chosen card, days outside its dates faint, days it takes outlined, days a card above takes from it hatched; dragging sets From and To. Rules are kept in the model as the tool's own object type (NVV:ScheduleRules), so they undo with it, and are stripped from exports and runs (export-epjson.js stripToolData).
+  - *4 Dec, after review:* the cards are called *schedules* (+ Schedule, + Event) and are named: a name typed, else one suggested from the days (Weekdays, Weekends, Saturdays, Event; Tab takes it); the Default card renamable too. The year strip is gone: dates are picked on a month calendar that opens from a card (From / to on a repeating schedule, + Dates on an event, each run of dates a chip with ×): two months at a time, each day tinted by the schedule that takes it; the first click opens the range, which follows the pointer until the last day is clicked (Esc starts again); the year is changed there. Schedules read from EnergyPlus get ids from where they came (p0, e0), so a card chosen is found again before it is first edited.
+  - *5 Dec:* the words: a *schedule* is what a zone's people, lights or equipment follow (a Schedule:Year); it is made of *calendars* (the cards: when; + Calendar, + Event) each giving a *profile* (a day's 24 hours: how much). The month calendar shows one month (‹ › round the year; Year ‹ ›). Profiles with ClimateStudio's random ids are shown by a name from the schedule using them and its days ("OfficeMedium BLDG_OCC_SCH · Saturdays", those of people, lights and equipment first); a profile's name box renames it everywhere, Name its profiles names them all at once. Lighting and equipment schedules have the same editor, under their pickers in Loads: one editor shows at a time (occupancy at first; Edit schedule on another opens it there), in watts at the target and as drawn.
+  - *Calendar year:* a typical weather year has none of its own (the Vancouver CWEC file's months come from twelve years), so the year is chosen (‹ ›; at first the latest year whose 1 January falls on the RunPeriod's start day) and its weekday written into every RunPeriod's start day; changing it rewrites every schedule kept as rules (events stay on their dates). EnergyPlus's year has 365 days: in a leap year 29 February is left out.
+  - *Special days:* dates EnergyPlus treats as holidays or custom days (RunPeriodControl:SpecialDays) are read as events, and each is written as a period of its own whose every slot names its profile, so the run matches the calendar. Weather-file holidays (when the RunPeriod uses them) are not read yet.

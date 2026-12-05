@@ -21,6 +21,12 @@
        pop                the gumball's centre: a click opens the object's settings
        low                the parent's grips, ranked last (a window's, under its device's) } */
 
+// Edit handles shown or not (the geometry pop-ups' Show edit handles): off, grips, gumballs and typed
+// figures are neither drawn nor taken, so a selection is only looked at.
+let handlesShown = false; // off at first: a selection is looked at until its pop-up turns them on
+export const handlesOn = () => handlesShown;
+export function setHandlesOn(on) { handlesShown = !!on; }
+
 export const AXIS = { x: '#c2412d', y: '#2f8a4e', z: '#2f6fd1' };
 export const CLICK_PX = 3;     // under this much travel a press is a click
 export const HIT_PX = 9;       // a grip is taken this close
@@ -37,7 +43,7 @@ export const line = (x1, y1, x2, y2, o = {}) => `<line${attrs({ x1: n2(x1), y1: 
 export const poly = (pts, o = {}) => `<polygon${attrs({ points: pts.map(p => n2(p[0]) + ',' + n2(p[1])).join(' '), fill: o.fill || 'none', stroke: o.stroke || 'none', 'stroke-width': o.w || 1, opacity: o.op, 'stroke-dasharray': o.dash })}/>`;
 export const path = (pts, o = {}) => `<path${attrs({ d: pts.map((p, i) => (i ? 'L' : 'M') + n2(p[0]) + ',' + n2(p[1])).join(' '), fill: 'none', stroke: o.stroke || 'var(--ink)', 'stroke-width': o.w || 1, 'stroke-dasharray': o.dash, opacity: o.op, 'stroke-linejoin': 'round' })}/>`;
 export const circle = (x, y, r, o = {}) => `<circle${attrs(Object.assign({ cx: n2(x), cy: n2(y), r }, o))}/>`;
-export const text = (x, y, s, o = {}) => `<text${attrs({ x: n2(x), y: n2(y), fill: o.fill || 'var(--ink2)', 'font-size': o.size || 9.5, 'font-family': 'var(--mono)', 'text-anchor': o.anchor || 'start', 'data-edit': o.edit, class: o.edit ? 'editable' : undefined })}>${esc(s)}</text>`;
+export const text = (x, y, s, o = {}) => (o.edit && !handlesShown ? '' : `<text${attrs({ x: n2(x), y: n2(y), fill: o.fill || 'var(--ink2)', 'font-size': o.size || 9.5, 'font-family': 'var(--mono)', 'text-anchor': o.anchor || 'start', 'data-edit': o.edit, class: o.edit ? 'editable' : undefined })}>${esc(s)}</text>`);
 /** an arrowhead with its point at (tx, ty), pointing along unit (ux, uy): `len` long, `half` to each side */
 export const head = (tx, ty, ux, uy, col, len = 10, half = 5) =>
   poly([[tx, ty], [tx - len * ux - half * uy, ty - len * uy + half * ux], [tx - len * ux + half * uy, ty - len * uy - half * ux]], { fill: col, stroke: col, w: .8 });
@@ -54,6 +60,7 @@ export const mm = v => Math.round(v * 1000) + ' mm';
 /* ---------- typed figures ---------- */
 /** a figure on a small opaque backing; with `edit` it is boxed with a dashed line in its own colour, and a click types over it */
 export function label(x, y, s, o = {}) {
+  if (o.edit && !handlesShown) return '';
   const size = o.size || 9, w = String(s).length * size * 0.58 + 6, h = size + 4;
   const x0 = o.anchor === 'start' ? x - 3 : o.anchor === 'end' ? x - w : x - w / 2, col = o.fill || 'var(--glass)';
   return `<rect${attrs({ x: n2(x0), y: n2(y - h + 3.5), width: n2(w), height: n2(h), fill: 'var(--panel)', opacity: o.bg ?? .92, 'data-edit': o.edit, class: o.edit ? 'editable' : undefined,
@@ -83,7 +90,7 @@ export function arrayBracket(pts, horizontal, n, spacing, word, keys = { n: 'a.c
 
 /* ---------- push/pull ---------- */
 /** the square a figure is pushed or pulled by: `panel` fill, `glass` stroke - 9 px for a device's or a window's grip, 10 px for a building's face */
-export const gripMark = (x, y, half = 4.5) => poly([[x - half, y - half], [x + half, y - half], [x + half, y + half], [x - half, y + half]], { fill: 'var(--panel)', stroke: 'var(--glass)', w: half > 4.5 ? 1.6 : 1.5 });
+export const gripMark = (x, y, half = 4.5) => !handlesShown ? '' : poly([[x - half, y - half], [x + half, y - half], [x + half, y + half], [x - half, y + half]], { fill: 'var(--panel)', stroke: 'var(--glass)', w: half > 4.5 ? 1.6 : 1.5 });
 /** a face's grip at its middle, only on a face turned toward the eye (its normal n, the eye e, both in plan: n·e > 0.05) */
 export function faceGrip(grips, P, mid, n, eye, key, from, half = 4.5) {
   if (n[0] * eye[0] + n[1] * eye[1] + (n[2] || 0) * (eye[2] || 0) <= 0.05) return '';
@@ -110,6 +117,7 @@ export function gumball2D(grips, O, axes) {
 }
 /** in a 3D view: an arrow along each model axis as the sheet shows it, always ARROW_PX long; axes = [{ key, from, dir, col }] - an axis seen end on is left out */
 export function gumball3D(grips, O, axes) {
+  if (!handlesShown) return '';
   let g = '';
   for (const a of axes) { const u = unit(a.dir); if (u && Math.hypot(a.dir[0], a.dir[1]) > 1e-6) g += arrowAt(grips, O, u, a.col, a.key, a.from, a.dir); }
   return g + gumCentre(grips, O);
@@ -121,6 +129,7 @@ export function gumball3D(grips, O, axes) {
    the floor; ex, ey its axes in plan; GL the arrows' length in metres -
    2 to 10, a quarter of its smaller side. */
 export function floorGumball(grips, P, C, ex, ey, GL, keys = { x: 'ox', y: 'oy', rot: 'rot' }, from = { x: 0, y: 0, rot: 0 }) {
+  if (!handlesShown) return '';
   const at = (u, v) => P([C[0] + u * ex[0] + v * ey[0], C[1] + u * ex[1] + v * ey[1], C[2]]), o = at(0, 0);
   let g = '';
   const arc = [];
@@ -184,6 +193,7 @@ export function dragOnPlane(pl, v0, v) {
 /* ---------- picking ---------- */
 /** the grip under v: a push/pull grip first, then a turn, then a gumball's arrows and centre, then a parent's (`low`) - the nearest within each */
 export function gripAt(grips, v, r = HIT_PX) {
+  if (!handlesShown) return null;
   const rank = g => g.low ? 3 : g.arrow || g.pop ? 2 : g.rot ? 1 : 0;
   const dist = g => g.arc ? Math.min(...g.arc.slice(1).map((q, k) => segDist(v, g.arc[k], q)))
     : g.plane && g.move ? (inside(g.plane, v) ? 0 : Infinity)

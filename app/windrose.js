@@ -6,7 +6,7 @@ import * as THREE from 'three';
 
 export const SPEED_BANDS = [2, 4, 6, 8, Infinity]; // m/s, upper limits
 export const BAND_COLORS = ['#CFE0F2', '#9CC0E6', '#5F97D3', '#2F6DB5', '#173F73'];
-const WIND_ARROW = '#E0401F';
+const WIND_ARROW = '#6F9CC4'; // this hour's wind: a light blue (the gust's strokes, the cloud's outline)
 
 // Frequencies by direction (16 sectors, wind coming from) and speed band, for some weather hours.
 export function windRoseData(hours) {
@@ -65,7 +65,9 @@ export function windRoseGroup(data, { radius, northAxis = 0, wind = null, ink = 
       }
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      group.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: BAND_COLORS[b], side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false })));
+      const petal = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: BAND_COLORS[b], side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false }));
+      petal.userData.petal = { sector: s, band: b, share: f }; // for the hover tip (import.js)
+      group.add(petal);
       r0 = r1;
     });
   });
@@ -80,9 +82,8 @@ export function windRoseGroup(data, { radius, northAxis = 0, wind = null, ink = 
   return group;
 }
 
-// This hour's wind: an arrow from upwind towards the building, longer for stronger wind, with a
-// handle at its tail to drag it round (direction) and in or out (speed); null for calm. Built on its
-// own so a change of wind redraws only the arrow. The tail sits windTail(...) from the centre.
+// This hour's wind (windArrow, below): built on its own so a change of wind redraws only it. Its tail
+// (the cloud) sits windTail(...) from the centre.
 export const WIND_MAX = 20; // m/s at the arrow's longest
 export function windTail(speed, radius) {
   const reach = radius * 0.9;
@@ -94,17 +95,66 @@ export function windSpeedAt(d, radius) {
   const free = d - radius - radius * 0.9 - radius * 0.15;
   return Math.min(WIND_MAX, Math.max(0, (free / (radius * 1.2)) * WIND_MAX));
 }
+// The cloud the gust blows from: a canvas drawing as a sprite (always facing the view), the handle.
+let cloudTex = null;
+function cloudTexture() {
+  if (cloudTex) return cloudTex;
+  const c = document.createElement('canvas');
+  c.width = 160; c.height = 112;
+  const g = c.getContext('2d');
+  const puffs = [[52, 66, 26], [84, 50, 32], [116, 66, 24], [80, 76, 26]];
+  g.beginPath();
+  for (const [x, y, r] of puffs) { g.moveTo(x + r, y); g.arc(x, y, r, 0, Math.PI * 2); }
+  g.fillStyle = WIND_ARROW; g.fill(); // the outline: the puffs grown
+  g.beginPath();
+  for (const [x, y, r] of puffs) { g.moveTo(x + r - 5, y); g.arc(x, y, r - 5, 0, Math.PI * 2); }
+  g.fillStyle = '#F3F7FB'; g.fill();
+  cloudTex = new THREE.CanvasTexture(c);
+  cloudTex.colorSpace = THREE.SRGBColorSpace;
+  return cloudTex;
+}
+// A flat ribbon along a polyline on the ground plane (z fixed): w wide.
+function ribbon(pts, w, z, material) {
+  const pos = [];
+  const side = (i) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1; return [(-dy / L) * w / 2, (dx / L) * w / 2]; };
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [p, q] = [pts[i], pts[i + 1]], [sx, sy] = side(i), [tx, ty] = side(i + 1);
+    pos.push(p[0] + sx, p[1] + sy, z, p[0] - sx, p[1] - sy, z, q[0] + tx, q[1] + ty, z, p[0] - sx, p[1] - sy, z, q[0] - tx, q[1] - ty, z, q[0] + tx, q[1] + ty, z);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  return new THREE.Mesh(g, material);
+}
+// This hour's wind as a gust: three strokes from the cloud upwind towards the building, the middle the
+// longest, each ending in a curl, longer for stronger wind; the cloud at its tail is the handle (dragged
+// round: the direction; in or out: the speed). Only the cloud when calm.
 export function windArrow(wind, { radius, northAxis = 0 }) {
   if (!wind) return null;
   const a = ((wind.direction - northAxis) * Math.PI) / 180, ux = Math.sin(a), uy = Math.cos(a);
-  const len = windLength(wind.speed, radius), tail = windTail(wind.speed, radius);
-  const start = new THREE.Vector3(ux * tail, uy * tail, radius * 0.05);
+  const len = windLength(wind.speed, radius), tail = windTail(wind.speed, radius), z = radius * 0.05;
   const group = new THREE.Group();
-  if (wind.speed > 0) group.add(new THREE.ArrowHelper(new THREE.Vector3(-ux, -uy, 0), start, len, WIND_ARROW, Math.min(len * 0.35, radius * 0.25), radius * 0.12));
-  const knob = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.045, 20, 14), new THREE.MeshBasicMaterial({ color: WIND_ARROW }));
-  knob.position.copy(start);
+  const d = [-ux, -uy], n = [-d[1], d[0]], at = (t, s) => [ux * tail + d[0] * t + n[0] * s, uy * tail + d[1] * t + n[1] * s];
+  if (wind.speed > 0) {
+    const mat = new THREE.MeshBasicMaterial({ color: WIND_ARROW, side: THREE.DoubleSide, transparent: true, depthWrite: false });
+    const gap = radius * 0.09, w = radius * 0.011, start = radius * 0.22, rc = gap * 0.45;
+    // the outer strokes curl outwards, away from the middle one; the middle one curls towards the
+    // shortest (beyond its end) but smaller, its whole height within the gap between them (2 x 0.38 of it, the rest clear of
+    // both strokes' widths), so however short a light wind makes them none meets another
+    const base = Math.max(0, len - start), lead = radius * 0.06;
+    for (const [s, L, side, r] of [[gap, start + lead + 0.72 * base, 1, rc], [0, start + lead * 1.6 + base, -1, gap * 0.38], [-gap, start + lead * 0.6 + 0.55 * base, -1, rc]]) {
+      const pts = [];
+      for (let t = start; t <= L + 1e-9; t += (L - start) / 12) pts.push(at(t, s));
+      // the curl at its far end, turning back over itself
+      for (let q = 1; q <= 18; q++) { const th = (q / 18) * Math.PI * 1.35; pts.push(at(L + r * Math.sin(th), s + side * r * (1 - Math.cos(th)))); }
+      group.add(ribbon(pts, w, z, mat));
+    }
+  }
+  const knob = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTexture(), transparent: true, depthWrite: false }));
+  knob.scale.set(radius * 0.42, radius * 0.29, 1);
+  knob.position.set(ux * tail, uy * tail, z + radius * 0.06);
   group.add(knob);
   group.userData.windArrow = true;
+  group.userData.wind = { ...wind };
   group.userData.knob = knob;
   return group;
 }

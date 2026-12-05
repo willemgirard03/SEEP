@@ -21,8 +21,8 @@ const GLAZING = [
 ];
 
 // get() -> the massing or null; model() -> the model; zoneExtra(name) -> the zone's settings rows (HTML);
-// onPick(name): a zone picked here.
-export function massingPanel(box, { get, model = () => null, change, zoneExtra = () => '', onPick = () => {} }) {
+// onPick(name): a zone picked here; onRendered(box): it was drawn again (its occupancy schedule editor mounted).
+export function massingPanel(box, { get, model = () => null, change, zoneExtra = () => '', onPick = () => {}, onRendered = () => {} }) {
   let sel = 0, face = 0, allFaces = false, matchGlazing = false, picked = null; // picked: a model zone's name, with no massing
 
   function render() {
@@ -31,7 +31,11 @@ export function massingPanel(box, { get, model = () => null, change, zoneExtra =
     if (box.contains(document.activeElement) && document.activeElement.matches('input, select')) return;
     let h = '<div class="pophd" title="Drag to move"><span class="popttl">Zones</span><span class="popbtns"><button type="button" data-pop="close" title="Close">×</button></span></div><div class="libbody">';
     h += m ? zonesTab(m) : modelZones(mod);
+    // drawn again where it was scrolled to
+    const top = box.querySelector('.libbody')?.scrollTop || 0;
     box.innerHTML = h + '</div>';
+    box.querySelector('.libbody').scrollTop = top;
+    onRendered(box);
   }
 
   const num = (act, f, v, title, min, d = 2) => `<input class="popnum" data-act="${act}" data-f="${f}" data-min="${min}" value="${fmt(v, d)}" title="${esc(title)}">`;

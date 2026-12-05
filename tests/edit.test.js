@@ -254,6 +254,37 @@ test('an imported model: a zone cut by a drawn wall, a corner moved, a level mov
   assert.equal(model.checks.filter((c) => c.level === 'error').length, 0);
 });
 
+test('an imported model: two zones merged into one, and the surfaces of one zone in one plane made one', async () => {
+  const M = await import('../src/model/massing.js');
+  const G = await import('../src/model/editgeo.js');
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { enclosedVolume } = await import('../src/model/geometry.js');
+  const ms = M.massingBlank();
+  for (const [a, b] of [[[0, 0], [10, 0]], [[10, 0], [10, 6]], [[10, 6], [0, 6]], [[0, 6], [0, 0]], [[5, 0], [5, 6]]]) M.addWall(ms, { a, b, base: 0, top: 1 });
+  let model = importEpJSON(M.massingEpJSON(ms));
+  const h = ms.levels[1].z, [A, B] = Object.keys(model.zones);
+  const vol = (m, z) => enclosedVolume(m.zones[z].surfaces.map((n) => m.surfaces[n].vertices));
+  const v0 = vol(model, A) + vol(model, B), wins0 = Object.keys(model.epjson['FenestrationSurface:Detailed'] || {}).length;
+  edit(model.epjson, (tx) => G.mergeZonesIn(tx, model, A, [B]));
+  model = importEpJSON(model.epjson);
+  assert.deepEqual(Object.keys(model.zones), [A], 'one zone left, the one kept');
+  assert.ok(Math.abs(vol(model, A) - v0) < 1e-6, 'its volume both');
+  assert.ok(!Object.values(model.surfaces).some((s) => s.zone && s.adjacentSurface), 'no wall between them left');
+  assert.ok(!Object.values(model.epjson).some((objs) => Object.values(objs || {}).some((o) => o && typeof o === 'object' && Object.values(o).includes(B))), 'nothing names the zone merged');
+  assert.equal(Object.keys(model.epjson['FenestrationSurface:Detailed'] || {}).length, wins0, 'the outside windows all kept');
+  assert.equal(model.checks.filter((c) => c.level === 'error').length, 0);
+  // its two south walls (in line, meeting at x = 5) made one; its floors likewise
+  const south = Object.values(model.surfaces).filter((s) => s.zone === A && s.surfaceType === 'Wall' && s.vertices.every((p) => Math.abs(p[1]) < 1e-6)).map((s) => s.name);
+  assert.equal(south.length, 2);
+  edit(model.epjson, (tx) => G.mergeSurfacesIn(tx, model, south));
+  model = importEpJSON(model.epjson);
+  const south2 = Object.values(model.surfaces).filter((s) => s.zone === A && s.surfaceType === 'Wall' && s.vertices.every((p) => Math.abs(p[1]) < 1e-6));
+  assert.equal(south2.length, 1);
+  assert.ok(Math.abs(south2[0].area - 10 * h) < 1e-6);
+  assert.ok(Math.abs(vol(model, A) - v0) < 1e-6, 'still closed, the same volume');
+  assert.throws(() => edit(model.epjson, (tx) => G.mergeSurfacesIn(tx, model, [south2[0].name, Object.values(model.surfaces).find((s) => s.zone === A && s.surfaceType === 'Floor').name])), /one plane/);
+});
+
 test('levels: a slope makes levels at its foot and head only; a level moved keeps the slopes planes', async () => {
   const { readFileSync } = await import('node:fs');
   const G = await import('../src/model/editgeo.js');

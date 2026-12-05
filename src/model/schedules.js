@@ -6,10 +6,17 @@ const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 export const SUPPORTED_SCHEDULE_TYPES = ['Schedule:Constant', 'Schedule:Year'];
 
-function dayOfYear(month, day) {
+export function dayOfYear(month, day) {
   let n = day - 1;
   for (let m = 0; m < month - 1; m++) n += DAYS_IN_MONTH[m];
   return n;
+}
+
+// The month and day (1-based) of a day of the (non-leap) year, 0-based.
+export function dateOfDay(d) {
+  let m = 0;
+  while (m < 11 && d >= DAYS_IN_MONTH[m]) { d -= DAYS_IN_MONTH[m]; m++; }
+  return [m + 1, d + 1];
 }
 
 export function scheduleType(epjson, name) {
@@ -20,7 +27,7 @@ export function scheduleType(epjson, name) {
 }
 
 // Weekday of 1 January, 0 = Sunday, from the first RunPeriod (EnergyPlus default: Sunday).
-function startWeekday(epjson) {
+export function startWeekday(epjson) {
   const rp = epjson.RunPeriod && Object.values(epjson.RunPeriod)[0];
   const i = rp ? WEEKDAYS.indexOf(String(rp.day_of_week_for_start_day || 'Sunday').toLowerCase()) : 0;
   return i < 0 ? 0 : i;
@@ -30,7 +37,7 @@ const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 
 
 // Day of the year (0-based) of a RunPeriodControl date: "3/10", "March 10", "10 March",
 // "2nd Sunday in March" or "Last Sunday in October". Null if it cannot be read.
-function dateDay(text, first) {
+export function dateDay(text, first) {
   const s = String(text).trim().toLowerCase();
   let m = s.match(/^(\d{1,2})\s*\/\s*(\d{1,2})$/);
   if (m) return dayOfYear(+m[1], +m[2]);
@@ -88,4 +95,22 @@ export function hourlyValues(epjson, name) {
   const dst = daylightSavingDays(epjson);
   if (dst) for (let i = dst[0] * 24; i < Math.min(8759, dst[1] * 24 + 24); i++) out[i] = out[i + 1];
   return out;
+}
+
+// The days of a week schedule, in its own field order: the weekdays, then holidays.
+export const WEEK_KEYS = [...WEEKDAYS, 'holiday'];
+// The weekday of a day of the year (0-based), as EnergyPlus counts them from the RunPeriod's start day.
+export const weekdayOn = (epjson, d) => WEEKDAYS[(startWeekday(epjson) + d) % 7];
+// The week schedule a Schedule:Year uses on a day of the year (0-based): { name, from: [month, day],
+// to: [month, day], count (how many periods the year has) }, or null.
+export function weekOn(epjson, name, d) {
+  const y = epjson['Schedule:Year']?.[name];
+  const w = (y?.schedule_weeks || []).find((x) => d >= dayOfYear(x.start_month, x.start_day) && d <= dayOfYear(x.end_month, x.end_day));
+  return w ? { name: w.schedule_week_name, from: [w.start_month, w.start_day], to: [w.end_month, w.end_day], count: y.schedule_weeks.length } : null;
+}
+// The day profile (Schedule:Day:Hourly name) a Schedule:Year uses on a day of the year (0-based), as
+// hourlyValues reads it; null for a constant schedule or one it cannot read.
+export function dayProfileOn(epjson, name, d) {
+  const w = weekOn(epjson, name, d);
+  return epjson['Schedule:Week:Daily']?.[w?.name]?.[`${weekdayOn(epjson, d)}_schedule_day_name`] ?? null;
 }

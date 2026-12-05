@@ -52,10 +52,10 @@ test('results at a moment: a rerun\'s finer steps where they cover it, the hours
 
 test('AirflowNetwork export: windows open or shut by default; gradual opening by an EMS program; timestep outputs', { skip: existsSync(EMMENWEID) ? false : 'example not here' }, () => {
   const model = importEpJSON(JSON.parse(readFileSync(EMMENWEID, 'utf8')));
-  const plain = toAirflowNetwork(model, { runPeriod: [7, 13, 7, 15] });
+  const plain = toAirflowNetwork(model, { runPeriod: [7, 13, 7, 15], systemLess: false });
   for (const z of Object.values(plain['AirflowNetwork:MultiZone:Zone'])) if (z.ventilation_control_mode === 'Temperature') assert.equal(z.minimum_venting_open_factor, 1, 'no modulation');
   assert.ok(!plain['EnergyManagementSystem:Program']?.AFN_Gradual);
-  const ep = toAirflowNetwork(model, { runPeriod: [7, 13, 7, 15], gradual: true, reporting: 'Timestep', timestepsPerHour: 12 });
+  const ep = toAirflowNetwork(model, { runPeriod: [7, 13, 7, 15], gradual: true, reporting: 'Timestep', timestepsPerHour: 12, systemLess: false });
   const lines = ep['EnergyManagementSystem:Program'].AFN_Gradual.lines.map((l) => l.program_line);
   assert.ok(lines.some((l) => l.includes(`- 25) / ${GRADUAL_BAND}`)), 'opening in proportion to the excess over 25 °C');
   const acts = Object.values(ep['EnergyManagementSystem:Actuator']).filter((a) => a.actuated_component_type === 'AirFlow Network Window/Door Opening');
@@ -69,7 +69,7 @@ test('AirflowNetwork export: windows open or shut by default; gradual opening by
 test('AirflowNetwork export: each zone opens at its own "Windows open above" temperature', { skip: existsSync(EMMENWEID) ? false : 'example not here' }, () => {
   const epjson = JSON.parse(readFileSync(EMMENWEID, 'utf8'));
   for (const v of Object.values(epjson['ZoneVentilation:WindandStackOpenArea'])) if (v.zone_or_space_name === '2F_Office_8') v.minimum_indoor_temperature = 23;
-  const model = importEpJSON(epjson), ep = toAirflowNetwork(model, { gradual: true });
+  const model = importEpJSON(epjson), ep = toAirflowNetwork(model, { gradual: true, systemLess: false });
   const zone = (n) => Object.values(ep['AirflowNetwork:MultiZone:Zone']).find((z) => z.zone_name === n);
   const setpoint = (n) => ep['Schedule:Constant'][zone(n).ventilation_control_zone_temperature_setpoint_schedule_name].hourly_value;
   assert.equal(setpoint('2F_Office_8'), 23);

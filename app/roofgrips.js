@@ -5,7 +5,7 @@
 // 10 mm steps. Let go, the roof is made again (roofMove, roofMoveEdge) and the zones under it trimmed.
 
 import * as THREE from 'three';
-import { gripMark, line, CLICK_PX } from './handles.js';
+import { gripMark, line, CLICK_PX, handlesOn } from './handles.js';
 import { turnPlan } from '../src/model/massing.js';
 
 export class RoofGrips3D {
@@ -55,7 +55,7 @@ export class RoofGrips3D {
     const r = this.roof(), v = this.view;
     const canvas = v.renderer.domElement, cr = canvas.getBoundingClientRect(), kr = v.container.getBoundingClientRect();
     Object.assign(this.svg.style, { left: `${cr.left - kr.left}px`, top: `${cr.top - kr.top}px`, width: `${cr.width}px`, height: `${cr.height}px` });
-    if (!r || this.tools.tool) { this.svg.innerHTML = ''; return; }
+    if (!r || this.tools.tool || !handlesOn()) { this.svg.innerHTML = ''; return; }
     const d = this.drag, P = (p, z) => this.tools.P3([p[0], p[1], z]);
     let g = '';
     const now = this.moved(r);

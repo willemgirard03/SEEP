@@ -57,9 +57,11 @@ const fmt = (x, d = 2) => String(+Number(x).toFixed(d));
 //   busy()             whether a tool or a placing is at work (the air's probe waits)
 //   norths()           { true, building }: each north's angle (degrees, anticlockwise from the model's
 //                      y, as the view cube's), for a plan turned to put one up
+//   defaultNorth()     the north up a plan that has not chosen one ('true' or 'building')
 //   wind()             the wind now: { speed (m/s), dir (degrees from true north, where it comes from) }
+//   zoneNote(name)     a line under a zone's name in plans (its peak occupancy), or ''
 const EMPTY_CAM = { cx: 0, cy: 0, s: 30 };
-export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {}, view, views, levels, planeOf, onCut3d, setCut = () => {}, onTake, editorFor = () => null, toolsHTML = '', hasTools = () => false, onAirSettings = () => {}, slices = null, busy = () => false, norths = () => null, wind = () => null }) {
+export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {}, view, views, levels, planeOf, onCut3d, setCut = () => {}, onTake, editorFor = () => null, toolsHTML = '', hasTools = () => false, onAirSettings = () => {}, slices = null, busy = () => false, norths = () => null, defaultNorth = () => 'true', wind = () => null, zoneNote = () => '' }) {
   const turn = (a, b, r) => [a * Math.cos(r) - b * Math.sin(r), a * Math.sin(r) + b * Math.cos(r)];
   const kinds = { ...KIND_LABEL };
   if (!detailsEl) delete kinds.details;
@@ -78,12 +80,14 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
   sel3d.className = 'vtype'; sel3d.title = 'Show a plan or section here';
   t3.replaceWith(sel3d);
   sel3d.addEventListener('change', () => { const id = Number(sel3d.value); sel3d.value = '3d'; if (Number.isFinite(id)) showIn(view3dEl, id); });
-  const menuOf = (pin) => {
+  // the views to pick from; each plan also as its reflected ceiling plan (value rcp:<id>)
+  const menuOf = (pin, rcp = false) => {
     const list = views(), group = (kind, label) => {
       const of = list.filter((v) => v.kind === kind);
-      return of.length ? `<optgroup label="${label}">${of.map((v) => `<option value="${v.id}"${v.id === pin ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</optgroup>` : '';
+      return of.length ? `<optgroup label="${label}">${of.map((v) => `<option value="${v.id}"${v.id === pin && !rcp ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</optgroup>` : '';
     };
-    return `<option value="3d"${pin === '3d' ? ' selected' : ''}>${KIND_LABEL['3d']}</option>` + group('plan', 'Plans') + group('section', 'Sections');
+    const plans = list.filter((v) => v.kind === 'plan'), ceilings = plans.length ? `<optgroup label="Ceiling plans">${plans.map((v) => `<option value="rcp:${v.id}"${v.id === pin && rcp ? ' selected' : ''}>${esc(rcpName(v.name))}</option>`).join('')}</optgroup>` : '';
+    return `<option value="3d"${pin === '3d' ? ' selected' : ''}>${KIND_LABEL['3d']}</option>` + group('plan', 'Plans') + ceilings + group('section', 'Sections');
   };
   const fill3d = () => { sel3d.innerHTML = menuOf('3d'); };
   fill3d();
@@ -95,7 +99,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
   };
   // the view in element el shows the named view id ('3d': the building in 3D): one shown elsewhere
   // trades places with it; else it is made here, in el's place
-  function showIn(el, id) {
+  function showIn(el, id, rcp = false) {
     levelsRef?.select(null); // a level's pop-up belongs to the view it was picked in
     if (id === '3d') {
       if (el === view3dEl) return;
@@ -107,8 +111,8 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       // shown in this view, whether or not another shows it too (each its own pan and zoom); the 3D view
       // makes way for it
       const here = [...drawings].find((d) => d.el === el);
-      if (here) here.show(id);
-      else if (el === view3dEl || el === detailsView) { const d = new Drawing(v.kind, id); d.el.style.flexGrow = el.style.flexGrow; el.replaceWith(d.el); if (active === el) setActive(d.el); }
+      if (here) here.show(id, rcp);
+      else if (el === view3dEl || el === detailsView) { const d = new Drawing(v.kind, id); d.setRcp(rcp); d.el.style.flexGrow = el.style.flexGrow; el.replaceWith(d.el); if (active === el) setActive(d.el); }
     }
     layout.margins(); changed(); repaint(); view.resize();
   }
@@ -181,6 +185,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
         controls: '<details class="dd vlayers" data-plan-layers><summary title="What the plan shows over its drawing, and which north is up">Layers</summary><div class="ddmenu">'
           + '<label class="chk" title="A compass in the corner: true north (N) and the building\'s own north (B); click it to put the other up"><input type="checkbox" data-pl="compass"> Compass</label>'
           + '<label class="chk" title="The wind now (at the time picked): an arrow at the compass blowing the way it blows, its speed beside it"><input type="checkbox" data-pl="wind"> Wind</label>'
+          + '<div class="layrow"><label class="chk" title="The names of the zones, at the middle of each zone the plan cuts"><input type="checkbox" data-pl="names"> Zone names</label><span class="lop" data-plop="namesOp" title="Opacity: drag left or right; click to type">100%</span></div>'
           + '<div class="layrow"><span>Up</span><span class="seg mini"><button type="button" data-pl-north="true" title="True north up the view">True north</button><button type="button" data-pl-north="building" title="The building\'s own north up the view: its walls square to the view">Building</button></span></div>'
           + '</div></details>'
           + '<button type="button" class="minibtn" data-airset title="The air on this cut: fill it with the air\'s temperature, speed or CO2, and show particles moving with the air in it, as a clipping plane shows them">Air</button><label class="chk" data-cut3dl><input type="checkbox" data-cut3d> Cut in 3D</label>'
@@ -199,7 +204,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       [this.ov, this.tv] = this.host.querySelectorAll('svg.planov');
       this.sel = this.el.querySelector('.vtype');
       this.sel.title = 'Show another plan or section here';
-      this.sel.addEventListener('change', () => { const v = this.sel.value; if (v === '3d') showIn(this.el, '3d'); else showIn(this.el, Number(v)); this.options(); });
+      this.sel.addEventListener('change', () => { const v = this.sel.value; if (v === '3d') showIn(this.el, '3d'); else if (v.startsWith('rcp:')) showIn(this.el, Number(v.slice(4)), true); else showIn(this.el, Number(v)); this.options(); });
       this.el.querySelector('[data-cut3d]').addEventListener('change', (e) => { if (this.pin !== null) onCut3d(this.pin, e.target.checked); this.bar3d(); });
       // the cut height, typed over in the foot line
       this.foot.addEventListener('click', (e) => {
@@ -212,6 +217,21 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const lay = this.el.querySelector('[data-plan-layers]');
       lay.addEventListener('change', (e) => { const k = e.target.dataset.pl, v = this.item; if (!k || !v) return; v.layers = { ...this.layers(), [k]: e.target.checked }; this.paint(); });
       lay.addEventListener('click', (e) => { const b = e.target.closest('[data-pl-north]'), v = this.item; if (!b || !v) return; this.setNorth(b.dataset.plNorth); });
+      // a layer's opacity: its figure dragged left or right (1% a pixel), or clicked and typed
+      lay.addEventListener('pointerdown', (e) => {
+        const f = e.target.closest('[data-plop]'), v = this.item;
+        if (!f || !v || e.button !== 0) return;
+        e.preventDefault();
+        const k = f.dataset.plop, x0 = e.clientX, v0 = this.layers()[k] ?? 1;
+        let moved = false;
+        const set = (x) => { v.layers = { ...this.layers(), [k]: Math.max(0, Math.min(1, x)) }; this.paint(); };
+        const move = (m) => { if (Math.abs(m.clientX - x0) > 2) moved = true; if (moved) set(v0 + (m.clientX - x0) / 100); };
+        const up = () => {
+          removeEventListener('pointermove', move); removeEventListener('pointerup', up);
+          if (!moved) askNumber(this.el, { clientX: e.clientX, clientY: e.clientY, target: f }, `opacity %, now ${Math.round(v0 * 100)}`, (x) => set(x / 100), true);
+        };
+        addEventListener('pointermove', move); addEventListener('pointerup', up);
+      });
       this.lay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       this.lay.setAttribute('class', 'planlayers');
       this.host.appendChild(this.lay);
@@ -238,7 +258,10 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       this.setEditor();
       this.options();
     }
-    show(id) {
+    // a reflected ceiling plan: the plan's drawing halftoned, its ceiling lights drawn (import.js)
+    setRcp(on) { this.rcp = !!on && this.type === 'plan'; this.el.classList.toggle('rcp', this.rcp); }
+    show(id, rcp = false) {
+      this.setRcp(rcp);
       queueMicrotask(renderTabs);
       if (id !== this.pin) levelsRef?.select(null);
       this.pin = id; this.el.dataset.pin = id ?? ''; this.cam = null; this.at = -1;
@@ -261,13 +284,13 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     toPx(u, v) { const c = this.cam || EMPTY_CAM, w = this.host.clientWidth, h = this.host.clientHeight, [a, b] = turn(u - c.cx, v - c.cy, this.rot); return [w / 2 + a * c.s, h / 2 - b * c.s]; }
     fromPx(x, y) { const c = this.cam || EMPTY_CAM, w = this.host.clientWidth, h = this.host.clientHeight, [a, b] = turn((x - w / 2) / c.s, -(y - h / 2) / c.s, -this.rot); return [a + c.cx, b + c.cy]; }
     // which north is up a plan ('true' or 'building'), and the turn that puts it up (0 for a section)
-    northUp() { return this.item?.north || 'true'; }
+    northUp() { return this.item?.north || defaultNorth(); }
     get rot() {
       if (this.type !== 'plan' || !this.item) return 0;
       const a = norths()?.[this.northUp()];
       return Number.isFinite(a) ? -(a * Math.PI) / 180 : 0;
     }
-    layers() { return { compass: true, wind: true, ...(this.item?.layers || {}) }; }
+    layers() { return { compass: true, wind: true, names: true, namesOp: 1, ...(this.item?.layers || {}) }; }
     setNorth(which) { const v = this.item; if (!v) return; v.north = which; this.cam = null; this.paint(); }
     frameNow() { return this.frame(); }
     // the bar's name: every plan and section by name
@@ -277,7 +300,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
         return of.length ? `<optgroup label="${label}">${of.map((v) => `<option value="${v.id}"${v.id === this.pin ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</optgroup>` : '';
       };
       void group;
-      this.sel.innerHTML = menuOf(this.pin);
+      this.sel.innerHTML = menuOf(this.pin, this.rcp);
       if (!this.item) this.sel.insertAdjacentHTML('beforeend', `<option selected disabled>${KIND_LABEL[this.type]}: none</option>`);
       const vt = this.el.querySelector('.vtools'); if (vt) vt.hidden = !(this.type === 'plan' && hasTools());
       this.bar3d();
@@ -354,9 +377,17 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
         const dl = this.dragLevel, sgn = Math.sign(this.geo.frame.v.z) || 1;
         marks = { ...marks, sel: levelsRef?.selected ?? null, levels: marks.levels.map((x) => (dl && x[3] === dl.L ? [x[0] + dl.dz * sgn, x[1], `${dl.dz > 0 ? '+' : ''}${Math.round(dl.dz * 1000)} mm`, x[3], null] : x)) };
       }
+      // the plan's Zone names layer: shown or not, and how strongly
+      // upright for the north put up (the drawing's turn undone), each with its peak occupancy under it
+      if (v.kind === 'plan' && marks?.labels) { const L = this.layers(); marks = L.names ? { ...marks, labelOpacity: L.namesOp ?? 1, labelTurn: (this.rot * 180) / Math.PI, labels: marks.labels.map(([u, vv, n]) => [u, vv, n, zoneNote(n)]) } : { ...marks, labels: [] }; }
       let svg = drawSVG(this.geo, { w, h, ...this.cam }, marks).replace('<svg ', '<svg class="dwg" ');
       // a plan turned to put a north up: the drawing turned about the view's middle, as toPx turns
-      if (this.rot) svg = svg.replace('</defs>', `</defs><g transform="rotate(${(-this.rot * 180) / Math.PI} ${w / 2} ${h / 2})">`).replace(/<\/svg>$/, '</g></svg>');
+      // (the view's frame, drawn last, stays square to the view)
+      if (this.rot) {
+        svg = svg.replace('</defs>', `</defs><g transform="rotate(${(-this.rot * 180) / Math.PI} ${w / 2} ${h / 2})">`);
+        const k = svg.lastIndexOf('<rect x="0.5" y="0.5"');
+        svg = k >= 0 ? `${svg.slice(0, k)}</g>${svg.slice(k)}` : svg.replace(/<\/svg>$/, '</g></svg>');
+      }
       const old = this.host.querySelector('svg.dwg');
       if (old) old.outerHTML = svg; else this.ov.insertAdjacentHTML('beforebegin', svg);
       for (const o of [this.ov, this.tv]) { o.setAttribute('width', w); o.setAttribute('height', h); }
@@ -370,7 +401,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const where = v.kind === 'plan'
         ? (Number.isInteger(v.level) && lv?.[v.level] ? `<span class="m" title="How high above ${esc(lv[v.level].name)} the plan is cut: click the figure to type another">Cut height <b class="editable" data-cutfig>${fmt(v.cut)}</b> m</span>` : `<span class="m">cut at <b>${fmt(v.elev)} m</b></span>`)
         : '<span class="m">section</span>';
-      this.foot.innerHTML = `<h3>${esc(v.name)}</h3>${where}${p ? `<span class="m">linked to <b>${esc(p.name)}</b></span>` : ''}${scaleBar(this.cam.s)}`;
+      this.foot.innerHTML = `<h3>${esc(this.rcp ? rcpName(v.name) : v.name)}</h3>${where}${p ? `<span class="m">linked to <b>${esc(p.name)}</b></span>` : ''}${scaleBar(this.cam.s)}`;
     }
     // The plan's layers over its drawing: the compass in a corner (true north and the building's north;
     // a click puts the other up) and the wind now, blowing past it.
@@ -380,6 +411,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const lay = this.el.querySelector('[data-plan-layers]');
       lay.hidden = !plan;
       for (const cb of lay.querySelectorAll('[data-pl]')) cb.checked = !!L[cb.dataset.pl];
+      for (const f of lay.querySelectorAll('[data-plop]')) f.textContent = `${Math.round(100 * (L[f.dataset.plop] ?? 1))}%`;
       for (const b of lay.querySelectorAll('[data-pl-north]')) b.setAttribute('aria-pressed', String(b.dataset.plNorth === this.northUp()));
       const ns = norths();
       if (!plan || !ns || (!L.compass && !L.wind)) { this.lay.innerHTML = ''; return; }
@@ -506,6 +538,8 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     dispose() {}
   }
 
+  // a plan's name as its reflected ceiling plan's ("Level 2 plan" -> "Level 2 ceiling plan")
+  function rcpName(name) { return /plan$/i.test(name) ? name.replace(/plan$/i, 'ceiling plan') : `${name} (ceiling)`; }
   // A scale bar for s px a metre: a round length (1, 2 or 5 times a power of ten) about 100 px long, in
   // blocks black and white from 0 to a fifth, a half and the whole, each end figured.
   function scaleBar(s) {

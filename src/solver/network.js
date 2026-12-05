@@ -263,7 +263,9 @@ export function solveNetwork(net, conditions, { tolerance = 1e-10, maxIterations
     const J = Array.from({ length: N }, () => new Array(N).fill(0));
     const flows = links.map((k) => {
       const dp = p[k.l.n] - (k.l.m < 0 ? k.pOut : p[k.l.m]) + k.stack;
-      const r = k.l.type === 'crack' ? powerLaw(k.l.coefficient, k.l.exponent, dp, k.a, k.b)
+      // an exhaust fan (system-less toilets): its fixed outflow while on, else its wall's crack
+      const r = k.l.type === 'fan' ? (conditions.fansOff?.[k.l.name] ? powerLaw(k.l.coefficient, k.l.exponent, dp, k.a, k.b) : { f: [k.l.flow], df: [0] })
+        : k.l.type === 'crack' ? powerLaw(k.l.coefficient, k.l.exponent, dp, k.a, k.b)
         : k.pivoted && k.open > 0 ? pivotedOpening(k.l, k.pivoted.angle, dp, k.a, k.b, k.pivoted.type)
         : simpleOpening(k.l, k.open, dp, k.a, k.b, exactEnergyPlus);
       const total = r.f.reduce((s, x) => s + x, 0), d = r.df.reduce((s, x) => s + x, 0);

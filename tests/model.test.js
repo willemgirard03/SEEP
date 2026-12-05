@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { area, azimuth, enclosedVolume, tilt, triangulate } from '../src/model/geometry.js';
 import { classifySurface, importEpJSON } from '../src/model/import-epjson.js';
 import { exportEpJSON, serializeEpJSON } from '../src/model/export-epjson.js';
-import { daylightSavingDays, hourlyValues } from '../src/model/schedules.js';
+import { daylightSavingDays, hourlyValues, dayProfileOn, weekdayOn, weekOn } from '../src/model/schedules.js';
 import { coefficient, footprintAxis, toAirflowNetwork } from '../src/model/airflow-network.js';
 import { doorOnWall, isCirculation } from '../src/model/interior-doors.js';
 import { stripCode } from '../src/model/strip-code.js';
@@ -140,6 +140,9 @@ test('schedules expand to 8,760 hours with the right weekdays', () => {
   assert.equal(occ[5 * 24 + 9], 0); // Saturday 6 January
   assert.equal(occ.reduce((a, b) => a + b), 261 * 9); // 261 weekdays in a year starting on Monday
   assert.equal(hourlyValues(ep, 'Missing'), null);
+  // the day profile on a day: Monday 1 January works, Saturday 6 January is off
+  assert.deepEqual([dayProfileOn(ep, 'Occ', 0), dayProfileOn(ep, 'Occ', 5), dayProfileOn(ep, 'Missing', 0)], ['Work', 'Off', null]);
+  assert.deepEqual([weekdayOn(ep, 0), weekdayOn(ep, 5), weekOn(ep, 'Occ', 200)?.name, weekOn(ep, 'Occ', 200)?.count], ['monday', 'saturday', 'Week', 1]);
 
   // Daylight saving time: EnergyPlus reads schedules an hour ahead, from the 2nd Sunday in March
   // (11 March in a year starting on Monday) to the 1st Sunday in November (4 November), inclusive.

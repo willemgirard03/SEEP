@@ -323,8 +323,10 @@ test('grid solver: CO2 is carried with the air, fresher by an open window, its z
   const zi = g.zones.indexOf('Room'), cells = grid.fluid.filter((c) => g.zone[c] === zi);
   const mean = cells.reduce((s, c) => s + grid.C[c], 0) / cells.length;
   near(mean, 800, 40); // the hold (30 s) against a strong source: ten people in 48 m3
-  // Room: x 0 to 4, y 0 to 4; its window on the south wall (y = 0), 1 to 2 m up.
-  assert.ok(grid.co2At(2, 0.3, 1.5) < grid.co2At(2, 3.5, 1.0) - 20, `${grid.co2At(2, 0.3, 1.5)} by the window, ${grid.co2At(2, 3.5, 1.0)} at the back`);
+  // Room: x 0 to 4, y 0 to 4; its window on the south wall (y = 0), 1 to 2 m up. The room is warmer
+  // than outdoors, so outdoor air comes in through the window's lower half (its neutral plane is at its
+  // middle): fresher there than at the back of the room at the same height.
+  assert.ok(grid.co2At(1.5, 0.15, 1.1) < grid.co2At(1.5, 3.5, 1.1) - 20, `${grid.co2At(1.5, 0.15, 1.1)} by the window, ${grid.co2At(1.5, 3.5, 1.1)} at the back`);
 });
 
 test('sashes in the network: a hopper passes its air near its top, an awning near its bottom', async () => {

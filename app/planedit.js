@@ -28,7 +28,7 @@ import { pathCurve, movePathPoint } from '../src/model/airpath.js';
 import { roofFaces } from '../src/model/roof.js';
 export const ROOF_COLOR = '#D9822B'; // a roof's ridge or deck, and its faces' edges
 export const PATH_COLOR = '#2E86AB'; // an airflow path, as drawn
-import { gripMark, label, line, poly, inside, segDist, CLICK_PX } from './handles.js';
+import { gripMark, label, line, poly, inside, segDist, CLICK_PX, handlesOn } from './handles.js';
 import { zoneLevels, turnPlan, faceAxes, faceLength, pushFace, pushWall, moveWallEnd, moveWall, unitLayout, bayExtents, setArraySpan, setCount, setSpacing, spreadSide, dragPitch } from '../src/model/massing.js';
 import { askNumber, frameOf } from './sections.js';
 
@@ -61,6 +61,15 @@ export class PlanEdit {
     // joined to it, again none; the next click picks those offered
     this.onKey = (e) => {
       if (e.key !== 'Tab' || !this.over || this.api.tools.tool || e.target.closest?.('input, select, textarea')) return;
+      // people, lights or furniture under the pointer (small, and over the rooms): Tab steps through
+      // them and what lies beneath; a click takes the one lit
+      if (this.lastE && this.cycle?.n > 1 && this.cycle.occ) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        this.cycle.i = (this.cycle.i + 1) % this.cycle.n;
+        this.hover = this.pickAt(this.lastE); this.chain = null;
+        this.paint();
+        return;
+      }
       if (!this.hover || !['surface', 'wall'].includes(this.hover.kind)) return;
       e.preventDefault(); e.stopImmediatePropagation();
       const step = this.chain ? (this.chainStep || 0) + 1 : 0;
@@ -202,7 +211,17 @@ export class PlanEdit {
   }
 
   // What is under the pointer: a window, a wall, then a zone's room.
+  // What is under the pointer: of the stack there (the people, lights and furniture first, then the
+  // window, wall or room beneath), the one Tab has stepped to.
   pickAt(e) {
+    const occ = this.api.occupancyAll?.(this, e) || [], base = this.pickBase(e);
+    const stack = base && !occ.some((o) => o.name === base.name) ? [...occ, base] : occ;
+    if (!stack.length) { this.cycle = null; return null; }
+    const key = stack.map((h) => h.name).join('|');
+    if (this.cycle?.key !== key) this.cycle = { key, i: 0, n: stack.length, occ: occ.length > 0 };
+    return stack[this.cycle.i % stack.length];
+  }
+  pickBase(e) {
     const c = this.picks();
     if (!c) return null;
     const [x, y] = this.px(e), q = this.d.fromPx(x, y), s = this.d.cam.s;
@@ -316,9 +335,9 @@ export class PlanEdit {
     }
     // the hover as the plan is now (after an edit, the thing under the pointer may have moved or gone)
     if (this.hover) { const f = this.find(this.hover.name); this.hover = f ? { ...f, name: this.hover.name } : null; }
-    if (this.hover && this.hover.name !== sel && !this.api.tools.tool) g += this.outline(this.hover, { stroke: 'var(--glass)', w: 2.6, dash: '6 4' });
+    if (this.hover && this.hover.name !== sel && !this.api.tools.tool) g += /^(crowd|light|furn)$/.test(this.hover.kind) ? this.api.occupancyHover?.(this, this.hover.name) || '' : this.outline(this.hover, { stroke: 'var(--glass)', w: 2.6, dash: '6 4' });
     this.grips = [];
-    g += this.roofsDrawn(sel) + this.pathsDrawn(sel);
+    g += this.roofsDrawn(sel) + this.pathsDrawn(sel) + (this.api.occupancyDrawn?.(this, sel) || '');
     if (!this.drag) this.figs = null;
     const arrDrag = this.drag && (this.drag.span !== undefined || this.drag.fig || this.drag.pitch);
     if (!this.api.tools.tool) g += arrDrag ? this.dragDraw() : this.arrayFor(sel) + (this.drag ? this.dragDraw() : this.gripsFor(sel));
@@ -364,7 +383,8 @@ export class PlanEdit {
     const L = this.ctx.level(), z = this.api.levelZ?.(L);
     if (!Number.isInteger(L)) return [];
     const editing = this.api.tools.roof?.editing;
-    return (this.api.roofs?.() || []).filter((r) => r.id !== editing).filter((r) => (Number.isInteger(r.base) && Number.isInteger(r.top) ? L >= r.base - 1 && L < r.top : Number.isFinite(z) && z < r.z1 && z > r.z0 - 6));
+    // a roof is seen and edited only from the plan of its eave's level or its ridge's (or deck's)
+    return (this.api.roofs?.() || []).filter((r) => r.id !== editing).filter((r) => (Number.isInteger(r.base) && Number.isInteger(r.top) ? L === r.base || L === r.top : Number.isFinite(z) && (Math.abs(z - r.z0) < 0.05 || Math.abs(z - r.z1) < 0.05)));
   }
   roofsDrawn(sel) {
     const picked = new Set([sel, ...(this.api.selection?.() || [])]);
@@ -395,7 +415,7 @@ export class PlanEdit {
       const c = E.reduce((t, p) => [t[0] + p[0] / E.length, t[1] + p[1] / E.length], [0, 0]);
       g += label(c[0], c[1] - 8, `Roof ${r.id}`, { size: 9, fill: ROOF_COLOR });
       // selected: a grip on each corner of its eave boundary and its ridge or deck, dragged to move it
-      if (on && !this.api.tools.tool && r.fits !== false) {
+      if (on && !this.api.tools.tool && r.fits !== false && handlesOn()) {
         for (const [which, pts] of [['eave', r.eave], ['ridge', r.ridge.line || r.ridge.poly]]) {
           pts.forEach((q, i) => { const A = P(q); this.grips.push({ p: A, dir: [1, 0], roof: r.id, which, idx: i }); g += gripMark(A[0], A[1], 4.5); });
           // each edge: a grip at its middle, pushing it square to itself (a ridge line: moving it whole)
@@ -551,6 +571,7 @@ export class PlanEdit {
     const w = c.windows.find((x) => x.name === name); if (w) return { kind: 'window', item: w };
     const dr = c.doors.find((x) => x.name === name); if (dr) return { kind: 'door', item: dr };
     if (String(name).startsWith('path:')) return { kind: 'path', item: { id: Number(name.slice(5)) } };
+    if (/^(crowd|light|furn):/.test(String(name))) return { kind: String(name).split(':')[0], item: { name } };
     if (String(name).startsWith('roof:')) return { kind: 'roof', item: { id: Number(name.slice(5)) } };
     const s = c.walls.find((x) => x.name === name); if (s) return { kind: 'surface', item: s };
     const fw = c.free.find((x) => x.name === name); if (fw) return { kind: 'wall', item: fw };
@@ -559,7 +580,7 @@ export class PlanEdit {
   }
   outline({ kind, item }, o) {
     const T = (p) => this.d.toPx(p[0], p[1]);
-    if (kind === 'path' || kind === 'roof') return ''; // drawn heavier (pathsDrawn, roofsDrawn)
+    if (kind === 'path' || kind === 'roof' || kind === 'crowd' || kind === 'light' || kind === 'furn') return ''; // drawn heavier (pathsDrawn, roofsDrawn, occupancyDrawn)
     // an open door: its leaf where it has swung to
     if (kind === 'door') {
       const Lf = this.api.view.doorLeafNow?.(item.name), o3 = this.api.view.origin || [0, 0, 0];
@@ -583,6 +604,7 @@ export class PlanEdit {
   // A massing's window, or wall with windows, selected: its array bracketed outside the wall, as in 3D -
   // a dotted line over the bays, a tick at each bay's edge (longer at the ends), their number and spacing.
   arrayFor(sel, m = this.api.massing(), grips = true) {
+    if (!handlesOn()) return ''; // a handle: its ends and figures are dragged and typed
     const t = m && sel && this.api.massingTarget(sel);
     if (!t || !Number.isInteger(t.face) || !this.zonesHere(m).includes(t.zone)) return '';
     const g = m.zones[t.zone].faces[t.face], len = faceLength(m, t.zone, t.face), lay = g && unitLayout(g, len);
@@ -611,6 +633,7 @@ export class PlanEdit {
   gripsFor(sel) {
     const m = this.api.massing();
     this.lenFig = null;
+    if (!handlesOn()) return '';
     // a window: a grip at each jamb, dragged outward or in, the width growing about its middle (as Edit
     // window in 3D's jambs); its width written beside it, a click types it
     const win = sel && this.api.windowWidth && this.picks()?.windows.find((w) => w.name === sel);
@@ -666,7 +689,7 @@ export class PlanEdit {
   // corners (where its outline turns), dragged in plan to move the corner at every height.
   importedGrips(sel) {
     const c = this.picks();
-    if (!c) return '';
+    if (!c || !handlesOn()) return '';
     let g = '';
     const wallGrip = (w, inset) => {
       const a = this.d.toPx(...w.seg[0]), b = this.d.toPx(...w.seg[1]), mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
@@ -734,7 +757,7 @@ export class PlanEdit {
     }
     return null;
   }
-  gripAt(e) { const [x, y] = this.px(e); return (this.grips || []).find((g) => Math.hypot(g.p[0] - x, g.p[1] - y) < 9) || null; }
+  gripAt(e) { if (!handlesOn()) return null; const [x, y] = this.px(e); return (this.grips || []).find((g) => Math.hypot(g.p[0] - x, g.p[1] - y) < 9) || null; }
   // the array's number or spacing under the pointer: { key, el } (or a window's width)
   figAt(e) {
     if (!this.figs && !this.winFig && !this.lenFig) return null;
@@ -864,6 +887,7 @@ export class PlanEdit {
       this.paint();
       return;
     }
+    this.lastE = e;
     const g = this.gripAt(e), h = g ? null : this.pickAt(e);
     const fg = !g && this.figAt(e);
     if (fg) { this.d.host.style.cursor = 'ew-resize'; return; }
@@ -872,6 +896,8 @@ export class PlanEdit {
   }
   leave() { this.over = false; if (this.hover || this.chain) { this.hover = null; this.chain = null; this.paint(); } }
   down(e) {
+    // people and lights: a paste being placed, or a grip of the one selected (import.js)
+    if (this.api.occupancyDown?.(this, e)) return;
     if (this.api.tools.tool) { this.api.tools.press(e); return; }
     // Clipping plane on: a section line drawn with two clicks
     const S = this.api.view.sections;

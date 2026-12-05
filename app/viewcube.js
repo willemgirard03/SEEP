@@ -44,6 +44,7 @@ export class ViewCube {
   constructor(view, onPick) {
     this.view = view;
     this.onPick = onPick;
+    this.northUp = 'building'; // the building's own north up by default (its walls square to the view)
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(SIZE, SIZE);

@@ -11,7 +11,7 @@ import { readEso } from './eso.mjs';
 
 const [modelFile, esoFile, firstDay = '182'] = process.argv.slice(2);
 const model = importEpJSON(JSON.parse(readFileSync(modelFile, 'utf8')));
-const net = buildNetwork(model);
+const net = buildNetwork(model, { systemLess: false }); // checked against a run with the model's own systems
 const eso = readEso(esoFile);
 const need = (v, k, f) => { const s = eso.find(v, k, f); if (!s) throw new Error(`${v} for ${k} is not in ${esoFile}`); return s; };
 const out = ['Site Outdoor Air Drybulb Temperature', 'Site Outdoor Air Humidity Ratio', 'Site Outdoor Air Barometric Pressure', 'Site Wind Speed', 'Site Wind Direction'].map((v) => need(v, 'Environment'));

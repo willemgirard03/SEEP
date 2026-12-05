@@ -16,7 +16,7 @@
 
 import * as THREE from 'three';
 import { askNumber } from './sections.js';
-import { gripMark, label, poly, CLICK_PX, gumball3D, gripAt, AXIS } from './handles.js';
+import { gripMark, label, poly, CLICK_PX, gumball3D, gripAt, AXIS, handlesOn } from './handles.js';
 
 const GRIP_HIT = 11, SNAP = 0.005; // m: drags move in 5 mm steps, 100 mm with Shift
 const BAD = '#C0442B';
@@ -101,6 +101,7 @@ export class WindowEditor {
   // Offsets and Proportional, its grips and its figures.
   draw(render = true) {
     if (!this.name) return;
+    if (!handlesOn()) { this.svg.innerHTML = ''; this.gum = []; return; }
     const canvas = this.view.renderer.domElement, cr = canvas.getBoundingClientRect(), kr = this.view.container.getBoundingClientRect();
     Object.assign(this.svg.style, { left: `${cr.left - kr.left}px`, top: `${cr.top - kr.top}px`, width: `${cr.width}px`, height: `${cr.height}px` });
     const r = this.draft || this.rect, bad = this.draft && this.problem(this.name, this.draft), sz = this.sizeOf(this.name), P = this.P;

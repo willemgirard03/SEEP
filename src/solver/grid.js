@@ -282,9 +282,48 @@ export class GridFlow {
     }
   }
 
+  // Temperature and CO2 carried with the air face by face (finite volume, first-order upwind; Patankar
+  // 1980, the textbook scheme): each face passes (its velocity x the upwind cell's value) from one cell to
+  // the next, outdoor air coming in at the outdoor value, so what leaves one cell enters the next and
+  // heat and CO2 are conserved exactly. The face velocities are the step's snapshot, balanced in every
+  // cell by the last pressure correction. Until 26 Nov 2026 they were traced back and interpolated
+  // (semi-Lagrangian), which in a closed room made several times the heat put in (METHODS.md). Split
+  // into as many parts as keep every cell from sending out more than 0.9 of its air in one part.
+  carryScalars(dt) {
+    const F = this.FV, h = this.g.h, fluid = this.fluid, nbr = this.nbr, kind = this.kind;
+    let worst = 0;
+    for (const c of fluid) {
+      let out = 0;
+      for (let d = 0; d < 6; d++) { const v = d & 1 ? F[c * 6 + d] : -F[c * 6 + d]; if (v > 0) out += v; }
+      if (out > worst) worst = out;
+    }
+    const parts = Math.max(1, Math.ceil((worst * dt) / h / 0.9)), k = dt / parts / h;
+    const outT = this.outdoorT, outC = this.co2?.outdoor ?? 0;
+    let T = this.T, C = this.co2 ? this.C : null;
+    for (let p = 0; p < parts; p++) {
+      const T2 = Float32Array.from(T), C2 = C ? Float32Array.from(C) : null;
+      for (const c of fluid) {
+        let dT = 0, dC = 0;
+        for (let d = 0; d < 6; d++) {
+          const key = c * 6 + d, v = d & 1 ? F[key] : -F[key]; // outward
+          if (v === 0) continue;
+          if (v > 0) { dT -= v * T[c]; if (C) dC -= v * C[c]; continue; }
+          const inside = kind[key] === OPEN, nb = nbr[key];
+          dT -= v * (inside ? T[nb] : outT);
+          if (C) dC -= v * (inside ? C[nb] : outC);
+        }
+        T2[c] = T[c] + k * dT;
+        if (C2) C2[c] = C[c] + k * dC;
+      }
+      T = T2; C = C2;
+    }
+    return { T, C };
+  }
+
   // Outdoor air entering through a face at the grid's edge, where there is no cell beyond it to hold the
   // outdoor value for the carrying step: the volume that came in this step replaces that much of the
-  // cell's air, at the outdoor temperature and CO2.
+  // cell's air, at the outdoor temperature and CO2. (Not used since 26 Nov 2026: carryScalars brings
+  // outdoor air in through every inflow face.)
   mixInflows(dt) {
     const cell = this.g.h ** 3, outC = this.co2?.outdoor;
     for (const [key, q] of this.out || []) {
@@ -456,13 +495,14 @@ export class GridFlow {
   // Advances the flow by dt seconds.
   step(dt = this.stableDt()) {
     const { g } = this, h = g.h;
-    // 1. Carry velocity and temperature along with the air. The velocity that traces a point back is
+    // 1. Carry velocity along with the air (semi-Lagrangian). The velocity that traces a point back is
     // taken cheaply: at a cell centre, the average of its faces; at a face, its own normal velocity
-    // and, across it, the average of the two cells it separates.
+    // and, across it, the average of the two cells it separates. Temperature and CO2 are carried
+    // face by face instead (carryScalars), so heat and CO2 are conserved.
     this.snapshot();
     const F = this.FV, CC = this.CC;
     for (const c of this.fluid) for (let a = 0; a < 3; a++) CC[c * 3 + a] = 0.5 * (F[c * 6 + 2 * a] + F[c * 6 + 2 * a + 1]);
-    const U2 = this.U.map((u) => Float32Array.from(u)), T2 = Float32Array.from(this.T), C2 = this.co2 ? Float32Array.from(this.C) : null;
+    const U2 = this.U.map((u) => Float32Array.from(u));
     for (const c of this.fluid) {
       const cx = this.cx[c], cy = this.cy[c], cz = this.cz[c];
       for (let a = 0; a < 3; a++) {
@@ -474,17 +514,12 @@ export class GridFlow {
         const fx = cx + (a === 0 ? h / 2 : 0), fy = cy + (a === 1 ? h / 2 : 0), fz = cz + (a === 2 ? h / 2 : 0);
         U2[a][c] = this.component(a, fx - vx * dt, fy - vy * dt, fz - vz * dt);
       }
-      // read from this cell's own zone and the zone the air came from (through an open door), not
-      // through walls, floors and ceilings from rooms beside, above or below
-      const zc = g.zone[c];
-      T2[c] = this.temperatureAt(cx - CC[c * 3] * dt, cy - CC[c * 3 + 1] * dt, cz - CC[c * 3 + 2] * dt, zc);
-      if (C2) C2[c] = this.co2At(cx - CC[c * 3] * dt, cy - CC[c * 3 + 1] * dt, cz - CC[c * 3 + 2] * dt, zc);
     }
     this.U = U2;
-    this.T = T2;
-    if (C2) this.C = C2;
-    this.mixInflows(dt);
-    if (C2) this.stepCO2(dt);
+    const carried = this.carryScalars(dt);
+    this.T = carried.T;
+    if (this.co2) this.C = carried.C;
+    if (this.co2) this.stepCO2(dt);
     // 2. Heat from people, equipment and lights.
     this.sources.forEach((s) => {
       const add = (cells, watts) => { if (cells.length && watts) { const dT = (watts * dt) / (RHO * CP * h ** 3 * cells.length); for (const c of cells) this.T[c] += dT; } };

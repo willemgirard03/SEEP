@@ -19,7 +19,7 @@ const args = process.argv.slice(2);
 const pivoted = args.includes('--pivoted') ? args[args.indexOf('--pivoted') + 1] : null;
 const [modelFile, esoFile] = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--pivoted');
 const model = importEpJSON(JSON.parse(readFileSync(modelFile, 'utf8')));
-const net = buildNetwork(model, { doors: !args.includes('--no-doors') });
+const net = buildNetwork(model, { doors: !args.includes('--no-doors'), systemLess: false }); // the reference runs keep the model's own systems
 const eso = readEso(esoFile);
 const need = (v, k) => {
   const s = eso.find(v, k);

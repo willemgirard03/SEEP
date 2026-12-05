@@ -13,7 +13,8 @@
 //
 // detectLevels(model) -> [{ name, z }] ; pushSurface(tx, model, name, d) ; addZoneTo(tx, model, plate,
 // z0, z1, opts) ; zonesCrossed(model, a, b, z) ; splitZone(tx, model, zone, a, b) ; moveCorner(tx, model,
-// from, to) ; moveLevels(tx, model, moves) ; rematch(tx)
+// from, to) ; moveLevels(tx, model, moves) ; mergeZonesIn(tx, model, keep, others) ; mergeSurfacesIn(tx,
+// model, names) ; rematch(tx)
 
 import pc from 'polygon-clipping';
 import { toBuilding, fromBuilding, verticesOf, unitNormal } from './geometry.js';
@@ -783,5 +784,90 @@ export function moveLevels(tx, model, moves) {
   }
   fixZoneFigures(tx, zones);
   finish(tx, glazed);
+  return true;
+}
+
+// ---------- zones and surfaces merged ----------
+
+// Zones `others` merged into zone `keep`: their surfaces and windows become keep's (where they stand),
+// the surfaces between them go (with any openings in them), and the others' own settings go with
+// them - every object naming one in its zone field, and those named after it that nothing kept uses
+// (its equipment and nodes, as copyZoneSettings copies them); keep's settings stay. Then matched
+// again. Throws when the zones would not make one closed zone (they do not meet).
+export function mergeZonesIn(tx, model, keep, others) {
+  const glazed = begin(tx.epjson);
+  const ep = tx.epjson, BS = 'BuildingSurface:Detailed', FS = 'FenestrationSurface:Detailed';
+  others = others.filter((z) => z !== keep && ep.Zone?.[z]);
+  if (!ep.Zone?.[keep] || !others.length) throw new Error('Pick the zone to keep, then the zones to merge with it.');
+  for (const z of others) {
+    for (const [n, o] of Object.entries(ep[BS] || {})) {
+      if (o.zone_name !== z) continue;
+      const P = ptsOf(ep, o, z), wins = Object.entries(ep[FS] || {}).filter(([, w]) => w.building_surface_name === n).map(([wn, w]) => [wn, ptsOf(ep, w, z)]);
+      const s = tx.get(BS, n);
+      s.zone_name = keep;
+      writePts(ep, s, P, keep);
+      for (const [wn, W] of wins) writePts(ep, tx.get(FS, wn), W, keep);
+    }
+  }
+  // the surfaces between them: pairs now both keep's
+  const between = Object.entries(ep[BS] || {}).filter(([, o]) => o.zone_name === keep && o.outside_boundary_condition === 'Surface' && ep[BS][o.outside_boundary_condition_object]?.zone_name === keep).map(([n]) => n);
+  if (!between.length) throw new Error(`${others.join(', ')} ${others.length > 1 ? 'share' : 'shares'} no wall, floor or ceiling with ${keep}: only zones that meet are merged.`);
+  for (const n of between) {
+    for (const [wn, w] of Object.entries(ep[FS] || {})) if (w.building_surface_name === n) tx.remove(FS, wn);
+    tx.remove(BS, n);
+  }
+  // the others' settings
+  for (const z of others) {
+    const longer = Object.keys(ep.Zone || {}).filter((x) => x !== z && x.includes(z));
+    const mentions = (x) => typeof x === 'string' && x.includes(z) && !longer.some((y) => x.includes(y));
+    const own = [], named = [];
+    for (const type of Object.keys(ep)) {
+      if (type === BS || type === FS) continue;
+      for (const [n, o] of Object.entries(ep[type] || {})) {
+        if (!o || typeof o !== 'object') continue;
+        if ((type === 'Zone' && n === z) || zoneField(o) === z) own.push([type, n]);
+        else if (type !== 'Zone' && mentions(n)) named.push([type, n]);
+      }
+    }
+    // a setting named after it but used by something staying (a schedule keep's loads share) stays
+    const going = new Set([...own, ...named].map(([t, n]) => `${t}|${n}`)), used = new Set();
+    const strings = (x) => { if (typeof x === 'string') used.add(x); else if (Array.isArray(x)) x.forEach(strings); else if (x && typeof x === 'object') Object.values(x).forEach(strings); };
+    for (const type of Object.keys(ep)) for (const [n, o] of Object.entries(ep[type] || {})) if (!going.has(`${type}|${n}`)) strings(o);
+    for (const [t, n] of own) tx.remove(t, n);
+    for (const [t, n] of named) if (!used.has(n)) tx.remove(t, n);
+    for (const [n, o] of Object.entries(ep.ZoneList || {})) if (Array.isArray(o.zones) && o.zones.some((x) => x.zone_name === z)) tx.get('ZoneList', n).zones = o.zones.filter((x) => x.zone_name !== z);
+  }
+  fixZoneFigures(tx, [keep]);
+  finish(tx, glazed);
+  return between.length;
+}
+
+// Surfaces `names` of one zone, lying in one plane and facing one way, made one: their outline joined,
+// the largest's name and settings kept, the others' windows moved onto it; then matched again. Throws
+// when they are not so, when they do not make one piece, or when matching cuts them apart again (they
+// face different zones, or the outside and a zone).
+export function mergeSurfacesIn(tx, model, names) {
+  const glazed = begin(tx.epjson);
+  const ep = tx.epjson, list = allSurfaces(ep), group = names.map((n) => list.find((s) => s.name === n)).filter(Boolean);
+  if (group.length < 2) throw new Error('Pick two surfaces or more.');
+  const t = group[0];
+  if (group.some((x) => x.zone !== t.zone)) throw new Error('Only surfaces of one zone are merged.');
+  if (group.some((x) => dot(x.n, t.n) < 1 - 1e-3 || x.pts.some((p) => Math.abs(dot(t.n, p) - t.d) > TOL))) throw new Error('Only surfaces in one plane, facing the same way, are merged.');
+  const A = axesOf(t.n), area = (x) => Math.abs(ringArea(x.pts.map((p) => to2(A, p))));
+  const u = noHoles(pc.union(...group.map((x) => [x.pts.map((p) => to2(A, p)).concat([to2(A, x.pts[0])])])));
+  if (u.length !== 1) throw new Error('Only surfaces that meet along an edge are merged.');
+  const keep = [...group].sort((a, b) => area(b) - area(a))[0];
+  let R = openRing(u[0][0]);
+  if (ringArea(R) < 0) R = R.reverse();
+  writePts(ep, tx.get('BuildingSurface:Detailed', keep.name), lift(R, keep, group, A), keep.zone);
+  for (const x of group) {
+    if (x === keep) continue;
+    for (const [wn, w] of Object.entries(ep['FenestrationSurface:Detailed'] || {})) if (w.building_surface_name === x.name) tx.get('FenestrationSurface:Detailed', wn).building_surface_name = keep.name;
+    tx.remove('BuildingSurface:Detailed', x.name);
+  }
+  finish(tx, glazed);
+  const inPlane = (s) => s.zone === t.zone && dot(s.n, t.n) > 1 - 1e-3 && s.pts.every((p) => Math.abs(dot(t.n, p) - t.d) < TOL);
+  const before = list.filter(inPlane).length, after = allSurfaces(ep).filter(inPlane).length;
+  if (after >= before) throw new Error('Those surfaces face different zones (or one the outside), so matching keeps them apart.');
   return true;
 }

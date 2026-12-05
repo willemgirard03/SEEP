@@ -4,7 +4,7 @@
 // made a zone. The figure beside it is the wall's length.
 
 import * as THREE from 'three';
-import { gripMark, line, label, CLICK_PX } from './handles.js';
+import { gripMark, line, label, CLICK_PX, handlesOn } from './handles.js';
 import { moveWallEnd, turnPlan } from '../src/model/massing.js';
 
 export class WallEnds3D {
@@ -36,7 +36,7 @@ export class WallEnds3D {
     const w = this.wall(), v = this.view;
     const canvas = v.renderer.domElement, cr = canvas.getBoundingClientRect(), kr = v.container.getBoundingClientRect();
     Object.assign(this.svg.style, { left: `${cr.left - kr.left}px`, top: `${cr.top - kr.top}px`, width: `${cr.width}px`, height: `${cr.height}px` });
-    if (!w || this.tools.tool) { this.svg.innerHTML = ''; return; }
+    if (!w || this.tools.tool || !handlesOn()) { this.svg.innerHTML = ''; return; }
     const m = this.massing(), z = m.levels[w.base].z, P = (p) => this.tools.P3([p[0], p[1], z]), d = this.drag;
     const a = d?.end === 'a' && d.p ? d.p : w.a, b = d?.end === 'b' && d.p ? d.p : w.b, A = P(a), B = P(b);
     let g = '';
