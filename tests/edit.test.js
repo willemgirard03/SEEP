@@ -85,7 +85,7 @@ test('a layer made thicker changes only its own construction', { skip }, () => {
   if (epjson.Construction[name + '_FLIPPED']) assert.deepEqual(layersOf(epjson.Construction[name + '_FLIPPED']), layersOf(epjson.Construction[name]).reverse());
   // Layers added and removed, and a copy that does not share materials.
   const n0 = layersOf(epjson.Construction[name]).length;
-  edit(epjson, (tx) => addLayer(tx, name, 0, m));
+  edit(epjson, (tx) => addLayer(tx, name, 0, layersOf(epjson.Construction[name])[i])); // (renamed by its thickness when only it used it)
   assert.equal(layersOf(epjson.Construction[name]).length, n0 + 1);
   edit(epjson, (tx) => removeLayer(tx, name, 0));
   edit(epjson, (tx) => copyConstruction(tx, name, 'My wall'));

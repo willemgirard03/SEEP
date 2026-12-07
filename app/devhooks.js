@@ -10,7 +10,7 @@
 //   await __seep.open('Emmenweid')          an example model (by part of its name); 'massing': a new one
 //   await __seep.view('Level 1 plan')       the active view's kind, by its name in the view's list
 //   await __seep.tool('wall')               a ribbon tool by its data-tool (again: stops it)
-//   await __seep.lib('furniture', 'desk')   a Populate library tile (the library opened first)
+//   await __seep.lib('furniture', 'desk')   a library tile dragged into a view (its command started; { click: true }: clicked)
 //   await __seep.move(p) / click(p, { shift }) / drag(a, b) / key('Escape', { ctrl })
 //   __seep.state()                          tool, selection, undo count and last edit, message shown
 //   __seep.notes()                          the texts on the tools' layer and the plan's own layer
@@ -23,11 +23,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function installDevHooks(app) {
   const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || /[?&]dev\b/.test(location.search);
   if (!local) return;
-  // a hidden tab is given no animation frames, and the drawings wait on them: run them on a timer
-  // there (negative ids, so each kind is cancelled by its own)
+  // a hidden tab, or a background tab of the browser pane (which says it is visible), is given no
+  // animation frames, and the drawings wait on them: a frame not given within 100 ms (16 ms hidden) is
+  // run on a timer instead, once either way
   const raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
-  window.requestAnimationFrame = (f) => (document.hidden ? -setTimeout(() => f(performance.now()), 16) : raf(f));
-  window.cancelAnimationFrame = (id) => (id < 0 ? clearTimeout(-id) : caf(id));
+  let nid = 0;
+  const live = new Map();
+  window.requestAnimationFrame = (f) => {
+    const id = ++nid;
+    let a = 0, b = 0;
+    const end = () => { live.delete(id); if (a) caf(a); clearTimeout(b); };
+    const run = (t) => { if (!live.has(id)) return; end(); f(t); };
+    live.set(id, end);
+    if (!document.hidden) a = raf(run);
+    b = setTimeout(() => run(performance.now()), document.hidden ? 16 : 100);
+    return id;
+  };
+  window.cancelAnimationFrame = (id) => live.get(id)?.();
 
   const $ = (id) => document.getElementById(id);
   const settle = async (ms = 60) => { await sleep(ms); await new Promise((r) => window.requestAnimationFrame(() => r())); };
@@ -90,12 +102,25 @@ export function installDevHooks(app) {
       if (b && b.getClientRects().length) b.click(); else app.tools.start(name);
       return after();
     },
-    async lib(cat, id) {
-      if ($('objlib').hidden || !$('objlib').getClientRects().length) $('pop-lib').click();
+    async lib(cat, id, o = {}) {
+      const tab = cat === 'window' || cat === 'door' ? 'openings' : String(cat).startsWith('asm-') ? 'assemblies' : 'populate';
+      app.occLib.setFolded(false);
+      if (app.occLib.tab !== tab) app.occLib.setTab(tab);
       await settle();
       const t = $('objlib').querySelector(`[data-ol-cat="${cat}"][data-ol-pick="${id}"]`);
       if (!t) throw new Error(`No ${cat} tile "${id}": ${[...$('objlib').querySelectorAll('[data-ol-pick]')].map((x) => `${x.dataset.olCat}:${x.dataset.olPick}`).join(', ')}`);
-      t.click();
+      // { click: true }: a click (opens it, or gives it to the selection); { at: p }: let go at that point
+      // of the active plan view (onto what is there, else its command started there); else as dragged
+      // into a view (its command started: the next click places it)
+      if (o.click) t.click();
+      else if (o.at) {
+        // dragged: its command started, moved to the point (its preview, or what it would replace, lit), let go
+        const [x, y] = screen(o.at), api = app.occLib.api;
+        app.occLib.focus = { cat, id }; api.dragStart(cat, id); await settle();
+        fire('pointermove', o.at, { held: true }); o.lit = api.dropAt(x, y, cat, id); await settle();
+        if (o.lit) api.onDrop(cat, id, x, y); else api.dropEnd();
+      }
+      else { app.occLib.focus = { cat, id }; app.occLib.api.onDrop(cat, id); }
       return after();
     },
     async move(p, o = {}) { fire('pointermove', p, o); return after(o.wait); },

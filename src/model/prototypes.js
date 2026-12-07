@@ -39,7 +39,7 @@ const dayWord = (ks) => {
 // The schedule brought into the model (once: a schedule of its name already there is used), its name
 // returned. tx: an edit transaction; freeName(types, name) -> a name not yet used.
 export function addPrototype(tx, s, freeName) {
-  const ep = tx.epjson, name = prototypeName(s);
+  const ep = tx.epjson, name = s.modelName || prototypeName(s); // modelName: a library schedule's own
   if (ep['Schedule:Year']?.[name]) return name;
   if (!ep.ScheduleTypeLimits?.[s.limits]) Object.assign(tx.get('ScheduleTypeLimits', s.limits, true), { lower_limit_value: 0, upper_limit_value: 1, numeric_type: 'Continuous' });
   // each period's days, and the days each profile has over the year
@@ -72,7 +72,7 @@ export function addPrototype(tx, s, freeName) {
 // <schedule> · <shape>"; one of that name with the same hours already there is used.
 const same = (o, v) => v.every((x, h) => Number(o?.[`hour_${h + 1}`]) === x);
 function dayProfile(tx, s, i, freeName) {
-  const ep = tx.epjson, v = s.profiles[i], base = `${s.building} ${s.name} · ${shapeOf(v)}`;
+  const ep = tx.epjson, v = s.profiles[i], base = `${s.modelName || `${s.building} ${s.name}`} · ${shapeOf(v)}`;
   for (let k = 1; k < 50; k++) {
     const n = k === 1 ? base : `${base} ${k}`, o = ep['Schedule:Day:Hourly']?.[n];
     if (!o) break;

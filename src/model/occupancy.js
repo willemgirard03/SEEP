@@ -20,14 +20,35 @@
 export const newOccupancy = () => ({ crowds: [], lights: [], furniture: [], lib: PRESETS.map((p) => ({ ...p })), next: 1 });
 
 // Metabolic rates for typical tasks, ASHRAE 55-2010 Addendum g, Table 5.2.1.2 (from the ASHRAE
-// Handbook - Fundamentals); 1 met = 58.2 W/m2, an adult 1.8 m2 of skin.
+// Handbook - Fundamentals); 1 met = 58.2 W/m2, an adult 1.8 m2 of skin. By the table's groups; a task the
+// table gives as a range at its middle (range: its ends). The first six were read from the table; the
+// rest (marked read: false) are as the table is recalled, not read again here (METHODS.md).
 export const ACTIVITIES = {
-  seated: { label: 'Seated, quiet', met: 1.0 },
-  reading: { label: 'Reading, seated', met: 1.0 },
-  typing: { label: 'Typing', met: 1.1 },
-  standing: { label: 'Standing, relaxed', met: 1.2 },
-  filing: { label: 'Filing, standing', met: 1.4 },
-  walking: { label: 'Walking about', met: 1.7 },
+  sleeping: { group: 'Resting', label: 'Sleeping', met: 0.7, read: false },
+  reclining: { group: 'Resting', label: 'Reclining', met: 0.8, read: false },
+  seated: { group: 'Resting', label: 'Seated, quiet', met: 1.0 },
+  standing: { group: 'Resting', label: 'Standing, relaxed', met: 1.2 },
+  walk09: { group: 'Walking (on the level)', label: 'Walking, 0.9 m/s', met: 2.0, read: false },
+  walk12: { group: 'Walking (on the level)', label: 'Walking, 1.2 m/s', met: 2.6, read: false },
+  walk18: { group: 'Walking (on the level)', label: 'Walking, 1.8 m/s', met: 3.8, read: false },
+  reading: { group: 'Office', label: 'Reading, seated', met: 1.0 },
+  writing: { group: 'Office', label: 'Writing', met: 1.0, read: false },
+  typing: { group: 'Office', label: 'Typing', met: 1.1 },
+  filingSeated: { group: 'Office', label: 'Filing, seated', met: 1.2, read: false },
+  filing: { group: 'Office', label: 'Filing, standing', met: 1.4 },
+  walking: { group: 'Office', label: 'Walking about', met: 1.7 },
+  lifting: { group: 'Office', label: 'Lifting, packing', met: 2.1, read: false },
+  cooking: { group: 'Work', label: 'Cooking', met: 1.8, range: [1.6, 2.0], read: false },
+  cleaning: { group: 'Work', label: 'House cleaning', met: 2.7, range: [2.0, 3.4], read: false },
+  limbs: { group: 'Work', label: 'Seated, heavy limb movement', met: 2.2, read: false },
+  sawing: { group: 'Work', label: 'Machine work, sawing (table saw)', met: 1.8, read: false },
+  machineLight: { group: 'Work', label: 'Machine work, light (electrical industry)', met: 2.2, range: [2.0, 2.4], read: false },
+  machineHeavy: { group: 'Work', label: 'Machine work, heavy', met: 4.0, read: false },
+  bags: { group: 'Work', label: 'Handling 50 kg bags', met: 4.0, read: false },
+  dancing: { group: 'Leisure', label: 'Dancing, social', met: 3.4, range: [2.4, 4.4], read: false },
+  exercise: { group: 'Leisure', label: 'Calisthenics, exercise', met: 3.5, range: [3.0, 4.0], read: false },
+  tennis: { group: 'Leisure', label: 'Tennis, singles', met: 3.8, range: [3.6, 4.0], read: false },
+  basketball: { group: 'Leisure', label: 'Basketball', met: 6.3, range: [5.0, 7.6], read: false },
 };
 export const wattsOf = (activity) => (ACTIVITIES[activity]?.met ?? 1) * 58.2 * 1.8;
 
@@ -238,8 +259,10 @@ export function floorsAt(model, z) {
 // than SPACING to each other (dart throwing, a Poisson-disk sample), each turned at random and seated or
 // standing by its posture, and at least buffer (m) in from the boundary (it holds them in, it does not
 // take any away: as many as fit). A room's walls are its floor's outer edges: where a zone's floor is in
-// pieces, the seams between them are not walls. Returns { people: [{ x, y, yaw, seated, zone, phase }], fitted }.
-export function scatter(crowd, floors) {
+// pieces, the seams between them are not walls. A crowd with a parent zone (crowd.zone) is kept within
+// that zone's floor (its edges with other zones are walls to it). Returns { people: [{ x, y, yaw, seated, zone, phase }], fitted }.
+export function scatter(crowd, floorsAll) {
+  const floors = crowd.zone ? floorsAll.filter((f) => f.zone === crowd.zone) : floorsAll;
   const r = rng(crowd.seed), P = loopsOf(crowd.shape).flat(), buf = Math.max(0, crowd.buffer || 0);
   const x0 = Math.min(...P.map((p) => p[0])), x1 = Math.max(...P.map((p) => p[0])), y0 = Math.min(...P.map((p) => p[1])), y1 = Math.max(...P.map((p) => p[1]));
   const bounds = loopsOf(crowd.shape).flatMap((L) => L.map((a, i) => [a, L[(i + 1) % L.length]]));
@@ -298,36 +321,55 @@ export function wallsOf(floors) {
 
 // Every place someone can be, in model coordinates: each crowd's scatter (peopleOf(crowd).people) and
 // each seat of each piece of furniture, with the zone it is in and a fixed random rank (from the crowd's
-// seed and the person's place in it; from the piece's id and the seat's place). { x, y, z, yaw, seated,
-// chair (a figure brings its own chair: false at furniture, which has one), zone, phase, name, key, rank }
+// seed and the person's place in it; from the piece's id and the seat's place), and its array's fill
+// priority (prio: the array's own, else furniture 1 and crowds 2). { x, y, z, yaw, seated, chair (a
+// figure brings its own chair: false at furniture, which has one), zone (a piece's parent zone where it
+// has one), phase, name, key, unitRank, rank, prio }
 export function placesOf(state, peopleOf, floorsAt) {
   const out = [], floors = new Map(), fl = (z) => floors.get(z) || floors.set(z, floorsAt(z)).get(z);
-  for (const c of state.crowds) peopleOf(c).people.forEach((p, i) => { const rank = rng(c.seed * 7919 + i * 31 + 1)(); out.push({ ...p, z: c.z, chair: true, seat: false, unitRank: rank, rank, name: `crowd:${c.id}`, key: `c${c.id}.${i}` }); });
+  for (const c of state.crowds) peopleOf(c).people.forEach((p, i) => { const rank = rng(c.seed * 7919 + i * 31 + 1)(); out.push({ ...p, z: c.z, chair: true, seat: false, unitRank: rank, rank, prio: c.priority ?? 2, name: `crowd:${c.id}`, key: `c${c.id}.${i}` }); });
   for (const F of state.furniture || []) {
     const u = F.box.u, v = [-u[1], u[0]], turn = Math.atan2(u[1], u[0]), seats = seatsOf(F);
     fittings(F).forEach((q, k) => { const unitRank = rng(F.id * 7907 + k * 17 + 3)(); seats.forEach((s, j) => {
       const x = q[0] + s.x * u[0] + s.y * v[0], y = q[1] + s.x * u[1] + s.y * v[1];
       // a seated figure faces its +y: turned so that is the seat's way
-      out.push({ x, y, z: F.z, yaw: turn + s.a - Math.PI / 2, seated: true, chair: false, seat: true, unitRank, rank: j, zone: fl(F.z).find((f) => insidePoly(f.poly, [x, y]))?.zone ?? null, phase: (F.id * 7 + k * 3 + j) * 0.61, name: `furn:${F.id}`, key: `f${F.id}.${k}.${j}` });
+      out.push({ x, y, z: F.z, yaw: turn + s.a - Math.PI / 2, seated: true, chair: false, seat: true, unitRank, rank: j, prio: F.priority ?? 1, zone: F.zone ?? fl(F.z).find((f) => insidePoly(f.poly, [x, y]))?.zone ?? null, phase: (F.id * 7 + k * 3 + j) * 0.61, name: `furn:${F.id}`, key: `f${F.id}.${k}.${j}` });
     }); });
   }
   return out;
 }
-// Who is present at a moment: in each zone, round(target x fraction) people (target(zone): the zone's
-// target count, or null for one with none: then its places), fraction(zone) its occupancy schedule now.
-// They take its places seats first, each piece of furniture filling whole before the next (a meeting
-// table in use or not; desks one by one), then crowds' places, each in a fixed random order: so people
-// arrive as the schedule rises and none move, and the same hour shows the same people. Returns the keys
-// of the places taken, with each zone's people present and unplaced: { keys: Set, zones: { zone: { present, unplaced } } }.
-export function presentOf(places, fraction, target = () => null) {
+// Who is present at a moment: in each zone, round(count(zone)) people (count: the people its Typical,
+// Max and occupancy schedule give now, loads.js peopleAt; null for a zone with no people set: then all
+// its places). They take its arrays' places by the arrays' fill priority (prio, 1 first): a priority's
+// arrays fill together, each equally full (its share by its number of places, the people left over
+// to the largest remainders), and only once they are full do the next priority's take any. Within an
+// array, a piece of furniture fills whole before the next (a meeting table in use or not; desks one by
+// one), each in a fixed random order: so people arrive as the schedule rises and none move, and the
+// same hour shows the same people. Returns the keys of the places taken, with each zone's people
+// present and unplaced (more people than places): { keys: Set, zones: { zone: { present, unplaced } } }. **own**
+export function presentOf(places, count = () => null) {
   const by = new Map(), keys = new Set(), zones = {};
   for (const p of places) (by.get(p.zone) || by.set(p.zone, []).get(p.zone)).push(p);
   for (const [zone, list] of by) {
-    const f = zone == null ? 1 : Math.max(0, Math.min(1, fraction(zone))), t = zone == null ? null : target(zone);
-    const n = Math.round((t ?? list.length) * f);
-    const order = [...list].sort((a, b) => (a.seat === b.seat ? 0 : a.seat ? -1 : 1) || a.unitRank - b.unitRank || a.rank - b.rank);
-    for (const p of order.slice(0, n)) keys.add(p.key);
-    if (zone != null) zones[zone] = { present: n, unplaced: Math.max(0, n - list.length) };
+    const c = zone == null ? null : count(zone), n = c == null ? list.length : Math.max(0, Math.round(c));
+    const arrays = new Map();
+    for (const p of list) (arrays.get(p.name) || arrays.set(p.name, []).get(p.name)).push(p);
+    const tiers = new Map();
+    for (const a of arrays.values()) {
+      a.sort((x, y) => (x.unitRank ?? 0) - (y.unitRank ?? 0) || (x.rank ?? 0) - (y.rank ?? 0));
+      const pr = a[0].prio ?? (a[0].seat ? 1 : 2);
+      (tiers.get(pr) || tiers.set(pr, []).get(pr)).push(a);
+    }
+    let left = n;
+    for (const pr of [...tiers.keys()].sort((x, y) => x - y)) {
+      const T = tiers.get(pr), cap = T.reduce((s, a) => s + a.length, 0), k = Math.min(left, cap);
+      const ex = T.map((a) => (k * a.length) / cap), take = ex.map(Math.floor);
+      let r = k - take.reduce((s, x) => s + x, 0);
+      for (const [, i] of ex.map((e, i) => [e - take[i], i]).sort((x, y) => y[0] - x[0] || x[1] - y[1])) if (r > 0 && take[i] < T[i].length) { take[i]++; r--; }
+      T.forEach((a, i) => { for (const p of a.slice(0, take[i])) keys.add(p.key); });
+      left -= k;
+    }
+    if (zone != null) zones[zone] = { present: n, unplaced: Math.max(0, left) };
   }
   return { keys, zones };
 }
@@ -338,6 +380,55 @@ export function measuredOf(state, places, floorsAt) {
   for (const p of places) if (p.zone) { const m = at(p.zone); m.people++; if (p.seat) m.seats++; }
   for (const L of state.lights) for (const q of fittings(L)) { const z = fl(L.z).find((f) => insidePoly(f.poly, q))?.zone; if (z) { const m = at(z); m.lights += L.watts; m.fittings++; } }
   return out;
+}
+
+// ----- lights on (PLAN.md, Populate into EnergyPlus) -----
+// Every fitting drawn, with the zone it is in (by floor), its watts, its array's on order (priority, 1
+// first) and its place among its array's fittings in that zone:
+// [{ key: 'l<id>.<k>', id, zone, watts, prio, i, n }]
+export function lightFittings(state, floorsAt) {
+  const out = [], floors = new Map(), fl = (z) => floors.get(z) || floors.set(z, floorsAt(z)).get(z);
+  for (const L of state.lights) {
+    const mine = [];
+    fittings(L).forEach((q, k) => { const zone = fl(L.z).find((f) => insidePoly(f.poly, q))?.zone; if (zone) mine.push({ key: `l${L.id}.${k}`, id: L.id, zone, watts: L.watts, prio: L.priority ?? 1 }); });
+    const by = new Map();
+    for (const f of mine) (by.get(f.zone) || by.set(f.zone, []).get(f.zone)).push(f);
+    for (const list of by.values()) list.forEach((f, i) => out.push({ ...f, i, n: list.length }));
+  }
+  return out;
+}
+// How lit each fitting is (0 to 1) when its zone's lights give `watts` now (on(zone): { watts, dim },
+// or null: all on). The on orders come on one after another: order 1 fully before order 2. Dimmed, an
+// order's fittings all at one level, so the watts lit are exactly those asked; switched, whole fittings
+// on in a fixed order (the order's arrays taking turns, each from its first fitting), as many as come
+// nearest the watts asked. Fittings beyond the watts stay off. Returns { level: Map key -> 0..1,
+// zones: { zone: { on (W lit), drawn (W) } } }. **own**
+export function lightsAt(fits, on = () => null) {
+  const level = new Map(), zones = {}, by = new Map();
+  for (const f of fits) (by.get(f.zone) || by.set(f.zone, []).get(f.zone)).push(f);
+  for (const [zone, list] of by) {
+    const drawn = list.reduce((s, f) => s + f.watts, 0), c = on(zone);
+    if (!c) { for (const f of list) level.set(f.key, 1); zones[zone] = { on: drawn, drawn }; continue; }
+    const tiers = new Map();
+    for (const f of list) (tiers.get(f.prio) || tiers.set(f.prio, []).get(f.prio)).push(f);
+    let left = Math.max(0, Math.min(c.watts, drawn)), lit = 0;
+    for (const pr of [...tiers.keys()].sort((a, b) => a - b)) {
+      const T = tiers.get(pr), cap = T.reduce((s, f) => s + f.watts, 0), k = Math.min(left, cap);
+      if (c.dim) { for (const f of T) level.set(f.key, cap > 0 ? k / cap : 0); lit += k; }
+      else {
+        let acc = 0;
+        for (const f of [...T].sort((a, b) => (a.i + 0.5) / a.n - (b.i + 0.5) / b.n || a.id - b.id)) {
+          const go = acc + f.watts / 2 <= k + 1e-9;
+          level.set(f.key, go ? 1 : 0);
+          if (go) acc += f.watts;
+        }
+        lit += acc;
+      }
+      left -= k;
+    }
+    zones[zone] = { on: lit, drawn };
+  }
+  return { level, zones };
 }
 
 // Loops moved in by b (m) towards the inside of the area they bound (inside(p): whether p is in it):
@@ -423,7 +514,8 @@ export function footprintOf(item) {
   return { x0, x1, y0, y1 };
 }
 // The floors of the level an array stands on (their outlines, model axes), when the page has a model:
-// every member must stand over them as well, so nothing is placed outside the building (setFloorsOf).
+// every member must stand over them as well, so nothing is placed outside the building (setFloorsOf:
+// fn(z) the level's floors; fn(z, zone) that zone's on it, for an array with a parent zone, item.zone).
 let floorsOf = null;
 export const setFloorsOf = (fn) => { floorsOf = fn; };
 // its footprint, grown by g, sampled every 0.2 m or closer: each sample passing test
@@ -440,8 +532,11 @@ function footprintIn(item, p, g, test) {
 export function kept(item, p) {
   const P = item.confine?.polys, S = item.confine?.shape, F = floorsOf?.(item.z);
   if (F && !footprintIn(item, p, 0, (q) => F.some((poly) => insidePoly(poly, q)))) return false;
+  // a parent zone: wholly over its floor
+  if (item.zone && floorsOf) { const Z = floorsOf(item.z, item.zone); if (!Z?.length || !footprintIn(item, p, 0, (q) => Z.some((poly) => insidePoly(poly, q)))) return false; }
   if (!P?.length && !S) return true;
-  return footprintIn(item, p, Math.max(0, item.buffer || 0), (q) => (S ? insideShape(S, q) : P.some((poly) => insidePoly(poly, q))));
+  // (a hair inside: a member filling its cell to the boundary's edge, as a rectangle's are, is kept)
+  return footprintIn(item, p, Math.max(0, item.buffer || 0) - 1e-4, (q) => (S ? insideShape(S, q) : P.some((poly) => insidePoly(poly, q))));
 }
 export const countOf = (light) => fittings(light).length;
 
@@ -471,11 +566,12 @@ export function overlapCount(a, b) {
   return n;
 }
 
-// The heat drawn in, by zone: people (W, at their activity) and lights (W), for the zone summary.
-export function heatByZone(state, model, peopleOf) {
+// The heat drawn in, by zone: people (W, at their zone's activity: activityOf(zone) W each, else their
+// own) and lights (W), for the zone summary.
+export function heatByZone(state, model, peopleOf, activityOf = null) {
   const out = {};
   const add = (z, k, w) => { if (!z) return; (out[z] ||= { people: 0, count: 0, lights: 0 })[k] += w; };
-  for (const c of state.crowds) for (const p of peopleOf(c).people) { add(p.zone, 'people', wattsOf(c.activity)); add(p.zone, 'count', 1); }
+  for (const c of state.crowds) for (const p of peopleOf(c).people) { add(p.zone, 'people', activityOf?.(p.zone) ?? wattsOf(c.activity)); add(p.zone, 'count', 1); }
   for (const L of state.lights) {
     const floors = floorsAt(model, L.z);
     for (const q of fittings(L)) add(floors.find((f) => insidePoly(f.poly, q))?.zone, 'lights', L.watts);

@@ -10,10 +10,12 @@
 //    says on how many days it applies and how many a card above covers. Drag a card by its grip to
 //    reorder; the Default card, last, takes every day no card does. New events go to the top, new
 //    repeating schedules just under the events.
-//  - The chosen card's profile as 24 bars, 0.00-1.00: drag a bar up or down (0.05 steps; 0.01 with
-//    Shift) or click it to type; every card and occupancy schedule using the profile follows (Copy
-//    gives a card a profile of its own). On the day picked, the hour now is darker with a dot above
-//    it. Beside the bars, the people each gives at the zone's target and at its measured count.
+//  - The chosen card's profile as 24 bars, 0.00-1.00 (occupancy 0.00-2.00: 1 is the zone's Typical,
+//    2 its Max, the part above 1 drawn shorter): drag a bar up or down (0.05 steps; 0.01 with Shift)
+//    or click it to type; every card and occupancy schedule using the profile follows (Copy gives a
+//    card a profile of its own). On the day picked, the hour now is darker with a dot above it. Beside
+//    the bars, the people each value gives the zone (lighting and equipment: the watts at the target
+//    and as drawn).
 //  - Dates are picked on a month calendar that opens from a card (From / to, + Dates): a month at a
 //    time (‹ › the months, round the year; Year ‹ › the years), each day tinted by the schedule that takes it. Click the first day; the range then
 //    follows the pointer until the last day is clicked (Esc starts again). Its Year ‹ › changes the
@@ -23,7 +25,9 @@
 // the hour.
 //
 // mountScheduleEditor(el, { epjson(), zone, name, now (hour 0-23 picked), day (day of the year picked,
-//   0-based), counts() -> { target, measured, unit ('' people, 'W') }, label ('occupancy', 'lighting',
+//   0-based), counts() -> { target, measured, unit ('' people, 'W') } or, for occupancy, { people(v),
+//   typical, max, top (the highest value, 2) }, or { at(v, axis) (what v gives, as text), head, top },
+//   label ('occupancy', 'lighting', 'activity',
 //   'equipment': its undo steps' word), commit(fn(tx), what), freeName(types, name), setZoneSchedule(tx,
 //   name) }) ; refreshScheduleEditor()
 // Profiles with no names of their own (ClimateStudio gives each a random id) are shown by a name
@@ -154,6 +158,11 @@ function ownProfile(st, rs, tx, prof, as = null) {
 
 // The bars' frame: the left axis, 24 bars filling the width, the people axis at the right
 const PAD = 30, TOP = 16, RIGHT = 58;
+// The plot's scale: 0 to 1 over the lower part; where values go to top (occupancy: 2, Max) 1 to top over
+// the rest, UPPER of the height. hOf: a value's height; vOf: the value at a height.
+const UPPER = 0.32;
+const hOf = (H, top, v) => { if (top <= 1) return v * H; const H1 = H * (1 - UPPER); return v <= 1 ? v * H1 : H1 + ((v - 1) / (top - 1)) * (H - H1); };
+const vOf = (H, top, h) => { if (top <= 1) return h / H; const H1 = H * (1 - UPPER); return h <= H1 ? h / H1 : 1 + ((h - H1) / (H - H1)) * (top - 1); };
 const frame = (st) => ({ W: Math.max(6, ((st.pw || 300) - PAD - RIGHT) / 24), H: Math.max(40, (st.ph || 140) - TOP - 16) });
 function render(st) {
   const ep = st.epjson(), v = view(st), q = (c) => st.el.querySelector(c);
@@ -216,29 +225,30 @@ function cards(st, v, ep) {
 }
 
 function bars(st, v) {
-  const q = (c) => st.el.querySelector(c), vals = st.drag?.values || v.values, { target, measured, unit = '' } = st.counts();
+  const q = (c) => st.el.querySelector(c), vals = st.drag?.values || v.values, cnt = st.counts(), { target, measured, unit = '' } = cnt, top = cnt.top || 1, ppl = cnt.people;
   const n = (x) => `${Math.round(x)}${unit ? ` ${unit}` : ''}`;
   // the hour now shown where the chosen card takes the day picked (a constant schedule's only profile)
   const nowHere = st.now >= 0 && st.now < 24 && (v.constant || winnerOf(v.rs, st.dayIdx, v.wd0) === v.sel) ? st.now : -1;
   const { W, H } = frame(st), w = 24 * W + PAD + RIGHT, h = H + TOP + 16;
   let g = '';
-  for (const f of [0, 0.25, 0.5, 0.75, 1]) {
-    const y = TOP + H - f * H;
-    g += `<line x1="${PAD}" x2="${PAD + 24 * W}" y1="${y}" y2="${y}" class="schedgrid"/><text x="${PAD - 4}" y="${y + 3}" text-anchor="end" class="schedax">${f.toFixed(2)}</text>`;
-    const r = [target != null ? Math.round(f * target) : null, measured ? Math.round(f * measured) : null].filter((x) => x !== null).join(' · ');
+  for (const f of top > 1 ? [0, 0.25, 0.5, 0.75, 1, 1.5, 2] : [0, 0.25, 0.5, 0.75, 1]) {
+    const y = TOP + H - hOf(H, top, f);
+    g += `<line x1="${PAD}" x2="${PAD + 24 * W}" y1="${y}" y2="${y}" class="schedgrid${f === 1 && top > 1 ? ' strong' : ''}"/><text x="${PAD - 4}" y="${y + 3}" text-anchor="end" class="schedax">${f.toFixed(2)}</text>`;
+    const r = cnt.at ? cnt.at(f, true) : ppl ? (ppl(f) == null ? '' : `${Math.round(ppl(f))}${f === 1 ? ' typical' : f === top ? ' max' : ''}`) : [target != null ? Math.round(f * target) : null, measured ? Math.round(f * measured) : null].filter((x) => x !== null).join(' · ');
     if (r) g += `<text x="${PAD + 24 * W + 4}" y="${y + 3}" class="schedax">${r}</text>`;
   }
   vals.forEach((val, i) => {
-    const x = PAD + i * W + 1.5, bw = Math.max(1, W - 3), bh = Math.max(1, val * H), y = TOP + H - bh, now = i === nowHere;
+    const x = PAD + i * W + 1.5, bw = Math.max(1, W - 3), bh = Math.max(1, hOf(H, top, val)), y = TOP + H - bh, now = i === nowHere;
     g += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" class="schedbar${i === st.hover ? ' on' : ''}${now ? ' now' : ''}" data-h="${i}"/>`;
     if (now) g += `<circle cx="${x + bw / 2}" cy="${y - 5}" r="2.6" class="schednow"/>`;
     g += `<rect x="${x - 1.5}" y="${TOP}" width="${W}" height="${H}" fill="transparent" data-h="${i}" style="cursor:ns-resize"/>`;
     if (W >= 17 || i === st.hover) g += `<text x="${x + bw / 2}" y="${y - (now ? 10 : 3)}" text-anchor="middle" class="schedval" data-hv="${i}">${val.toFixed(2).replace(/^0/, '')}</text>`;
     if (i % 3 === 0) g += `<text x="${x}" y="${TOP + H + 11}" class="schedax">${i}</text>`;
   });
-  q('.schedplot').innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" class="schedsvg"><title>${esc(v.profile ? `${profileLabels(st.epjson()).get(v.profile) || v.profile}: d` : 'D')}rag a bar up or down (Shift: 0.01 steps), or click it to type</title>${g}<text x="${PAD + 24 * W + 4}" y="${TOP - 5}" class="schedax" font-weight="600">${[target != null ? 'target' : null, measured ? 'measured' : null].filter(Boolean).join(' · ')}</text></svg>`;
+  q('.schedplot').innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" class="schedsvg"><title>${esc(v.profile ? `${profileLabels(st.epjson()).get(v.profile) || v.profile}: d` : 'D')}rag a bar up or down (Shift: 0.01 steps), or click it to type</title>${g}<text x="${PAD + 24 * W + 4}" y="${TOP - 5}" class="schedax" font-weight="600">${cnt.at ? cnt.head || '' : ppl ? 'people' : [target != null ? 'target' : null, measured ? 'measured' : null].filter(Boolean).join(' · ')}</text></svg>`;
   const at = st.hover >= 0 ? st.hover : nowHere, av = at >= 0 ? vals[at] : null;
-  q('.schedread').textContent = av === null ? '' : `${at === nowHere && st.hover < 0 ? 'Now ' : ''}${String(at).padStart(2, '0')}:00–${String(at + 1).padStart(2, '0')}:00 · ${av.toFixed(2)}${target != null ? ` · ${n(av * target)} of ${n(target)} at the target` : ''}${measured ? ` · ${n(av * measured)} of ${n(measured)} measured` : ''}`;
+  const said = cnt.at ? (av === null ? '' : ` · ${cnt.at(av, false)}`) : ppl ? (ppl(av ?? 0) == null ? '' : ` · ${Math.round(ppl(av))} ${Math.round(ppl(av)) === 1 ? 'person' : 'people'} (typical ${Math.round(cnt.typical)}${cnt.max != null ? `, max ${Math.round(cnt.max)}` : ''})`) : `${target != null ? ` · ${n(av * target)} of ${n(target)} at the target` : ''}${measured ? ` · ${n(av * measured)} of ${n(measured)} measured` : ''}`;
+  q('.schedread').textContent = av === null ? '' : `${at === nowHere && st.hover < 0 ? 'Now ' : ''}${String(at).padStart(2, '0')}:00–${String(at + 1).padStart(2, '0')}:00 · ${av.toFixed(2)}${said}`;
 }
 
 // ----- the month calendar: a pop-up from a card, to pick a first and a last day -----
@@ -389,7 +399,7 @@ function onField(st, e) {
 function barAt(st, e) { const t = e.target.closest?.('[data-h]'); return t ? Number(t.dataset.h) : -1; }
 function valueAt(st, e) {
   const svg = st.el.querySelector('.schedsvg'), r = svg.getBoundingClientRect(), y = e.clientY - r.top, { H } = frame(st);
-  const v = Math.max(0, Math.min(1, (TOP + H - y) / H)), step = e.shiftKey ? 0.01 : 0.05;
+  const top = st.counts().top || 1, v = Math.max(0, Math.min(top, vOf(H, top, TOP + H - y))), step = e.shiftKey ? 0.01 : 0.05;
   return Math.round(v / step) * step;
 }
 function onHover(st, e) {
@@ -428,7 +438,7 @@ function typeHour(st, p, i) {
   Object.assign(box.style, { position: 'fixed', left: `${r.left - 20}px`, top: `${r.top - 26}px`, zIndex: 60, width: '120px' });
   document.body.appendChild(box);
   box.focus();
-  const done = (keep) => { const v = Number(box.value.replace(',', '.')); box.remove(); if (keep && box.value.trim() && Number.isFinite(v)) setHour(st, p, i, Math.max(0, Math.min(1, v))); };
+  const done = (keep) => { const v = Number(box.value.replace(',', '.')); box.remove(); if (keep && box.value.trim() && Number.isFinite(v)) setHour(st, p, i, Math.max(0, Math.min(st.counts().top || 1, v))); };
   box.addEventListener('keydown', (k) => { if (k.key === 'Enter') done(true); if (k.key === 'Escape') { k.stopPropagation(); done(false); } });
   box.addEventListener('blur', () => done(true));
 }

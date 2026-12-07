@@ -48,3 +48,14 @@ export const vbblPeople = (row, area) => Math.ceil(area / row[2] - 1e-9);
 // from, if any) }; none: custom. And its outdoor air rates' (NVV:ZoneAir): { src: 'ashrae' | 'custom', use }.
 export const USE_TYPE = 'NVV:ZoneUse';
 export const AIR_TYPE = 'NVV:ZoneAir';
+// A zone's Max (NVV:ZoneMax, named as the zone): the most people it may hold, { src: 'vbbl' | 'custom',
+// use (for vbbl, 'vbbl|' and the use), people }. None: its Typical (the People object) is the most.
+export const MAX_TYPE = 'NVV:ZoneMax';
+// A zone's lighting setting (NVV:ZoneLights, named as the zone): { asDrawn (EnergyPlus given the
+// fittings' watts, no more than Typical, in place of the template's), dim (an on order's arrays dim
+// together; false: whole fittings switch on in turn) }. None: { asDrawn: false, dim: true }.
+export const LIGHTS_TYPE = 'NVV:ZoneLights';
+// A zone's activity (NVV:ZoneActivity, named as the zone): { min, typ, max (keys of occupancy.js
+// ACTIVITIES), schedule (a 0-2 profile's Schedule:Year: 0 Min, 1 Typical, 2 Max; none: Typical all day) }.
+// None: the model's own activity schedule.
+export const ACTIVITY_TYPE = 'NVV:ZoneActivity';

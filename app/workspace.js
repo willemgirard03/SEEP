@@ -693,6 +693,16 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     listChanged() { fill3d(); for (const d of drawings) { if (d.pin !== null && !d.item) d.show(firstOf(d.type)); else d.options(); } repaint(); renderTabs(); },
     // the building or a cut changed: every drawing cut again
     redraw() { version++; for (const d of drawings) { d.bar3d(); d.setEditor(); } repaint(); },
+    // the plan editor under a point of the page (a library tile dragged over it), or null
+    editorAt(x, y) {
+      for (const d of drawings) {
+        const ed = d.editor;
+        if (!d.el.isConnected || ed?.kind !== 'plan') continue;
+        const r = ed.d.host.getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return ed;
+      }
+      return null;
+    },
     // the selection changed: drawn again over each plan
     selection() { for (const d of drawings) d.editor?.paint(); },
     // the air sampled again (null: none to show): every view showing it draws it

@@ -321,8 +321,9 @@ export class PlanEdit {
     const ov = this.d.ov;
     if (!ov || !this.picks()) { if (ov) ov.innerHTML = ''; return; }
     let g = '';
-    const sel = this.api.selected(), selPick = sel && this.find(sel);
-    for (const n of this.api.selection?.() || []) { if (n === sel) continue; const f = this.find(n); if (f) g += this.selMark(f, false); }
+    // of several selected, the one selected first drawn strong (the pop-up shows its settings), the rest light
+    const sel = this.api.selected(), first = this.api.firstSelected?.() || sel, selPick = first && this.find(first);
+    for (const n of this.api.selection?.() || []) { if (n === first) continue; const f = this.find(n); if (f) g += this.selMark(f, false); }
     if (selPick) g += this.selMark(selPick, true);
     for (const n of this.chain || []) { const f = this.find(n); if (f) g += this.outline(f, { stroke: 'var(--glass)', w: 2.4, dash: '6 4' }); }
     g += this.sectionLines() + this.doorSwings() + this.windowSwings();
@@ -336,6 +337,11 @@ export class PlanEdit {
     // the hover as the plan is now (after an edit, the thing under the pointer may have moved or gone)
     if (this.hover) { const f = this.find(this.hover.name); this.hover = f ? { ...f, name: this.hover.name } : null; }
     if (this.hover && this.hover.name !== sel && !this.api.tools.tool) g += /^(crowd|light|furn)$/.test(this.hover.kind) ? this.api.occupancyHover?.(this, this.hover.name) || '' : this.outline(this.hover, { stroke: 'var(--glass)', w: 2.6, dash: '6 4' });
+    // a library tile dragged over what it would replace (import.js): that lit, whatever tool is on
+    if (this.dropHover) {
+      const f = this.find(this.dropHover.name), h = f && { ...f, name: this.dropHover.name };
+      if (h) g += /^(crowd|light|furn)$/.test(h.kind) ? this.api.occupancyHover?.(this, h.name) || '' : this.outline(h, { stroke: 'var(--glass)', w: 3.2, dash: '6 4' });
+    }
     this.grips = [];
     g += this.roofsDrawn(sel) + this.pathsDrawn(sel) + (this.api.occupancyDrawn?.(this, sel) || '');
     if (!this.drag) this.figs = null;
@@ -527,7 +533,7 @@ export class PlanEdit {
       const T = (p) => this.d.toPx(p[0] - o3[0], p[1] - o3[1]), H = T(L.hinge), E = T(L.shut), P = T(L.tip), r = Math.hypot(E[0] - H[0], E[1] - H[1]);
       const sweep = (E[0] - H[0]) * (P[1] - H[1]) - (E[1] - H[1]) * (P[0] - H[0]) > 0 ? 1 : 0;
       g += `<path d="M${E[0].toFixed(1)},${E[1].toFixed(1)} A${r.toFixed(1)},${r.toFixed(1)} 0 0 ${sweep} ${P[0].toFixed(1)},${P[1].toFixed(1)}" fill="none" stroke="var(--ink3)" stroke-width="0.7" stroke-dasharray="3 2"/>`;
-      g += line(H[0], H[1], P[0], P[1], { stroke: '#9A5B34', w: 2 });
+      g += line(H[0], H[1], P[0], P[1], { stroke: '#3A3A3A', w: 2 });
     }
     return g;
   }
@@ -536,10 +542,10 @@ export class PlanEdit {
   selMark(f, strong) {
     const T = (p) => this.d.toPx(p[0], p[1]);
     let g = '';
-    if (f.kind === 'zone') g += f.item.polys.map((P) => poly(P.map(T), { fill: SEL, op: 0.1 })).join('');
-    else if ((f.kind === 'surface' || f.kind === 'wall') && f.item.loops.length) g += f.item.loops.map((L) => poly(L.map(T), { fill: SEL, op: 0.42 })).join('');
-    else g += this.outline(f, { fill: SEL, op: 0.42 });
-    return g + this.outline(f, { stroke: SEL, w: strong ? 1.6 : 1.2 });
+    if (f.kind === 'zone') g += f.item.polys.map((P) => poly(P.map(T), { fill: SEL, op: strong ? 0.16 : 0.06 })).join('');
+    else if ((f.kind === 'surface' || f.kind === 'wall') && f.item.loops.length) g += f.item.loops.map((L) => poly(L.map(T), { fill: SEL, op: strong ? 0.42 : 0.22 })).join('');
+    else g += this.outline(f, { fill: SEL, op: strong ? 0.42 : 0.22 });
+    return g + this.outline(f, strong ? { stroke: SEL, w: 2 } : { stroke: SEL, w: 1.1, dash: '5 3' });
   }
   // A wall's length as a dimension beside it (ticks at its ends, outward of the room), its figure typed
   // over with a click (in any unit): fig { kind: 'wall', id } or { kind: 'face', zone, face }, len (m).
@@ -887,6 +893,10 @@ export class PlanEdit {
       this.paint();
       return;
     }
+    // a library tile being dragged: only what it would replace is lit (import.js), not what a click picks
+    if (this.api.libDragging?.()) { if (this.hover) { this.hover = null; this.chain = null; this.paint(); } return; }
+    // a grip of people, furniture or lights being dragged: nothing under the pointer lit
+    if (this.api.occDragging?.()) { if (this.hover) { this.hover = null; this.chain = null; this.paint(); } return; }
     this.lastE = e;
     const g = this.gripAt(e), h = g ? null : this.pickAt(e);
     const fg = !g && this.figAt(e);

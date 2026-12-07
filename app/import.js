@@ -5,15 +5,17 @@ import { frameOf, askNumber } from './sections.js';
 import { View3D, fade, TYPE_COLORS, PROBLEM, OPEN_WINDOW, zoneColor, pressureColor, NO_PRESSURE, co2Color, CO2_SCALE, peopleColor } from './view3d.js';
 import { footprintAxis, toAirflowNetwork, freshAirTargets, isToilet } from '../src/model/airflow-network.js';
 import { outdoorAirByZone, requiredOutdoorAir } from '../src/solver/freshair.js';
-import { newOccupancy, scatter, floorsAt, fittings, ACTIVITIES, wattsOf, heatByZone, outline, centreOf, moveShape, turnShape, insidePoly, polyArea, layoutAxis, anchorOf, justSign, countOf, loopsOf, insideShape, shapeArea, kept, linesOf, insetLoops, boxIn, layerOf, overlapCount, placesOf, presentOf, measuredOf, weldPolys, rng, presetOf, applyPreset, setPreset, duplicatePreset, seatsOf, setFloorsOf, footprintOf } from '../src/model/occupancy.js';
+import { newOccupancy, scatter, floorsAt, fittings, lightFittings, lightsAt, LIGHT_TYPES, ACTIVITIES, wattsOf, heatByZone, outline, centreOf, moveShape, turnShape, insidePoly, polyArea, layoutAxis, anchorOf, justSign, countOf, loopsOf, insideShape, shapeArea, kept, linesOf, insetLoops, boxIn, layerOf, overlapCount, placesOf, presentOf, measuredOf, weldPolys, rng, presetOf, applyPreset, setPreset, duplicatePreset, seatsOf, setFloorsOf, footprintOf } from '../src/model/occupancy.js';
 import { ObjLibrary } from './objlib.js';
 import { mountScheduleEditor, refreshScheduleEditor } from './schededit.js';
 import { landFluid } from './landfluid.js';
 import { loadSchedules } from '../src/model/schedrules.js';
 import { SETS, prototypeSchedules, findPrototype, prototypeName, prototypeNote, addPrototype } from '../src/model/prototypes.js';
-import { ASHRAE_62_1, VBBL_2025, ashraePeople, vbblPeople, USE_TYPE, AIR_TYPE } from '../src/model/occupancies.js';
+import { ASHRAE_62_1, VBBL_2025, ashraePeople, vbblPeople, USE_TYPE, AIR_TYPE, MAX_TYPE, LIGHTS_TYPE, ACTIVITY_TYPE } from '../src/model/occupancies.js';
+import * as ZT from '../src/model/zonetemplates.js';
+import * as GZ from '../src/model/glazing.js';
 import { importHelp } from './importhelp.js';
-import { applyMeasured } from '../src/model/loads.js';
+import { applyLights, applyOccupancy, applyActivity, activityAt, peopleAt, SCHED_TOP } from '../src/model/loads.js';
 import { OccupancyView } from './occupancy3d.js';
 import { label as svgLabel, gripMark, floorGumball, segDist, line as svgLine, handlesOn, setHandlesOn } from './handles.js';
 import { interiorDoors, DOOR } from '../src/model/interior-doors.js';
@@ -39,17 +41,19 @@ import { roofFaces } from '../src/model/roof.js';
 import pc from 'polygon-clipping';
 import { pushSurface, addZoneTo, splitZone, moveCorner, moveLevels, zonesCrossed, mergeZonesIn, mergeSurfacesIn } from '../src/model/editgeo.js';
 import { ImportedHandles3D } from './impedit.js';
-import { ASSEMBLY_SETS, CLASS_KEY, TYPICAL_ASSEMBLIES, addTypicalAssembly } from '../src/model/assemblies.js';
+import { ASSEMBLY_SETS, CLASS_KEY, TYPICAL_ASSEMBLIES, TYPICAL_GLAZING, addTypicalAssembly } from '../src/model/assemblies.js';
+import { CS_SETS, CS_MATERIALS, CS_ASSEMBLIES, CS_GLAZING, addCsAssembly, addCsGlazing, addCsMaterial } from '../src/model/libtemplates.js';
 import { pathOf, pathCurve, pathOpenings, setPathSmooth, deletePath, applyPath, releasePathOpening, isPathOpening } from '../src/model/airpath.js';
 import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, surfaceHeatAtTime, resultsTiming } from '../src/model/results.js';
 import { SASH_TYPES, sashAngle, freeFraction } from '../src/model/sash.js';
+import { snapTo } from './snap.js';
 import { daylightSavingDays, hourlyValues, weekdayOn } from '../src/model/schedules.js';
 import { unitNormal } from '../src/model/geometry.js';
 import { constructionProperties } from '../src/model/constructions.js';
 import {
   edit, windowRect, rectProblem, clampRect, setWindowRect, setSurfaceConstruction, copyConstruction, setLayer, addLayer, removeLayer,
-  moveLayer, layersOf, baseConstruction, materialType, setZoneSetting, zoneSettings, schedulesOfType, MATERIAL_FIELDS, MATERIAL_KINDS, freeName as freeEpName,
-  setMaterialField, newMaterial, newConstruction, rename, removeMaterial, removeConstruction, materialUses, constructionUses,
+  moveLayer, moveLayerTo, assemblyTypeOf, setAssemblyType, ASM_TYPES, CLASS_TYPE, layersOf, baseConstruction, materialType, setZoneSetting, zoneSettings, schedulesOfType, MATERIAL_FIELDS, MATERIAL_KINDS, freeName as freeEpName,
+  setMaterialField, newMaterial, newConstruction, rename, removeMaterial, removeConstruction, materialUses, constructionUses, copyMaterial,
 } from '../src/model/edit.js';
 import { HoverPick } from './hover.js';
 import { WindowEditor } from './winedit.js';
@@ -59,7 +63,7 @@ import { RAMPS, rampAt, rampCss, UNITS, niceRange, DEFAULT_RAMP, DEFAULT_RANGE, 
 import { openColorPicker } from './colorpick.js';
 import { commandLine } from './cmdline.js';
 import {
-  massing0, massingBlank, massingEpJSON, applyMassing, massingWindow, breakOutWindow, massingGeometry, unitLayout, unitOf, isArray, brokenOf,
+  massing0, massingBlank, massingEpJSON, applyMassing, massingWindow, setOpeningAsm, breakOutWindow, massingGeometry, unitLayout, unitOf, isArray, brokenOf,
   faceLength, faceAxes, faceBearing, compassWord, zoneHeight, turnPlan, levelName, JUSTS, setJustify, deleteZone, floatingZones, zoneName,
   setArray, setBy, addWindows, setWindowSize, setWindowFigure, breakWindow, revertWindow, applyToArray, spreadSide, dragPitch, wallLine, freeWalls,
   WALL_LINES, setFaceLine, flipWall, deleteWall, wallsOn, sharingFaces, mergeZones,
@@ -99,7 +103,7 @@ let occShown = false;
 const occView = new OccupancyView(view);
 const occCache = new Map();
 function peopleOf(c) {
-  const key = JSON.stringify([c.shape, c.count, c.posture, c.seed, c.z, c.buffer]);
+  const key = JSON.stringify([c.shape, c.count, c.posture, c.seed, c.z, c.buffer, c.zone]);
   const hit = occCache.get(c.id);
   if (hit && hit.key === key) return hit.r;
   const r = scatter(c, floorsAt(model, c.z));
@@ -107,32 +111,152 @@ function peopleOf(c) {
   return r;
 }
 // Who is shown: each zone's target people (Full), or the share of it its occupancy schedule gives at the
-// hour shown (By schedule), in the places drawn (occupancy.js presentOf). occPresent: the keys of the
+// hour shown, in the places drawn (occupancy.js presentOf). occPresent: the keys of the
 // places taken.
 // The schedule whose editor shows in a zone's pop-up and the Zones window: 'occ', 'lights' or 'equip'.
 let schedOpen = 'occ';
-let occFill = 'schedule', occHour = 0, occPresent = null, occPresentKey = '';
+let occZonePick = null; // an array's parent zone being chosen in a view: { name: 'furn:3' } (occZonePickStart)
+let occHour = 0, occPresent = null, occPresentKey = '', occLit = null; // occLit: how lit each fitting is now (key -> 0..1)
 const occFraction = (zone) => { const z = model?.zones[zone]; return z?.people ? scheduleValues(z.people.schedule)?.[occHour] ?? 1 : 1; };
 const occPlacesNow = () => placesOf(occ, peopleOf, (z) => floorsAt(model, z));
 // A zone's targets (its settings): people (density x floor area; null without a People object) and
 // lighting watts (null without Lights).
 const occTargetPeople = (zone) => { const z = model?.zones[zone]; return z?.people?.density?.value != null ? z.people.density.value * z.floorArea.value : null; };
 const occTargetLights = (zone) => { const z = model?.zones[zone]; return z?.lights?.powerDensity?.value != null ? z.lights.powerDensity.value * z.floorArea.value : null; };
-// Who is present: of the target (Full: all of it; By schedule: its share now), in the places drawn
-// (occupancy.js presentOf: seats first, a piece whole before the next, then crowds' places).
-const occPresentNow = (all = occPlacesNow()) => presentOf(all, occFill === 'schedule' ? occFraction : () => 1, (z) => { const t = occTargetPeople(z); return t == null ? null : Math.round(t); });
+// A copy of the model given each zone's people from its Typical and Max and schedule (loads.js
+// applyOccupancy: drawing places people, it does not change how many), and its lights as drawn where
+// its lighting setting says so (applyLights).
+function occApplyLoads(ep) {
+  applyLights(ep, occZoneLights());
+  applyOccupancy(ep, occZonePeople());
+  applyActivity(ep, occZoneActivity());
+}
+// ----- activity (PLAN.md, Populate into EnergyPlus) -----
+// A zone's activity (its own record, ACTIVITY_TYPE): Min, Typical and Max (keys of ACTIVITIES; Min or
+// Max not chosen: Typical) and a 0-2 schedule (none: Typical all day). null: not set (the model's own).
+const occActRec = (zone) => { const r = model?.epjson?.[ACTIVITY_TYPE]?.[zone]; return r && ACTIVITIES[r.typ] ? r : null; };
+const occActWatts = (r) => [r.min, r.typ, r.max].map((k) => wattsOf(ACTIVITIES[k] ? k : r.typ));
+const occActFraction = (r) => (r.schedule ? scheduleValues(r.schedule)?.[occHour] ?? 1 : 1);
+// W per person in a zone at the hour shown: its activity, else the model's own (its People's schedule)
+function occActNow(zone) {
+  const r = occActRec(zone);
+  if (r) return activityAt(occActWatts(r), occActFraction(r));
+  const p = model?.zones[zone]?.people;
+  return p?.activityLevel ? scheduleValues(p.activityLevel.from?.name)?.[occHour] ?? p.activityLevel.value : null;
+}
+// The people and activity the tool's own CO2 balance takes, as EnergyPlus is given them (occApplyLoads):
+// each zone's people from its Typical, Max (no more than the places drawn) and occupancy schedule, at its
+// activity (not set: the model's own). (zone, hour) -> { people, watts }
+function occCO2Loads() {
+  const by = occPlacesBy(), at = (name, h) => (name ? scheduleValues(name)?.[h] ?? 1 : 1);
+  return (zone, hour) => {
+    const p = model?.zones[zone]?.people;
+    if (!p) return null;
+    const t = occTargetPeople(zone), r = occActRec(zone);
+    return {
+      people: t == null ? null : peopleAt(t, occEffMax(zone, by[zone] || 0), at(p.schedule, hour)),
+      watts: r ? activityAt(occActWatts(r), at(r.schedule, hour)) : null,
+    };
+  };
+}
+// The heat the room air takes from each zone's people and lights at an hour, as populated (as EnergyPlus
+// is given them): people (W) from its people and activity (occCO2Loads; activity not set: the model's at
+// that hour), lights (W) its Typical or as drawn on its schedule (switched: the whole fittings lit).
+// { zone: { people, lights } }
+function occGainsAt(hour) {
+  const loads = occCO2Loads(), fits = occFitsNow(), drawn = occDrawnBy(fits), lit = occ.lights.length ? occLightsNow(fits, hour).zones : {}, out = {};
+  for (const [name, z] of Object.entries(model?.zones || {})) {
+    const o = {}, l = z.people ? loads(name, hour) : null;
+    if (l?.people != null) o.people = l.people * (l.watts ?? (z.people.activityLevel ? scheduleValues(z.people.activityLevel.from?.name)?.[hour] ?? z.people.activityLevel.value : 120));
+    const L = occLightsFull(name, drawn[name] || 0);
+    if (L != null) o.lights = occLightsRec(name).asDrawn && !occLightsRec(name).dim && lit[name] ? lit[name].on : L * occLightsFraction(name, hour);
+    if (Object.keys(o).length) out[name] = o;
+  }
+  return out;
+}
+// Where the room air puts each zone's people and lights (grid.js gains): the people present at the hour
+// shown in their places (x, y, floor, height: seated 1.2 m, standing 1.7 m), and each fitting lit at the
+// hour (x, y, z: its lamp, watts lit). { zone: { people, lights } }; a zone with nothing drawn is left out.
+function occRoomPlaces(hour) {
+  const out = {}, at = (z) => (out[z] ||= { people: [], lights: [] });
+  if (occ.crowds.length || occ.furniture.length) for (const p of occFigures()) if (p.zone) at(p.zone).people.push([p.x, p.y, p.z, p.seated ? 1.2 : 1.7]);
+  if (occ.lights.length) {
+    const fits = occFitsNow(), lv = occLightsNow(fits, hour).level, zoneOf = new Map(fits.map((f) => [f.key, f.zone]));
+    for (const L of occ.lights) {
+      const t = LIGHT_TYPES[L.type] || LIGHT_TYPES.ceiling, z = L.type === 'floor' ? L.z + (L.height ?? t.height) : (L.ceiling ?? L.z + 2.7) - (L.type === 'suspended' ? L.drop ?? t.drop : 0.03);
+      fittings(L).forEach(([x, y], k) => { const key = `l${L.id}.${k}`, v = lv.get(key) ?? 1, zone = zoneOf.get(key); if (zone && v > 0) at(zone).lights.push([x, y, z, L.watts * v]); });
+    }
+  }
+  return out;
+}
+// "Typical all day": a schedule at 1.0 every hour, a template to start a zone's activity profile from
+// (its first edit gives the zone a copy)
+const ACT_ALLDAY = 'Activity typical all day';
+function addActAllDay(tx) {
+  if (tx.epjson['Schedule:Year']?.[ACT_ALLDAY]) return;
+  Object.assign(tx.get('Schedule:Day:Hourly', `${ACT_ALLDAY} day`, true), { schedule_type_limits_name: 'Fraction', ...Object.fromEntries(Array.from({ length: 24 }, (_, h) => [`hour_${h + 1}`, 1])) });
+  const d = `${ACT_ALLDAY} day`;
+  Object.assign(tx.get('Schedule:Week:Daily', `${ACT_ALLDAY} week`, true), Object.fromEntries(['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'holiday', 'summerdesignday', 'winterdesignday', 'customday1', 'customday2'].map((k) => [`${k}_schedule_day_name`, d])));
+  Object.assign(tx.get('Schedule:Year', ACT_ALLDAY, true), { schedule_type_limits_name: 'Fraction', schedule_weeks: [{ schedule_week_name: `${ACT_ALLDAY} week`, start_month: 1, start_day: 1, end_month: 12, end_day: 31 }] });
+}
+// For EnergyPlus (loads.js applyActivity): the zones whose activity is set
+const occZoneActivity = () => Object.fromEntries(Object.keys(model?.zones || {}).map((z) => [z, occActRec(z)]).filter(([, r]) => r).map(([z, r]) => [z, { watts: occActWatts(r), schedule: r.schedule || null }]));
+// ----- lights (PLAN.md, Populate into EnergyPlus) -----
+// A zone's lighting setting (its own record, LIGHTS_TYPE): As drawn (off at first: the template's
+// W/m2) and Dimming (on at first: an on order's arrays dim together; off: whole fittings switch on)
+const occLightsRec = (zone) => ({ asDrawn: false, dim: true, ...(model?.epjson?.[LIGHTS_TYPE]?.[zone] || {}) });
+const occFitsNow = () => lightFittings(occ, (z) => floorsAt(model, z));
+const occDrawnBy = (fits) => { const w = {}; for (const f of fits) w[f.zone] = (w[f.zone] || 0) + f.watts; return w; };
+// The watts a zone's lights give at 1.0 on its schedule: Typical (the space use's W/m2 x floor area);
+// As drawn, the fittings' watts, no more than Typical (those over it stay off). null: no lights.
+const occLightsFull = (zone, drawn) => { const t = occTargetLights(zone); return occLightsRec(zone).asDrawn && drawn > 0 ? (t == null ? drawn : Math.min(t, drawn)) : t; };
+const occLightsFraction = (zone, hour = occHour) => { const z = model?.zones[zone]; return z?.lights ? scheduleValues(z.lights.schedule)?.[hour] ?? 1 : 1; };
+// How lit each fitting is at the hour shown (or another): its zone's watts then, on in on order (occupancy.js lightsAt)
+function occLightsNow(fits = occFitsNow(), hour = occHour) {
+  const drawn = occDrawnBy(fits);
+  return lightsAt(fits, (z) => { const L = occLightsFull(z, drawn[z]); return L == null ? null : { watts: L * occLightsFraction(z, hour), dim: occLightsRec(z).dim }; });
+}
+// For EnergyPlus: the zones whose lights are as drawn, their watts at 1.0 and, switched, the fraction
+// lit at each schedule value (whole fittings: a copy of the schedule for the zone)
+function occZoneLights() {
+  const fits = occFitsNow(), drawn = occDrawnBy(fits), out = {};
+  for (const z of Object.keys(drawn)) {
+    const r = occLightsRec(z), L = occLightsFull(z, drawn[z]);
+    if (!r.asDrawn || !(L > 0)) continue;
+    const mine = fits.filter((f) => f.zone === z), memo = new Map();
+    const map = (v) => { if (!memo.has(v)) memo.set(v, (lightsAt(mine, () => ({ watts: L * v, dim: false })).zones[z]?.on || 0) / L); return memo.get(v); };
+    out[z] = { watts: L, map: r.dim ? null : map };
+  }
+  return out;
+}
+// A zone's Max (its own record, MAX_TYPE), or null: not set (its Typical, the target above, is then the most)
+const occMaxPeople = (zone) => { const r = model?.epjson?.[MAX_TYPE]?.[zone]; return r && Number.isFinite(r.people) && r.people >= 0 ? r.people : null; };
+// The places drawn in each zone (seats and crowds' places): { zone: n }
+const occPlacesBy = (all = occPlacesNow()) => { const n = {}; for (const p of all) if (p.zone) n[p.zone] = (n[p.zone] || 0) + 1; return n; };
+// The Max the zone is given (PLAN.md, Populate into EnergyPlus): the one chosen (not set: Typical), no
+// more than the places drawn where there are any; null: not set and nothing drawn
+const occEffMax = (zone, places = occPlacesBy()[zone] || 0) => { const mx = occMaxPeople(zone); if (!(places > 0)) return mx; const t = occTargetPeople(zone); return Math.min(mx ?? t ?? places, places); };
+// The people in a zone at an occupancy schedule value (0-1 of Typical, 1-2 on to Max: loads.js
+// peopleAt), or null for a zone with no people set
+const occPeopleAt = (zone, v, places) => { const t = occTargetPeople(zone); return t == null ? null : peopleAt(t, occEffMax(zone, places), v); };
+// Each zone's Typical and Max, for EnergyPlus (loads.js applyOccupancy): Max as drawn where less
+const occZonePeople = () => { const by = occPlacesBy(); return Object.fromEntries(Object.keys(model?.zones || {}).map((z) => [z, { typical: occTargetPeople(z), max: occEffMax(z, by[z] || 0) }]).filter(([, v]) => v.typical != null)); };
+// Who is present: the people Typical, Max and the schedule give now (Full: Typical), in the places drawn
+// (occupancy.js presentOf: by the arrays' fill priority, a priority's arrays equally full).
+const occPresentNow = (all = occPlacesNow()) => { const by = occPlacesBy(all); return presentOf(all, (z) => occPeopleAt(z, occFraction(z), by[z] || 0)); };
 function occFigures(st = occ) {
   if (st !== occ) return [];
   const all = occPlacesNow(), r = occPresentNow(all);
   occPresent = r.keys;
   return all.filter((p) => occPresent.has(p.key));
 }
-function occDraw() { occView.update(occ, occFigures, selected); occPresentKey = occPresent ? [...occPresent].join() : ''; ws.selection(); }
-// the hour shown changed (solveAir): redrawn only when who is present has changed
+const occLitKey = (lit) => (lit ? [...lit.values()].map((v) => Math.round(v * 20)).join() : '');
+function occDraw() { occLit = occ.lights.length && model ? occLightsNow().level : null; occView.update(occ, occFigures, selected, null, occLit); occPresentKey = `${occPresent ? [...occPresent].join() : ''}|${occLitKey(occLit)}`; ws.selection(); }
+// the hour shown changed (solveAir): redrawn only when who is present, or how lit the lights are, has changed
 function occHourNow(hourAt) {
   occHour = hourAt;
-  if (occFill !== 'schedule' || !(occ.crowds.length || occ.furniture.length)) return;
-  const key = [...occPresentNow().keys].join();
+  if (!(occ.crowds.length || occ.furniture.length || occ.lights.length)) return;
+  const key = `${[...occPresentNow().keys].join()}|${occ.lights.length ? occLitKey(occLightsNow().level) : ''}`;
   if (key !== occPresentKey) occDraw();
 }
 // the 3D view resolves the names of people and lights for the selection
@@ -434,9 +558,17 @@ const tools = new ModelTools(view, {
   wallProps: () => ({ asm: $('wall-asm').value, base: Number($('wall-base').value), top: Number($('wall-top').value), line: $('wall-line').value, chain: $('wall-chain').checked }),
   onTool: (tool) => {
     keepToolset();
+    if (document.body.classList.contains('bedit')) queueMicrotask(occDraw); // the one edited drawn in full again
     document.body.classList.remove('bedit'); // a boundary edited sets it again once its tool is on
+    // a boundary's shape pressed again after an edit let them all go (Edit boundary lets go of it after this)
+    // (People cannot place one alone: back to Rectangle)
+    const way = $('crowd-draw').querySelector('[aria-pressed="true"]')?.dataset.draw;
+    if ((tool === 'crowd' || tool === 'light' || tool === 'furniture') && (!way || (way === 'one' && tool === 'crowd'))) $('crowd-draw').querySelector('[data-draw="rect"]')?.click();
     const asked = tool && (tools.asked || tool);
     for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', String(!!asked && b.dataset.tool === asked));
+    // a tool with things in the library opens it (folded) at them
+    const libTab = { crowd: 'populate', furniture: 'populate', light: 'populate', wall: 'assemblies' }[asked];
+    if (libTab) occLibReveal(libTab);
     $('keep-seams-l').hidden = tool !== 'merge' || !massing; // an imported model's zones have no seams to keep
     $('align-multi-l').hidden = tool !== 'align';
     $('merge-multi-l').hidden = tool !== 'merge' && tool !== 'mergefaces';
@@ -453,7 +585,7 @@ const tools = new ModelTools(view, {
     if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[asked] || TOOL_COMMAND[tool]); }
   },
 });
-for (const b of document.querySelectorAll('#model-tools [data-tool], #create-tools [data-tool], #populate-tools [data-tool]')) {
+for (const b of document.querySelectorAll('#model-tools [data-tool], #create-tools [data-tool], #opening-tools [data-tool], #populate-tools [data-tool]')) {
   // Add zone is dragged in, or clicked and then placed; Split zone stays on until Esc or a second click
   b.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !massing || b.dataset.tool !== 'add') return;
@@ -706,24 +838,44 @@ function airCorner() {
 
 // Windows opened or closed one by one (by window name) or room by room (by zone), over the Windows setting.
 const windowSet = new Map(), roomSet = new Map();
-// Sashes set window by window ({ type, hinge }), over the Sashes setting.
+// Window and door types (the library's Openings): the size one is placed at (a window's sill too), a
+// window's sash, and the maximum opening factor: the share of the opening open when it is fully open
+// (EnergyPlus's Window/Door Opening Factor). A window type's at first: what its sash frees at its
+// hinge's limit, to 0.05 below. typeSet: each window or door given a type (placed as one, or picked in
+// its pop-up), by name; one without a type keeps the model's (an added door: 1).
+const OPEN_TYPES = [
+  { id: 'win-casement', cat: 'window', name: 'Casement', sash: 'casement', w: 1.2, h: 1.5, sill: 0.9 },
+  { id: 'win-awning', cat: 'window', name: 'Awning', sash: 'awning', w: 1.2, h: 0.9, sill: 1.2 },
+  { id: 'win-hopper', cat: 'window', name: 'Hopper', sash: 'hopper', w: 1.2, h: 0.6, sill: 2.0 },
+  { id: 'door-single', cat: 'door', name: 'Door', w: DOOR.width, h: DOOR.height, maxFactor: 1 },
+  { id: 'door-double', cat: 'door', name: 'Double door', w: 1.8, h: DOOR.height, maxFactor: 1 },
+];
+for (const t of OPEN_TYPES) if (t.cat === 'window') t.maxFactor = Math.floor(sashAngle(t.sash, t.w, t.h, 1).maxFraction * 20 + 1e-9) / 20;
+const openActive = { window: 'win-casement', door: 'door-single' }; // the type placed next
+let openNext = 1;
+const typeSet = new Map();
+const openType = (name) => OPEN_TYPES.find((t) => t.id === typeSet.get(name)) || null;
+// Sashes set window by window ({ type, hinge }), over the window's type and the Sashes setting.
 const sashSet = new Map();
-const sashOf = (name) => ({ type: $('sash-type').value, hinge: 'left', ...sashSet.get(name) });
+const sashOf = (name) => ({ type: openType(name)?.sash || $('sash-type').value, hinge: 'left', ...sashSet.get(name) });
 // How a window's sash opens to give `fraction` of its rough opening: { angle, fraction, reachable, maxFraction }.
 const sashFor = (l, fraction) => sashAngle(sashOf(l.name).type, l.width, l.height, fraction);
-// Each window's opening amount: 0 to 1 of its sash's travel (1 = at the mechanism's limit). By default,
-// the amount that frees the model's operable fraction (ClimateStudio's 0.8 in the examples).
+// Each window's and door's opening amount: 0 to 1 of its maximum opening factor (1, fully open, unless
+// set; the Opening slider). The factor EnergyPlus gets is amount x maximum, as its venting modulation
+// scales the Window/Door Opening Factor.
 const amountSet = new Map();
-const maxAngleOf = (l) => SASH_TYPES[sashOf(l.name).type].maxAngle;
-const defaultAmount = (l) => Math.min(1, sashFor(l, l.openFactor).angle / maxAngleOf(l));
-const amountOf = (l) => (amountSet.has(l.name) ? amountSet.get(l.name) : defaultAmount(l));
-// The free fraction of the opening at a window's amount: the opening factor EnergyPlus gets.
-const openFraction = (l) => freeFraction(sashOf(l.name).type, l.width, l.height, amountOf(l) * maxAngleOf(l));
-// A door opens on its hinge, up to 90°: its amount (1, wide open, unless set) and the free fraction of
-// its opening at that angle (as a casement's, hinged at the side).
+// A window's maximum: its type's, else the model's opening factor (its operable fraction), no more than
+// its sash frees at its hinge's limit. A door's: its type's, else the model's (an added door's 1).
+const wantedMax = (l) => openType(l.name)?.maxFactor ?? l.openFactor;
+const maxFactorOf = (l) => (l.door ? wantedMax(l) : Math.min(wantedMax(l), sashFor(l, 1).maxFraction));
+const amountOf = (l) => (amountSet.has(l.name) ? amountSet.get(l.name) : 1);
+// The opening factor at a window's amount (its sash stands at the angle freeing that share, sashFor).
+const openFraction = (l) => amountOf(l) * maxFactorOf(l);
+// A door swings on its hinge to 90° when fully open, its leaf drawn at amount x 90°; its opening factor
+// amount x its maximum.
 const DOOR_MAX_ANGLE = 90;
 const doorAmountOf = (name) => (amountSet.has(name) ? amountSet.get(name) : 1);
-const doorFraction = (l) => freeFraction('casement', l.door?.width || 0.9, l.door?.height || 2.1, doorAmountOf(l.name) * DOOR_MAX_ANGLE);
+const doorFraction = (l) => doorAmountOf(l.name) * maxFactorOf(l);
 let weather = null, weatherHour = null, roseLabels = true; // the weather file and the hour picked from it
 let results = null; // zone conditions hour by hour from a results file, for the loaded model
 let esoSource = null; // where the results file in use comes from: { name, blob() }, for Export .eso
@@ -743,7 +895,7 @@ function conditionsAt(hourAt, outdoor, site, H = hourAt + 0.5, span = 0) {
     zones: Object.fromEntries(net.zones.map((z) => [z, inside(z)])),
     open: Object.fromEntries(net.links.filter((l) => l.control === 'zone' || l.door).map((l) => {
       // doors between rooms as the Doors setting; a door to outdoors shut until opened
-      if (l.door) return [l.name, (windowSet.has(l.name) ? windowSet.get(l.name) : l.to !== null && $('doors').value === 'open') ? l.openFactor * doorFraction(l) : 0];
+      if (l.door) return [l.name, (windowSet.has(l.name) ? windowSet.get(l.name) : l.to !== null && $('doors').value === 'open') ? doorFraction(l) : 0];
       // As in results: an airflow network run gives each window's opening; otherwise the zone's ventilation.
       // Each window opens as far as its sash allows towards the fraction asked of it.
       const reported = mode === 'results' && results ? windowAtTime(results, l.name, H, span) : null;
@@ -777,14 +929,14 @@ function co2FromResults(H) {
   return Object.fromEntries(net.zones.map((z) => [z, zoneAtTime(results, z, H).co2]));
 }
 function co2History(hourAt, solutionNow, site, outdoorNow) {
-  const volumes = net.zones.map((z) => model.zones[z].volume.value);
+  const volumes = net.zones.map((z) => model.zones[z].volume.value), loads = occCO2Loads();
   let C = null;
   for (let k = CO2_HOURS - 1; k >= 0; k--) {
     const i = (hourAt - k + 8760) % 8760;
     const outdoor = k && weather ? outdoorAt(weather, Math.floor(i / 24) + 1, (i % 24) + 1) : outdoorNow;
     const solution = k ? solveNetwork(net, conditionsAt(i, outdoor, site)) : solutionNow;
     const co = outdoorCO2(model, i);
-    const generation = co2Generation(model, net.zones, i), supply = systemLessOn() ? net.zones.map(() => 0) : outdoorAirSupply(model, net.zones, i, site.elevation);
+    const generation = co2Generation(model, net.zones, i, loads), supply = systemLessOn() ? net.zones.map(() => 0) : outdoorAirSupply(model, net.zones, i, site.elevation);
     C ??= net.zones.map(() => co);
     if (k) { C = stepCO2(net, solution, C, 3600, volumes, generation, co, supply); continue; }
     // The hour picked, in 10-minute steps, averaged.
@@ -886,7 +1038,7 @@ function solveAir() {
     if (grid && worker) {
       const hour = hourIndex(Number($('day').value), hourEnding());
       grid.setConditions(flows, conditions, { hour, copy: true });
-      worker.postMessage({ type: 'conditions', conditions, hour });
+      worker.postMessage({ type: 'conditions', conditions: { ...conditions, gains: occGainsAt(hour), places: occRoomPlaces(hour) }, hour });
       if (gridLive) air.setField(grid, conditions);
     }
   } else {
@@ -1065,7 +1217,7 @@ async function rerun(year = false) {
   const openFactors = Object.fromEntries(net.links.filter((l) => l.control === 'zone').map((l) => [l.name, openFraction(l)]));
   // Hoppers and awnings run as EnergyPlus's pivoted openings, at the angle their opening amount gives.
   const pivoted = Object.fromEntries(net.links.filter((l) => l.control === 'zone' && ['hopper', 'awning'].includes(sashOf(l.name).type))
-    .map((l) => [l.name, { type: sashOf(l.name).type, angle: amountOf(l) * maxAngleOf(l) }]));
+    .map((l) => [l.name, { type: sashOf(l.name).type, angle: sashFor(l, openFraction(l)).angle }]));
   // a week kept at the step asked (EnergyPlus reporting at its 10-minute timesteps, averaged); a year hourly
   const step = year ? 60 : runStep();
   const epjson = toAirflowNetwork(model, {
@@ -1073,7 +1225,7 @@ async function rerun(year = false) {
     gradual: $('run-gradual').checked, systemLess: systemLessOn(), ...(step < 60 ? { reporting: 'Timestep', timestepsPerHour: 6 } : {}),
   });
   // the people and lights drawn: each zone's measured loads (where none are drawn, its target)
-  applyMeasured(epjson, occMeasuredNow());
+  occApplyLoads(epjson);
   rerunning = true;
   updateRun();
   $('stale').hidden = false;
@@ -1187,6 +1339,60 @@ $('info').addEventListener('click', (e) => {
   out.click();
 });
 // Sashes: one window's type or hinge from its details, or all of them from the Sashes setting.
+// A window's or door's type picked in its pop-up (a window's: every window it stands for); its sash
+// and amount back to the type's.
+$('info').addEventListener('change', (e) => {
+  if (e.target.dataset?.act !== 'otype') return;
+  openSetType(e.target.dataset.name, e.target.value || null);
+});
+// A window or door given a type (null: the model's own), from its pop-up's Type or a tile of the
+// library's Openings: its sash and amount back to the type's, and its size made the type's (a window
+// of a massing: its side's array; a door the tool adds keeps its size). A window's type goes to every
+// window it stands for (scopeOf).
+function openSetType(name, id) {
+  const T = id ? openTypeOf(id) : null, names = [];
+  for (const nm of Array.isArray(name) ? name : [name]) {
+    const l = net.links.find((x) => x.name === nm);
+    for (const n of l?.door ? [nm] : scopeOf(nm)) if (!names.includes(n)) names.push(n);
+  }
+  for (const n of names) {
+    if (id) typeSet.set(n, id); else typeSet.delete(n);
+    const s = sashSet.get(n);
+    if (s) delete s.type;
+    amountSet.delete(n);
+  }
+  if (typeAsm(T)) openGiveAsm(names, T.asm); // first: a massing's windows are named again when resized
+  if (T) openResize(names, T);
+  solveAir();
+  showInfo(current());
+  occLibShow();
+}
+// Windows or doors made a type's size: kept centred where they are, a window on the type's sill, a
+// door on its floor. Where one would not fit, none are changed, and a message says why.
+function openResize(names, T) {
+  if (massing) {
+    const sides = new Map();
+    for (const n of names) { const at = massingWindow(massing, n); if (at) sides.set(`${at.zone}:${at.face}`, at); }
+    if (!sides.size) return;
+    const before = new Set(Object.keys(model.windows));
+    massingChange((x) => { for (const at of sides.values()) { setWindowFigure(x, at.zone, at.face, at.index, 'winW', T.w); setWindowFigure(x, at.zone, at.face, at.index, 'sill', T.sill); setWindowFigure(x, at.zone, at.face, at.index, 'head', T.sill + T.h); spreadSide(x, at.zone, at.face); } }, `windows made ${T.name}`);
+    // the windows of those sides, as the arrays make them now, take the type
+    for (const n of Object.keys(model.windows)) { const at = massingWindow(massing, n); if (at && sides.has(`${at.zone}:${at.face}`)) typeSet.set(n, T.id); }
+    void before;
+    return;
+  }
+  const rects = [];
+  for (const n of names) {
+    const w = model.windows[n], r = w && windowRect(model, n), ext = w && wallExtent(model, w.parent);
+    if (!r || !ext) continue;
+    const c = (r.s0 + r.s1) / 2, z0 = T.cat === 'door' ? r.z0 : ext.z0 + T.sill;
+    const nr = { s0: c - T.w / 2, s1: c + T.w / 2, z0, z1: z0 + T.h }, problem = rectProblem(model, n, nr);
+    if (problem) { popMessage(`Not resized: ${problem}`); return; }
+    if (['s0', 's1', 'z0', 'z1'].every((k) => Math.abs(nr[k] - r[k]) < 5e-4)) continue; // already its size
+    rects.push([n, nr]);
+  }
+  if (rects.length) applyEdit((tx, m) => { for (const [n, r] of rects) setWindowRect(tx, m, n, r); }, `${rects.length === 1 ? rects[0][0] : `${rects.length} windows`} made ${T.name}`, { geometry: true });
+}
 $('info').addEventListener('change', (e) => {
   if (e.target.dataset?.act !== 'sash') return;
   for (const n of scopeOf(e.target.dataset.name)) {
@@ -1262,7 +1468,7 @@ airGradient(true);
 function co2Message(hourAt, targets, site) {
   return {
     targets, outdoor: outdoorCO2(model, hourAt),
-    generation: Object.fromEntries(net.zones.map((z, i) => [z, co2Generation(model, net.zones, hourAt)[i]])),
+    generation: (() => { const g = co2Generation(model, net.zones, hourAt, occCO2Loads()); return Object.fromEntries(net.zones.map((z, i) => [z, g[i]])); })(),
     // a system-less building has no mechanical outdoor air (its ideal-loads units are taken out)
     supply: systemLessOn() ? {} : Object.fromEntries(outdoorAirSupply(model, net.zones, hourAt, site.elevation).map((m, i) => [net.zones[i], m])),
   };
@@ -1595,10 +1801,19 @@ $('info').addEventListener('change', (e) => {
   setHandlesOn(e.target.checked);
   redrawHandles();
 });
+// The pop-up for what is selected, and the library following it (libFollow).
 function showInfo(found) {
+  if (multiApplying) return null; // a figure being given to several zones: drawn once, after
+  const r = showInfoNow(found);
+  libFollow();
+  return r;
+}
+function showInfoNow(found) {
   const box = $('info');
   // A room picked while a deleted wall asks which room's settings to keep: that one.
   if (mergeAsk && found?.kind === 'zone') { const i = massingGeometry(massing).findIndex((z) => z.name === found.item.name); if (mergeAsk.zones.includes(i)) { mergeKeep(i); return; } }
+  // choosing an array's zone: the zone picked becomes it
+  if (occZonePick && found?.item?.name !== occZonePick.name && occZonePicked(found)) return;
   // The selection: many things at once (a box, Shift, a zone with its walls, Tab's chain). A plain
   // pick of one thing selects it alone; with Shift it is added (or, already selected, let go).
   if (found?.kind !== 'viewair') airView = null;
@@ -1620,7 +1835,7 @@ function showInfo(found) {
   if (found?.kind !== 'plane' && found?.kind !== 'viewair') selected = found?.item?.name ?? null;
   queueMicrotask(() => occLibShow()); // the library beside a light or piece of furniture selected
   // people and lights: the one selected shown in the selection's colour in 3D
-  queueMicrotask(() => { const on = /^(crowd|light|furn):/.test(String(selected || '')); if (on || occShown) { occShown = on; occView.update(occ, occFigures, selected); } });
+  queueMicrotask(() => { const on = /^(crowd|light|furn):/.test(String(selected || '')); if (on || occShown) { occShown = on; occView.update(occ, occFigures, selected, null, occLit); } });
   queueMicrotask(() => { ws.selection(); impEdit?.draw(); });
   // a window selected: its sill, head and jambs get handles in 3D at once (Delete takes it out)
   if (winEdit.active && !(found?.kind === 'window' && found.item.name === winEdit.name)) winEdit.stop();
@@ -1642,8 +1857,14 @@ function showInfo(found) {
   popShut = null;
   // Not redrawn under a figure being typed, unless the selection changed.
   if (key === popKey && box.contains(document.activeElement) && document.activeElement.matches('input:not([type=range]), select')) return;
-  // several things: their number, what kinds, and Delete (a zone's own walls go with it, not counted)
+  // several things: their number, what kinds, and Delete (a zone's own walls go with it, not counted);
+  // the one selected first outlined strong in 3D, the rest lighter (in plans: planedit.js)
   const principal = principalOf(selection);
+  multiZones = null; multiTwins = null;
+  view.markOthers?.(principal.length > 1 ? principal.slice(1) : []);
+  if (principal.length > 1 && view.selectedName !== principal[0] && view.find(principal[0])) view.select(principal[0], { quiet: true });
+  // zones alone: the settings of the first, for all of them (multiZonePop)
+  if (principal.length > 1 && model && principal.every((n) => model.zones[n])) { multiZonePop(box, principal, key); return; }
   if (principal.length > 1) {
     box.dataset.kind = 'many';
     const kinds = {};
@@ -1670,6 +1891,110 @@ function showInfo(found) {
   occScheduleMount(box);
   if (key !== popKey) { popKey = key; popPinned = false; placePop(); }
 }
+
+// ----- several zones selected: one pop-up for all of them -----
+// It shows the settings of the zone selected first; a field where the zones differ reads "varies".
+// Clicked, a field starts from the first zone's figure; Enter gives it to every zone selected, as one
+// undo step (each zone as if it were edited alone: a density typed is each zone's density, its people
+// following its own floor area), Esc leaves them as they were. A list picked is given at once.
+let multiZones = null, multiTwins = null, multiApplying = false, zoneOverride = null;
+// the attributes that name a zone rather than a field (left out of a field's key)
+const MK_SKIP = new Set(['data-zone', 'data-zone-name', 'data-sched-zone', 'data-id', 'data-name', 'data-v', 'data-c', 'data-now', 'data-day', 'data-mk', 'data-first', 'data-cur']);
+const multiFields = (root) => [...root.querySelectorAll('input, select')].filter((el) => el.type !== 'hidden' && !el.closest('[data-sched-zone], .occsched, .schedbox'));
+function multiKeys(root) {
+  const seen = {}, out = new Map();
+  for (const el of multiFields(root)) {
+    const a = [...el.attributes].filter((x) => x.name.startsWith('data-') && !MK_SKIP.has(x.name)).map((x) => `${x.name}=${x.value}`).sort().join(' ');
+    const k = `${el.tagName}|${el.type}|${a}`, i = (seen[k] = (seen[k] ?? -1) + 1);
+    out.set(`${k}#${i}`, el);
+  }
+  return out;
+}
+const multiValue = (el) => (el.dataset.cur ?? (el.type === 'checkbox' ? el.checked : el.value));
+function multiZonePop(box, zones, key) {
+  const first = view.find(zones[0]);
+  if (!first) return;
+  multiZones = zones;
+  const { rows } = popContent('zone', first.item);
+  if (box.dataset.kind !== 'zones') { box.style.width = box.style.height = ''; box.classList.remove('sized'); }
+  box.dataset.kind = 'zones';
+  box.innerHTML = `<div class="pophd" title="Drag to move"><span class="popttl tipped" title="${esc(`The settings of ${zones[0]}, selected first (outlined strong); a field reading "varies" differs between them. Click a field to start from ${zones[0]}'s figure; Enter gives it to all ${zones.length}, Esc leaves them as they are. A list picked is given to all at once.`)}">${zones.length} zones selected</span><span class="popbtns">`
+    + `<button type="button" data-pop="min" title="${popMin ? 'Show the details' : 'Fold the details away'}">${popMin ? '▸' : '–'}</button>`
+    + '<button type="button" data-pop="close" title="Close this pop-up; the selection stays (Esc lets it go)">×</button></span></div>'
+    + `<div class="popbody multi"${popMin ? ' hidden' : ''}>${rows.map((r) => (r.startsWith('<div') ? r : `<div>${r}</div>`)).join('')}</div>`;
+  box.hidden = false;
+  occScheduleMount(box);
+  // each field's twin in every other zone's pop-up (made, not shown): its figure, and its attributes
+  // (a zone's own index or name) for giving it there
+  const mine = multiKeys(box.querySelector('.popbody'));
+  multiTwins = new Map();
+  for (const z of zones.slice(1, 60)) {
+    const f = view.find(z);
+    if (!f) continue;
+    const d = document.createElement('div');
+    d.innerHTML = popContent('zone', f.item).rows.join('');
+    multiTwins.set(z, multiKeys(d));
+  }
+  for (const [k, el] of mine) {
+    el.dataset.mk = k;
+    const differs = [...multiTwins.values()].some((m) => m.has(k) && multiValue(m.get(k)) !== multiValue(el));
+    if (!differs) continue;
+    el.classList.add('varies');
+    if (el.type === 'checkbox') el.indeterminate = true;
+    else if (el.tagName === 'SELECT') { el.dataset.first = el.value; el.insertAdjacentHTML('afterbegin', '<option value="__varies">varies</option>'); el.value = '__varies'; }
+    else if (el.classList.contains('tplq')) { el.placeholder = 'varies'; el.classList.remove('tplcur'); }
+    else { el.dataset.first = el.value; el.value = ''; el.placeholder = 'varies'; }
+  }
+  if (key !== popKey) { popKey = key; popPinned = false; placePop(); }
+}
+// a field given to every zone selected: as edited in each zone's own pop-up (its twin's attributes), one
+// undo step for all (a template picked goes to all of them at once already: once)
+function multiApply(t) {
+  const zones = multiZones, mk = t.dataset.mk, start = undoStack.length;
+  const once = !!(t.dataset.ztpl || t.dataset.ztplRename);
+  const data = (el) => [...el.attributes].filter((a) => a.name.startsWith('data-')).map((a) => [a.name, a.value]);
+  const own = data(t);
+  multiApplying = true;
+  try {
+    for (const z of once ? [zones[0]] : zones) {
+      const twin = z === zones[0] ? null : multiTwins?.get(z)?.get(mk);
+      if (twin) for (const [n, v] of data(twin)) if (n !== 'data-mk' && n !== 'data-first') t.setAttribute(n, v);
+      zoneOverride = z;
+      t.dispatchEvent(new Event('change', { bubbles: true }));
+      for (const [n] of data(t)) t.removeAttribute(n);
+      for (const [n, v] of own) t.setAttribute(n, v);
+    }
+  } finally { zoneOverride = null; multiApplying = false; }
+  groupUndo(start, `${zones.length} zones`);
+  t.blur?.(); // (a field with focus is not drawn over)
+  showInfo(current());
+}
+// the edits made since start, one undo step
+function groupUndo(start, note) {
+  const g = undoStack.splice(Math.min(start, undoStack.length));
+  if (g.length <= 1) { undoStack.push(...g); return; }
+  undoStack.push({ undo: () => { for (const x of [...g].reverse()) x.undo(); }, redo: () => { for (const x of g) x.redo(); }, what: `${g[0].what}, and ${g.length - 1} more (${note})`, geometry: g.some((x) => x.geometry), view: g.every((x) => x.view) });
+}
+$('info').addEventListener('focusin', (e) => {
+  const t = e.target;
+  if (!multiZones || !t.classList?.contains('varies') || t.tagName !== 'INPUT' || t.type === 'checkbox' || t.classList.contains('tplq')) return;
+  if (!t.value) { t.value = t.dataset.first ?? ''; t.select?.(); }
+});
+$('info').addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (!multiZones || !t.closest?.('.popbody.multi') || t.tagName !== 'INPUT' || /^(checkbox|radio|range)$/.test(t.type)) return;
+  if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); multiApply(t); }
+}, true); // (Esc: the page's own Escape, below)
+$('info').addEventListener('change', (e) => {
+  const t = e.target;
+  if (!multiZones || multiApplying || !t.closest?.('.popbody.multi') || t.closest('[data-sched-zone], .occsched, .schedbox')) return;
+  if (t.classList.contains('tplq')) { e.stopImmediatePropagation(); return; } // (a search box: given when one is picked)
+  e.stopImmediatePropagation();
+  // a figure left without Enter: nothing given
+  if (t.tagName === 'INPUT' && !/^(checkbox|radio|range)$/.test(t.type)) { showInfo(current()); return; }
+  if (t.value === '__varies') return;
+  multiApply(t);
+}, true);
 
 // A pick in a plan or section view: { el (its drawing), x, y (in it), time }.
 let drawnPick = null, popInPlan = false;
@@ -1853,7 +2178,7 @@ function popContent(kind, item) {
     rows.push(`${fmt(item.floorArea.value, 1)} m² floor · ${fmt(item.volume.value, 0)} m³ · ${fmt(item.height, 2)} m high`);
     rows.push(`<div class="ztabs" role="tablist">${ZONE_TABS.map(([k, label, tip]) => `<button type="button" role="tab" data-ztab="${k}" aria-selected="${k === zoneTab}" title="${esc(tip)}">${label}</button>`).join('')}</div>`);
     const all = zoneRows(item), v = all.findIndex((r) => r.includes('>Ventilation<'));
-    if (zoneTab === 'use') rows.push(...zoneLevelRows(item), ...all.slice(0, v < 0 ? all.length : v));
+    if (zoneTab === 'use') rows.push(...spaceTemplateRows(item.name), ...zoneLevelRows(item), ...all.slice(0, v < 0 ? all.length : v));
     else if (zoneTab === 'vent') rows.push(...(v < 0 ? [] : all.slice(v + 1)));
     else if (zoneTab === 'asm') rows.push(...zoneAssemblyRows(item.name));
   } else {
@@ -2045,8 +2370,7 @@ const materialNames = () => ['Material', 'Material:NoMass', 'Material:AirGap'].f
 function assemblyRows(s) {
   const ep = model.epjson, base = baseConstruction(s.construction);
   const users = constructionUses(ep, base);
-  const opts = Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED') && !constructionProperties(ep, n)?.glazing).sort()
-    .map((n) => `<option${n === base ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  const opts = asmOptions(base, CLASS_TYPE[s.csType]);
   // The construction's outside layer faces the other side of the surface; on a shared surface that
   // takes the reversed one, the construction's outside faces this zone.
   const other = s.boundary === 'Surface' ? `Zone ${s.adjacentZone}` : s.boundary === 'Outdoors' ? 'Exterior' : /ground/i.test(s.boundary) ? 'Ground' : s.boundary;
@@ -2055,7 +2379,7 @@ function assemblyRows(s) {
   const along = String(s.surfaceType).toLowerCase() === 'wall' ? 'wall' : String(s.surfaceType).toLowerCase() === 'floor' ? 'floor' : 'roof';
   return [popSec('Assembly', 'The construction of this surface. Partitions and slabs shared by two zones take it on both sides, reversed on the other.'),
     `<select class="popsel wide" data-act="construction" title="Give this surface another of the model's assemblies">${opts}</select>`,
-    `<div class="poprow"><button type="button" class="pbtn" data-act="asm-edit" data-v="${esc(base)}" title="Open this assembly in Materials &amp; assemblies">Edit assembly</button></div>`,
+    `<div class="poprow"><button type="button" class="pbtn" data-act="asm-edit" data-v="${esc(base)}" title="Open this assembly in the library (Assemblies), with its layers">Edit assembly</button></div>`,
     ...assemblyEditor(base, { outside, inside, along, users, film: FILMS[String(s.surfaceType).toLowerCase()] ?? 0.17, open: layersOpen, copy: true })];
 }
 
@@ -2082,7 +2406,7 @@ function freeWallRows(w) {
   return [`<span class="muted">${fmt(len, 2)} m long · standing free: it closes no zone. Drag its ends in a view.</span>`,
     popSec('Assembly', 'What the wall is built of; its thickness is drawn from it'),
     `<div class="poprow"><select class="popsel wide" data-wall="asm">${asm.map((n) => `<option${n === now ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>`,
-    `<div class="poprow"><button type="button" class="pbtn" data-act="asm-edit" data-v="${esc(now)}" title="Open this assembly in Materials &amp; assemblies, to set its layers">Edit assembly</button></div>`,
+    `<div class="poprow"><button type="button" class="pbtn" data-act="asm-edit" data-v="${esc(now)}" title="Open this assembly in the library (Assemblies), to set its layers">Edit assembly</button></div>`,
     popSec('Levels'),
     `<div class="poprow"><span class="tipped" title="The level it stands on">Base</span><select class="popsel" data-wall="base">${lvOpt(0, w.top - 1, w.base)}</select><span class="tipped" title="The level it reaches">Top</span><select class="popsel" data-wall="top">${lvOpt(w.base + 1, lv.length - 1, w.top)}</select></div>`,
     popSec('Location line', 'Where the line it was drawn on sits in its thickness: its centre, or its exterior or interior finish. Flip (or Space) turns the finish to the other side.'),
@@ -2104,10 +2428,10 @@ function flipSelected() {
 }
 // An assembly opened in the Materials and assemblies window, in view.
 function editAssembly(name) {
-  libTab = 'assemblies'; libOpen = name;
-  $('library').hidden = false;
-  renderLibrary();
-  requestAnimationFrame(() => [...$('library').querySelectorAll('[data-act=asm-open]')].find((b) => b.dataset.v === name)?.scrollIntoView({ block: 'nearest' }));
+  const q = asmItems().find((x) => x.id === name);
+  if (!q) return;
+  occLib.focus = { cat: q.cat, id: name };
+  occLibReveal('assemblies'); occLib.refresh();
 }
 
 // Layers of an assembly, drawn and listed, for the pop-up and the Materials and assemblies window.
@@ -2121,17 +2445,17 @@ function assemblyEditor(base, { outside = 'Exterior', inside = 'Interior', along
   if (!open) return rows;
   const mats = materialNames(), layers = layersOf(ep.Construction[base]);
   rows.push(`<div class="lside" data-c="${esc(base)}">▲ ${esc(outside)} side</div>`);
-  layers.forEach((m, i) => {
+  rows.push(`<div class="layers" data-c="${esc(base)}">${layers.map((m, i) => {
     const thick = materialType(ep, m) === 'Material';
-    rows.push(`<div class="poplayer" data-c="${esc(base)}"><span class="lnum" title="${i ? `Layer ${i + 1} from the ${esc(outside)} side` : `Outermost, on the ${esc(outside)} side`}">${i + 1}</span>`
+    return `<div class="poplayer" data-c="${esc(base)}" data-i="${i}"><span class="lgrip" title="Drag to move this layer towards the ${esc(outside)} or ${esc(inside)} side">⠿</span><span class="lnum" title="${i ? `Layer ${i + 1} from the ${esc(outside)} side` : `Outermost, on the ${esc(outside)} side`}">${i + 1}</span>`
       + `<select class="popsel" data-act="layer-mat" data-i="${i}" title="${esc(m)}">${mats.map((n) => `<option${n === m ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`
       + (thick ? `<input class="popnum" data-act="layer-thk" data-i="${i}" value="${+(ep.Material[m].thickness * 1000).toFixed(1)}" title="Thickness, mm"> mm` : '<span class="muted" title="A layer without mass: a resistance only">R only</span>')
-      + `<button type="button" class="pbtn x" data-act="layer-up" data-i="${i}" title="Move it one layer towards the ${esc(outside)} side"${i ? '' : ' disabled'}>↑</button>`
-      + `<button type="button" class="pbtn x" data-act="layer-down" data-i="${i}" title="Move it one layer towards the ${esc(inside)} side"${i < layers.length - 1 ? '' : ' disabled'}>↓</button>`
-      + `<button type="button" class="pbtn x" data-act="layer-del" data-i="${i}" title="Take this layer out">×</button></div>`);
-  });
+      + `<button type="button" class="pbtn x" data-act="layer-dup" data-i="${i}" title="Duplicate: another layer of ${esc(m)} after this one"${layers.length < 10 ? '' : ' disabled'}>⧉</button>`
+      + `<button type="button" class="pbtn x" data-act="layer-del" data-i="${i}" title="Take this layer out"${layers.length > 1 ? '' : ' disabled'}>×</button></div>`;
+  }).join('')}</div>`);
   rows.push(`<div class="lside" data-c="${esc(base)}">▼ ${esc(inside)} side</div>`,
-    `<div class="poprow" data-c="${esc(base)}"><button class="pbtn" data-act="layer-add" title="A layer added on the ${esc(inside)} side, a copy of the innermost one's material">Add layer</button>`
+    `<div class="poprow" data-c="${esc(base)}"><button class="pbtn" data-act="layer-add" title="A new layer on the ${esc(inside)} side, of the innermost one's material (pick another in its list)">New layer</button>`
+    + `<button class="pbtn" data-act="layer-mats" title="The model's materials: what each is made of (a layer's thickness is set here, in its assembly)">Materials</button>`
     + `<span class="muted">${users > 1 ? `Changes all ${users} surfaces with this assembly` : ''}</span></div>`);
   if (copy) rows.push(`<div class="poprow" data-c="${esc(base)}"><input class="popname" data-act="copy-name" placeholder="${esc(base)} copy" title="A name for the copy: Tab takes the one suggested"><button class="pbtn" data-act="copy" title="A copy of this assembly, with its own materials, given to this surface only (and its other side)">Copy for this surface</button></div>`);
   return rows;
@@ -2209,9 +2533,8 @@ const ASM_DEFS = `<defs>
 function zoneRows(z) {
   const ep = model.epjson, s = zoneSettings(ep, z.name), rows = [];
   const hourAt = hourIndex(Number($('day').value), hourEnding()), dayStart = hourIndex(Number($('day').value), 1);
-  rows.push(popSec('Occupancy', 'People in the zone: a peak density, and a schedule of the fraction present each hour'));
-  // the peak set from a code's figure (ASHRAE 62.1's default density, or VBBL's occupant load for exits),
-  // or Custom: typed below
+  rows.push(popSec('Occupancy', 'People in the zone: Typical (a full normal day, 1.0 on its schedule), Max (the most it may hold, 2.0 on its schedule), and a schedule of how many are there each hour'));
+  // Typical set from ASHRAE 62.1's default density, or Custom: typed below
   if (z.people) {
     const A = z.floorArea.value, use = ep[USE_TYPE]?.[z.name];
     const groups = (rows, src, label) => {
@@ -2222,10 +2545,10 @@ function zoneRows(z) {
         return `<option value="${src}|${esc(r[1])}"${on ? ' selected' : ''}>${esc(r[1])} · ${src === 'ashrae' ? `${r[2]}/100 m²` : `${r[2].toFixed(2)} m²/person`} → ${fmt(n, src === 'ashrae' ? 1 : 0)}</option>`;
       }).join('')}</optgroup>`).join('');
     };
-    const tip = 'Set the peak from a code figure, or type your own below (Custom). ASHRAE 62.1-2013 Table 6.2.2.1 gives a default occupant density, to use when the actual density is not known: a typical figure. VBBL 2025 Table 3.1.17.1 gives a floor area per person for the occupant load, at least that unless the room is shown to hold fewer: a maximum, for exits (the tool rounds it up). Each option shows the people it gives this zone.';
-    const custom = !use || use.src === 'custom', was = use?.src === 'custom' && use.use ? ` · changed from ${use.use.split('|')[1]}` : '';
-    rows.push(`<span class="popkv"><span class="tipped" title="${esc(tip)}">From</span><select class="popsel" data-zuse title="${esc(tip)}"><option value="custom"${custom ? ' selected' : ''}>${esc(`Custom${was}`)}</option>${groups(ASHRAE_62_1, 'ashrae', 'ASHRAE 62.1')}${groups(VBBL_2025, 'vbbl', 'VBBL 2025')}</select></span>`);
-  }
+    const tip = "Typical: the people on a full normal day, 1.0 on the occupancy schedule. Set it from ASHRAE 62.1-2013 Table 6.2.2.1's default occupant density (the zone's population in typical use, where the actual one is not known), or type your own below (Custom). Each option shows the people it gives this zone.";
+    const custom = !use || use.src !== 'ashrae', was = use?.src === 'custom' && use.use ? ` · changed from ${use.use.split('|')[1]}` : use?.src === 'vbbl' ? ` · set from VBBL ${use.use.split('|')[1]}` : '';
+    rows.push(`<span class="popkv"><span class="tipped" title="${esc(tip)}">Typical</span><select class="popsel" data-zuse title="${esc(tip)}"><option value="custom"${custom ? ' selected' : ''}>${esc(`Custom${was}`)}</option>${groups(ASHRAE_62_1, 'ashrae', 'ASHRAE 62.1')}</select></span>`);
+  } else rows.push('<span class="popkv"><span class="tipped" title="Typical: the people on a full normal day, 1.0 on the occupancy schedule. The zone has none yet: type a number, density or area each below.">Typical</span><span></span></span>');
   // the peak as a number of people, people per m2 or m2 per person: any one typed, the others follow from
   // the floor area; EnergyPlus is given the one typed (its People object's method), marked
   {
@@ -2233,12 +2556,36 @@ function zoneRows(z) {
     const set = (m) => (how === m ? ' data-set="1"' : '');
     const tip = (what) => `${what}. Type any one of the three: the others follow from the zone's floor area (${fmt(A, 1)} m²). EnergyPlus is given the one typed; it is outlined.`;
     rows.push(
-      `<span class="popkv"><span class="tipped" title="${esc(tip('The peak number of people in the zone'))}">People</span>${popNum('peopleCount', d == null ? null : d * A, 'people', 'Peak number of people', 1, set('People'))}</span>`,
-      `<span class="popkv"><span class="tipped" title="${esc(tip('Peak people per square metre of floor'))}">Density</span>${popNum('peoplePerArea', d, 'people/m²', 'Peak people per square metre of floor', 4, set('People/Area'))}</span>`,
-      `<span class="popkv"><span class="tipped" title="${esc(tip('Floor area per person at the peak'))}">Area each</span>${popNum('areaPerPerson', d ? 1 / d : null, 'm²/person', 'Square metres of floor per person at the peak', 2, set('Area/Person'))}</span>`);
+      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Typical: the people on a full normal day (1.0 on the schedule)'))}">Number</span>${popNum('peopleCount', d == null ? null : d * A, 'people', 'Typical number of people', 1, set('People'))}</span>`,
+      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Typical people per square metre of floor'))}">Density</span>${popNum('peoplePerArea', d, 'people/m²', 'Typical people per square metre of floor', 4, set('People/Area'))}</span>`,
+      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Floor area per person, typically'))}">Area each</span>${popNum('areaPerPerson', d ? 1 / d : null, 'm²/person', 'Square metres of floor per person, typically', 2, set('Area/Person'))}</span>`);
+  }
+  // Max: the most people it may hold (2.0 on the schedule), from VBBL's occupant load or typed; not set: Typical
+  if (z.people) {
+    const A = z.floorArea.value, mx = ep[MAX_TYPE]?.[z.name], tp = occTargetPeople(z.name);
+    const mTip = "Max: the most people the zone may hold, 2.0 on the occupancy schedule (a profile above 1.0 fills it from Typical towards Max: 1.5 halfway). Set it from VBBL 2025 Table 3.1.17.1's occupant load (a floor area per person, for exits: the most the room holds; the tool rounds it up), or type your own. Not set: Typical is the most. Drawn places beyond Max are flagged.";
+    const vb = (() => { const by = new Map(); for (const r of VBBL_2025) (by.get(r[0]) || by.set(r[0], []).get(r[0])).push(r); return [...by].map(([g, rs]) => `<optgroup label="${esc(`VBBL 2025 · ${g}`)}">${rs.map((r) => `<option value="vbbl|${esc(r[1])}"${mx?.src === 'vbbl' && mx.use === `vbbl|${r[1]}` ? ' selected' : ''}>${esc(r[1])} · ${r[2].toFixed(2)} m²/person → ${vbblPeople(r, A)}</option>`).join('')}</optgroup>`).join(''); })();
+    // its number, density and area each: any one typed, the others follow from the floor area (the
+    // number kept; the one typed outlined); empty: not set, Typical's shown greyed
+    const n = mx && Number.isFinite(mx.people) ? mx.people : null, by = n == null ? null : mx.by || 'people';
+    const mTyp = (what) => `${what}. Type any one of the three: the others follow from the zone's floor area (${fmt(A, 1)} m²); empty: not set (Typical is the most, shown greyed). The one typed is outlined.`;
+    const mNum = (k, v, ph, unit, tip, digits) => `<span class="popv"><input class="popnum" data-zmaxn="${k}"${by === k ? ' data-set="1"' : ''} value="${v == null ? '' : +v.toFixed(digits)}" placeholder="${ph == null || !Number.isFinite(ph) ? '' : +ph.toFixed(digits)}" title="${esc(tip)}"> ${unit}</span>`;
+    const under = mx && tp != null && n != null && tp > n ? ' <span class="warn" title="Typical is more than Max: Max is used">under Typical</span>' : '';
+    rows.push(
+      `<span class="popkv"><span class="tipped" title="${esc(mTip)}">Max</span><select class="popsel" data-zmax title="${esc(mTip)}"><option value="none"${mx ? '' : ' selected'}>Not set (Typical)</option><option value="custom"${mx?.src === 'custom' ? ' selected' : ''}>Custom</option>${vb}</select></span>`,
+      `<span class="popkv sub"><span class="tipped" title="${esc(mTyp('Max: the most people the zone may hold (2.0 on the schedule)'))}">Number</span>${mNum('people', n, tp, 'people', 'The most people the zone may hold', 1).replace(/<\/span>$/, `${under}</span>`)}</span>`,
+      `<span class="popkv sub"><span class="tipped" title="${esc(mTyp('Max people per square metre of floor'))}">Density</span>${mNum('density', n == null ? null : n / A, tp == null ? null : tp / A, 'people/m²', 'The most people per square metre of floor', 4)}</span>`,
+      `<span class="popkv sub"><span class="tipped" title="${esc(mTyp('Floor area per person at Max'))}">Area each</span>${mNum('area', n ? A / n : null, tp ? A / tp : null, 'm²/person', 'Square metres of floor per person at Max', 2)}</span>`);
   }
   // a schedule's picker, and under it its editor (schededit.js, occScheduleMount) where it is the one
   // chosen (one at a time: occupancy at first), else a button to choose it
+  // (the hour now on the clock the schedule keeps: daylight time where the model has it, as EnergyPlus
+  // reads schedules, schedules.js hourlyValues, so the bar marked is the one in use)
+  const schedBox = (kind) => {
+    if (schedOpen !== kind) return `<div class="poprow"><button type="button" class="pbtn" data-act="sched-open" data-kind="${kind}" title="Its calendars and profiles, to change (the one shown now closes)">Edit schedule</button></div>`;
+    const dst = daylightSavingDays(ep), d0 = Math.floor(dayStart / 24), sh = dst && d0 >= dst[0] && d0 <= dst[1] ? 1 : 0, h = hourAt - dayStart + sh;
+    return `<div class="schedinline" data-sched-zone="${esc(z.name)}" data-kind="${kind}" data-now="${h % 24}" data-day="${d0 + Math.floor(h / 24)}"></div>`;
+  };
   const schedRow = (kind, key, cur, tip) => {
     // the schedules people, lights and equipment follow (ClimateStudio's availability and CO2 ones left out)
     const loads = loadSchedules(ep), opts = schedulesOfType(ep, 'Fraction', cur).filter((n) => loads.has(n) || n === cur).map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
@@ -2251,21 +2598,43 @@ function zoneRows(z) {
     }
     const protos = [...byB].map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((p) => `<option value="${esc(`proto|${p.set}|${p.building}|${p.name}`)}">${esc(`${p.name}${prototypeNote(p) ? ` (${prototypeNote(p)})` : ''}`)}</option>`).join('')}</optgroup>`).join('');
     const out = [`<select class="popsel wide" data-zset="${key}" title="${esc(`${tip}. Below this model's own: the schedules of DOE's model buildings - the ASHRAE 90.1-2019 prototypes and the 2004 commercial reference buildings (from EnergyPlus's example files) - brought into the model as templates when chosen.`)}"><optgroup label="This model">${opts}</optgroup>${protos}</select>`];
-    if (schedOpen === kind) out.push(`<div class="schedinline" data-sched-zone="${esc(z.name)}" data-kind="${kind}" data-now="${hourAt - dayStart}" data-day="${Math.floor(dayStart / 24)}"></div>`);
-    else out.push(`<div class="poprow"><button type="button" class="pbtn" data-act="sched-open" data-kind="${kind}" title="Its calendars and profiles, to change (the one shown now closes)">Edit schedule</button></div>`);
+    out.push(schedBox(kind));
     return out;
   };
   if (s.peopleSchedule) {
     rows.push(...schedRow('occ', 'peopleSchedule', s.peopleSchedule, 'The fraction of the peak present each hour'));
     const values = scheduleValues(s.peopleSchedule);
     if (values) {
-      const now = values[hourAt] ?? 0, people = (z.people?.density.value || 0) * z.floorArea.value * now;
-      rows.push(`${fmt(people, 1)} people now (${fmt(100 * now, 0)}% of peak)`);
+      const now = values[hourAt] ?? 0, people = occPeopleAt(z.name, now) ?? 0;
+      rows.push(`${fmt(people, 1)} people now (${fmt(now, 2)} on the schedule)`);
     }
   }
-  rows.push(...occBudget(z.name).map((l) => `<span class="popline">${l}</span>`));
+  rows.push(...occBudget(z.name));
+  // the zone's activity: Min, Typical and Max from the baselines, on a 0-2 schedule
+  if (z.people) {
+    const ar = occActRec(z.name), ACT = Object.entries(ACTIVITIES);
+    const grp = (cur) => [...new Set(ACT.map(([, a]) => a.group))].map((g) => `<optgroup label="${esc(g)}">${ACT.filter(([, a]) => a.group === g).map(([k, a]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${esc(`${a.label} · ${a.met} met`)}</option>`).join('')}</optgroup>`).join('');
+    const aTip = 'What its people are doing, for the heat and CO2 each gives: metabolic rates from ASHRAE 55 (Table 5.2.1.2), 1 met = 58.2 W/m² of skin, an adult 1.8 m². One for the whole zone; its schedule takes it from Min (0) through Typical (1) to Max (2).';
+    const own = z.people.activityLevel ? `The model's (${fmt(z.people.activityLevel.value, 0)} W)` : "The model's";
+    rows.push(popSec('Activity', aTip),
+      `<span class="popkv"><span class="tipped" title="1.0 on the activity schedule; not set: the model's own activity schedule">Typical</span><select class="popsel" data-zact="typ"><option value=""${ar ? '' : ' selected'}>${esc(own)}</option>${grp(ar?.typ)}</select></span>`);
+    if (ar) {
+      const loads = loadSchedules(ep), cur = ar.schedule || ACT_ALLDAY, v = occActFraction(ar), w = occActWatts(ar);
+      const opts = schedulesOfType(ep, 'Fraction', cur).filter((n) => n !== ACT_ALLDAY && (loads.has(n) || n === cur)).map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
+      rows.push(
+        `<span class="popkv sub"><span class="tipped" title="0 on the activity schedule">Min</span><select class="popsel" data-zact="min">${grp(ar.min || ar.typ)}</select></span>`,
+        `<span class="popkv sub"><span class="tipped" title="2.0 on the activity schedule">Max</span><select class="popsel" data-zact="max">${grp(ar.max || ar.typ)}</select></span>`,
+        `<select class="popsel wide" data-zact="schedule" title="The schedule its activity follows, 0 Min, 1 Typical, 2 Max (one of the model's: the occupancy's keeps it in step with who is there; its first edit gives the activity a copy of its own)"><option value="${esc(ACT_ALLDAY)}"${cur === ACT_ALLDAY ? ' selected' : ''}>Typical all day</option><optgroup label="This model's">${opts}</optgroup></select>`,
+        ...(ep['Schedule:Year']?.[cur] || ep['Schedule:Constant']?.[cur] ? [schedBox('act')] : []),
+        `<span title="Each person's heat now (total, as EnergyPlus's activity level): ${fmt(w[0], 0)} W at Min, ${fmt(w[1], 0)} Typical, ${fmt(w[2], 0)} Max">${fmt(activityAt(w, v), 0)} W per person now (${fmt(v, 2)} on the schedule)</span>`);
+    }
+  }
   rows.push(popSec('Loads'),
-    `<span class="popkv"><span>Lights</span>${popNum('lightsPerArea', s.lightsPerArea, 'W/m²', 'Lighting power per square metre of floor, at full use', 2)}</span>`);
+    `<span class="popkv"><span class="tipped" title="Typical: the lighting power per square metre of floor at 1.0 on the schedule (the space use's). Lights drawn are drawn to it: those over it stay off.">Lights</span>${popNum('lightsPerArea', s.lightsPerArea, 'W/m²', 'Lighting power per square metre of floor, at full use', 2)}</span>`);
+  if (z.lights) {
+    const lr = occLightsRec(z.name);
+    rows.push(`<span class="popkv sub"><span></span><span class="popv"><label class="chk" title="EnergyPlus given the fittings drawn in the zone (their watts, no more than Typical) as 1.0 on the schedule, in place of Typical. Off, or none drawn: Typical."><input type="checkbox" data-zlights="asDrawn"${lr.asDrawn ? ' checked' : ''}> As drawn</label> <label class="chk" title="On: the lights dim, each on order's arrays together, the next order coming on once those are full. Off: whole fittings switch on one after another, so the lights as drawn are rounded to whole fittings (EnergyPlus gets a copy of the schedule for the zone)."><input type="checkbox" data-zlights="dim"${lr.dim ? ' checked' : ''}> Dimming</label></span></span>`);
+  }
   if (s.lightsSchedule) rows.push(...schedRow('lights', 'lightsSchedule', s.lightsSchedule, 'The fraction of the lighting power on each hour'));
   rows.push(`<span class="popkv"><span>Equipment</span>${popNum('equipmentPerArea', s.equipmentPerArea, 'W/m²', 'Equipment power per square metre of floor, at full use', 2)}</span>`);
   if (s.equipmentSchedule) rows.push(...schedRow('equip', 'equipmentSchedule', s.equipmentSchedule, 'The fraction of the equipment power on each hour'));
@@ -2282,7 +2651,7 @@ function zoneRows(z) {
   return rows;
 }
 
-const CO2_HELP = `The mean over this hour: by the tool, from a balance over the airflow network run through the ${CO2_HOURS} hours before: the people in the model's schedules breathing out CO2, outdoor air coming in through windows, leaks and any ventilation equipment, and air passing between rooms. Windows and doors are held as set now for those hours. Outdoor air is about 400 ppm; above 1000 ppm rooms feel stuffy. Where the results report CO2 for every zone, each zone's level is EnergyPlus's instead, as its temperature is.`;
+const CO2_HELP = `The mean over this hour: by the tool, from a balance over the airflow network run through the ${CO2_HOURS} hours before: the people in each zone (its Typical and Max on its occupancy schedule, as EnergyPlus is given them) breathing out CO2 at its activity, outdoor air coming in through windows, leaks and any ventilation equipment, and air passing between rooms. Windows and doors are held as set now for those hours. Outdoor air is about 400 ppm; above 1000 ppm rooms feel stuffy. Where the results report CO2 for every zone, each zone's level is EnergyPlus's instead, as its temperature is.`;
 
 // A zone's CO2 from the tool, with the results' own figure beside it where they report one.
 function co2Line(zone) {
@@ -2334,16 +2703,17 @@ function airLines(kind, item) {
   const lines = [`${what}: ${m3h(r.forward)} m³/h ${esc(l.from)} → ${esc(other)}, ${m3h(r.backward)} m³/h ${esc(other)} → ${esc(l.from)}`];
   if (l.control === 'zone') {
     // The sash: its type, hinge and the angle it opens to; a note when it cannot give what is asked.
-    const s = sashOf(l.name), now = airflow.conditions.open[l.name], need = sashFor(l, l.openFactor);
+    const s = sashOf(l.name), now = airflow.conditions.open[l.name], need = sashFor(l, wantedMax(l)), mx = maxFactorOf(l);
     const types = Object.entries(SASH_TYPES).map(([k, t]) => `<option value="${k}"${k === s.type ? ' selected' : ''}>${t.label}</option>`).join('');
+    lines.push(openTypeRow(l));
     lines.push(`Sash <select data-act="sash" data-name="${esc(l.name)}" title="${esc(Object.values(SASH_TYPES).map((t) => `${t.label}: ${t.help}, up to ${t.maxAngle}°`).join('. '))}">${types}</select>`
       + (s.type === 'casement' ? ` <button class="quiet" data-act="hinge" data-name="${esc(l.name)}">hinged ${s.hinge}</button>` : ''));
-    lines.push(`Opening <input type="range" data-act="amount" data-name="${esc(l.name)}" min="0" max="100" step="1" value="${Math.round(100 * (now > 0 ? sashAngleNow(l, now) / maxAngleOf(l) : amountOf(l)))}" title="How far the sash opens, as a share of its travel (100% = ${maxAngleOf(l)}°, the mechanism's limit)"> <output data-for="${esc(l.name)}">${esc(amountText(l))}</output>`);
+    lines.push(`Opening <input type="range" data-act="amount" data-name="${esc(l.name)}" min="0" max="100" step="1" value="${Math.round(100 * (now > 0 && mx > 0 ? Math.min(1, now / mx) : 0))}" title="How far it opens, as a share of its maximum opening factor (100% = ${fmt(mx, 2)}: that share of the opening open, the sash at the angle that frees it)"> <output data-for="${esc(l.name)}">${esc(amountText(l))}</output>`);
     if (!need.reachable) {
-      lines.push(`<span class="warning-text">At its ${SASH_TYPES[s.type].maxAngle}° limit this sash frees ${fmt(100 * need.maxFraction, 0)}% of the opening, not the ${fmt(100 * l.openFactor, 0)}% the model asks for; the airflow uses ${fmt(100 * need.maxFraction, 0)}%.</span>`);
+      lines.push(`<span class="warning-text">At its ${SASH_TYPES[s.type].maxAngle}° limit this sash frees ${fmt(100 * need.maxFraction, 0)}% of the opening, not the ${fmt(100 * wantedMax(l), 0)}% ${openType(l.name) ? 'its type' : 'the model'} asks for; its maximum is ${fmt(need.maxFraction, 2)}.</span>`);
     }
   }
-  if (l.door) lines.push(`Opening <input type="range" data-act="amount" data-name="${esc(l.name)}" min="0" max="100" step="1" value="${Math.round(100 * (airflow.conditions.open[l.name] > 0 ? doorAmountOf(l.name) : 0))}" title="How far the door swings open, as a share of ${DOOR_MAX_ANGLE}°"> <output data-for="${esc(l.name)}">${esc(amountText(l))}</output>`);
+  if (l.door) lines.push(openTypeRow(l), `Opening <input type="range" data-act="amount" data-name="${esc(l.name)}" min="0" max="100" step="1" value="${Math.round(100 * (airflow.conditions.open[l.name] > 0 ? doorAmountOf(l.name) : 0))}" title="How far the door opens, as a share of its maximum opening factor (100% = ${fmt(maxFactorOf(l), 2)}, the leaf at ${DOOR_MAX_ANGLE}°)"> <output data-for="${esc(l.name)}">${esc(amountText(l))}</output>`);
   if (l.control === 'zone' || l.door) {
     const open = airflow.conditions.open[l.name] > 0, what = l.door ? 'door' : 'window';
     if (l.door && !open) lines.push(`Closed: leaks like a 1 cm gap under it`);
@@ -2352,18 +2722,20 @@ function airLines(kind, item) {
   return lines;
 }
 
-// The angle a window's sash stands at now: the slider's, where it was set (a wide sash frees all of its
-// opening well before its travel ends, so the angle cannot be read back from the free share); else the
-// angle that gives the free share it has now (from the results or the model's opening factor).
-const sashAngleNow = (l, now) => (amountSet.has(l.name) ? amountSet.get(l.name) * maxAngleOf(l) : sashFor(l, now).angle);
+// A window's or door's type in its pop-up: the library's of its kind, or the model's own (its maximum).
+function openTypeRow(l) {
+  const cat = l.door ? 'door' : 'window', t = openType(l.name);
+  const opts = OPEN_TYPES.filter((x) => x.cat === cat).map((x) => `<option value="${esc(x.id)}"${x === t ? ' selected' : ''}>${esc(x.name)} · max ${fmt(x.maxFactor, 2)}</option>`).join('');
+  return `Type <select data-act="otype" data-name="${esc(l.name)}" title="Its type, from the library's Openings (picking one there does the same): its size, sash and maximum opening factor. ${l.door ? 'As drawn' : 'As in the model'}: the model's own opening factor"><option value=""${t ? '' : ' selected'}>${l.door ? 'As drawn' : 'As in the model'} · max ${fmt(l.openFactor, 2)}</option>${opts}</select>`;
+}
 // What a window's opening amount gives now: its angle, the free share of the opening, and the opening
 // factor EnergyPlus gets; or closed.
 function amountText(l) {
   const now = airflow.conditions.open[l.name];
   if (!(now > 0)) return 'closed';
-  if (l.door) { const angle = doorAmountOf(l.name) * DOOR_MAX_ANGLE; return `${fmt(angle, 0)}°, ${fmt(100 * now, 0)}% free`; }
-  const angle = sashAngleNow(l, now);
-  return `${fmt((100 * angle) / maxAngleOf(l), 0)}% of its travel: ${fmt(angle, 0)}°, ${fmt(100 * now, 0)}% free (EnergyPlus opening factor ${fmt(now, 2)})`;
+  const mx = maxFactorOf(l), pct = mx > 0 ? fmt(Math.min(100, (100 * now) / mx), 0) : '0';
+  if (l.door) return `${pct}%: ${fmt(doorAmountOf(l.name) * DOOR_MAX_ANGLE, 0)}°, opening factor ${fmt(now, 2)} of ${fmt(mx, 2)}`;
+  return `${pct}%: opening factor ${fmt(now, 2)} of ${fmt(mx, 2)}, the sash at ${fmt(sashFor(l, now).angle, 0)}°`;
 }
 
 // ---------- a massing's windows in its pop-ups (the facade-windows skill) ----------
@@ -2583,9 +2955,30 @@ $('zoom-sel').addEventListener('click', () => {
     const p = c.item, f = frameOf(p);
     if (f) { const o = view.origin, P = (u, w) => f.o.clone().addScaledVector(f.u, u).addScaledVector(f.v, w).toArray().map((x, k) => x + o[k]); return view.zoomTo([{ vertices: [P(p.b[0], p.b[2]), P(p.b[1], p.b[2]), P(p.b[1], p.b[3]), P(p.b[0], p.b[3])] }]); }
   }
-  if (view.selectedPolys?.length) view.zoomTo(view.selectedPolys);
+  const pts = selectionPoints();
+  if (pts.length) view.zoomTo([{ vertices: pts }]);
+  else if (view.selectedPolys?.length) view.zoomTo(view.selectedPolys);
   else popMessage('Select something first: a surface, window, zone or clipping plane.');
 });
+// Everything selected as model points, for the orbit's pivot and Zoom to selected: surfaces, windows,
+// zones and roofs by their polygons, free walls by their solids, people, furniture and lights by their
+// boundary or box (people and furniture up to 1.8 m, lights up to their ceiling).
+function selectionPoints() {
+  const names = selection.size ? [...selection] : selected ? [selected] : [], out = [], o = view.origin || [0, 0, 0];
+  for (const n of names) {
+    const it = occFind(n);
+    if (it) {
+      const P = occKind(it) === 'crowd' ? loopsOf(it.shape).flat() : occLightBox(it), z1 = occKind(it) === 'light' ? it.ceiling ?? it.z + 3 : it.z + 1.8;
+      for (const q of P) out.push([q[0], q[1], it.z], [q[0], q[1], z1]);
+      continue;
+    }
+    const f = view.find(n);
+    if (f?.polys?.length) for (const p of f.polys) out.push(...p.vertices);
+    else for (const v of f?.tris || []) { const a = v.toArray ? v.toArray() : v; if (a.length === 3) out.push(a.map((x, k) => x + o[k])); }
+  }
+  return out.filter((p) => p.every(Number.isFinite));
+}
+view.selectionPoints = selectionPoints;
 $('projection').addEventListener('click', (e) => {
   const mode = e.target.dataset?.proj;
   if (!mode) return;
@@ -3122,7 +3515,6 @@ function render(m) {
   edits = 0;
   keyframes = []; kfHour = null;
   $('lib-open').disabled = false;
-  libOpen = null;
   renderLibrary();
   $('results').hidden = false;
   view.resize();
@@ -3136,7 +3528,7 @@ function render(m) {
   $('restart-air').disabled = false;
   updateRun();
   air.setGrid(rooms.g, Object.values(m.zones).reduce((s, z) => s + z.volume.value, 0));
-  occ = { ...newOccupancy(), lib: occ.lib }; occCache.clear(); occView.update(occ, occFigures, null); // another model: the library kept
+  occ = { ...newOccupancy(), lib: occ.lib }; occCache.clear(); occView.update(occ, occFigures, null); occLit = null; // another model: the library kept
   $('results-file').value = '';
   windowSet.clear(); roomSet.clear(); sashSet.clear(); amountSet.clear();
   const a = ((footprintAxis(m).azimuth - m.site.northAxis) * Math.PI) / 180;
@@ -3187,11 +3579,9 @@ function offerAt(wall, p) {
   if (!ext) return null;
   const mt = massing && massingTarget({ kind: 'surface', item: s });
   let w, h, sill;
-  if (door) { w = DOOR.width; sill = DOOR.sill; h = Math.min(DOOR.height, ext.z1 - ext.z0 - sill - 0.05); }
-  else {
-    const like = s.windows.map((n) => windowRect(model, n)).find(Boolean) || model.zones[s.zone].windows.map((n) => windowRect(model, n)).find(Boolean);
-    w = like ? like.s1 - like.s0 : 1.2; h = like ? like.z1 - like.z0 : 1.5; sill = like ? like.z0 - ext.z0 : 0.9;
-  }
+  const T = OPEN_TYPES.find((x) => x.id === openActive[door ? 'door' : 'window']) || OPEN_TYPES.find((x) => x.cat === (door ? 'door' : 'window'));
+  if (door) { w = T.w; sill = DOOR.sill; h = Math.min(T.h, ext.z1 - ext.z0 - sill - 0.05); }
+  else { w = T.w; h = T.h; sill = T.sill; }
   const f = ext.frame, at = p[0] * f.right[0] + p[1] * f.right[1];
   // snapped within 150 mm to the wall's middle, or to the middle of either face of the wall as drawn
   // (its thickness), or to stand clear of either face's ends; else to 50 mm
@@ -3241,15 +3631,21 @@ function alongFace(mt, p) {
   const q = turnPlan(p, -(massing.rot || 0)), { A, U } = doorFaceAxes(massing, mt.zone, mt.face);
   return (q[0] - A[0]) * U[0] + (q[1] - A[1]) * U[1];
 }
+// The windows' and doors' names now (the model's and the doors the tool adds), to find those placed.
+const openingNames = () => new Set([...Object.keys(model?.windows || {}), ...Object.keys(model?.doors || {}), ...(view.doors || []).map((d) => d.name)]);
 function placeOffer(o) {
   if (!o || o.problem) return;
+  const before = openingNames(), type = openActive[o.kind];
   if (o.massing) {
     const { zone, face, u, w, h, sill } = o.massing;
-    if (o.kind === 'door') massingChange((x) => { addDoor(x, zone, face, u); }, 'door added');
-    else massingChange((x) => { addOpening(x, zone, face, u, { w, h, sill }); }, 'window added');
-    return;
-  }
-  applyEdit((tx, m) => addWindow(tx, m, o.wall, o.r, o.kind === 'door' ? 'Door' : 'Window'), `${o.kind} added on ${o.wall}`, { geometry: true });
+    const c = typeAsm(openTypeOf(type));
+    if (o.kind === 'door') massingChange((x) => { const d = addDoor(x, zone, face, u); if (c && typeof d === 'object') d.asm = c; }, 'door added');
+    else massingChange((x) => { const d = addOpening(x, zone, face, u, { w, h, sill }); if (c && typeof d === 'object') d.glazing = c; }, 'window added');
+  } else applyEdit((tx, m) => addWindow(tx, m, o.wall, o.r, o.kind === 'door' ? 'Door' : 'Window', typeAsm(openTypeOf(type))), `${o.kind} added on ${o.wall}`, { geometry: true });
+  // the one placed takes the type placed
+  const added = [...openingNames()].filter((n) => !before.has(n));
+  for (const n of added) typeSet.set(n, type);
+  if (added.length) solveAir();
 }
 // A massing's window put on its own, moved or resized in its wall (r: edit.js's rectangle).
 function openingEdit(name, r) {
@@ -3260,10 +3656,11 @@ function openingEdit(name, r) {
 }
 function setPlacing(kind) {
   placing = kind;
+  if (occLibOpen) try { occLib.refresh(); } catch { /* the library not made yet */ }
   $('place-window').setAttribute('aria-pressed', String(kind === 'window'));
   $('place-door').setAttribute('aria-pressed', String(kind === 'door'));
   if (!kind) { offer3d = null; showOffer(null); }
-  if (kind) { view.select(null); tools.stop?.(); cmdLine?.remember(TOOL_COMMAND[kind]); }
+  if (kind) { view.select(null); tools.stop?.(); cmdLine?.remember(TOOL_COMMAND[kind]); occLibReveal('openings'); }
   ws.selection?.(); // the plans' offers drawn again (gone)
 }
 // The offered window in 3D: its pane just out from the wall, glass (red where it does not fit).
@@ -3285,7 +3682,7 @@ $('place-window').addEventListener('click', () => setPlacing(placing === 'window
 $('place-door').addEventListener('click', () => setPlacing(placing === 'door' ? null : 'door'));
 $('draw-zone').addEventListener('click', () => { if (!model || massing) return; if (tools.tool === 'room') tools.stop(); else { setPlacing(null); tools.start('room'); } });
 view.renderer.domElement.addEventListener('pointermove', (e) => {
-  if (!placing || e.buttons) return;
+  if (!placing || (e.buttons && !libDrag)) return; // (a library tile dragged in: the offer follows it)
   const h = view.hitAt(e), o = view.origin, s = h && (h.kind === 'surface' ? h.item : h.kind === 'window' ? model.surfaces[h.item.parent] : null);
   offer3d = s ? offerAt(s.name, [h.point.x + o[0], h.point.y + o[1], h.point.z + o[2]]) : null;
   view.renderer.domElement.style.cursor = offer3d ? 'copy' : 'not-allowed';
@@ -3314,6 +3711,8 @@ function selectNames(names, add = false) {
 // What a thing selected is, in a word.
 function kindOf(n) {
   if (String(n).startsWith('wall:')) return 'wall';
+  const it = occFind(n);
+  if (it) return occKind(it) === 'crowd' ? 'crowd' : occKind(it) === 'furn' ? 'furniture array' : 'light array';
   const f = view.find(n);
   return f?.kind === 'surface' ? 'wall' : f?.kind || 'item';
 }
@@ -3432,7 +3831,7 @@ let cmdLine = null;
     { name: 'Merge zones', run: tool('merge') },
     { name: 'Merge surfaces', also: ['Merge walls'], run: tool('mergefaces') },
     { name: 'Remove seam', run: tool('seam') },
-    { name: 'Populate', also: ['Library', 'People', 'Furniture', 'Lights'], run: () => occLibSet(true), title: 'Open the Populate library: people, furniture and lights to draw' },
+    { name: 'Populate', also: ['Library', 'People', 'Furniture', 'Lights'], run: () => { occLibReveal('populate'); occLibShow(); }, title: 'Open the Populate library: people, furniture and lights to draw' },
     { name: 'Delete', run: key('Delete') },
     { name: 'Undo', run: () => undo() },
     { name: 'Redo', run: () => redo() },
@@ -3618,10 +4017,13 @@ function refreshModel(geometry = true) {
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const t = e.target, win = t.closest?.('#info, .lvpop, #massing, #library');
+  if (t.matches?.('.tplq')) return; // a search box's own (tplSearch)
   if (win && t.matches('input, select, textarea')) {
     e.preventDefault(); e.stopImmediatePropagation();
     t.blur();
-    if (win.id === 'info') { if (winEdit.active) winEdit.stop(); view.sections.select(null); view.select(null); }
+    // several zones' field: left as it was, the zones still selected (multiZonePop)
+    if (win.id === 'info' && multiZones && t.closest('.popbody.multi')) showInfo(current());
+    else if (win.id === 'info') { if (winEdit.active) winEdit.stop(); view.sections.select(null); view.select(null); }
     else if (win.classList.contains('lvpop')) levelEdits.select(null);
     else win.hidden = true;
     return;
@@ -3684,14 +4086,67 @@ document.addEventListener('keydown', (e) => {
 const assemblyOf = (t) => t.closest('[data-c]')?.dataset.c;
 function onChange(e) {
   const named = e.target.closest?.('[data-zone-name]')?.dataset.zoneName;
-  const t = e.target, zone = named && model?.zones[named] ? named : selected && model?.zones[selected] ? selected : null;
+  const t = e.target, zone = zoneOverride || (named && model?.zones[named] ? named : selected && model?.zones[selected] ? selected : null);
   if (!model) return;
+  if (t.dataset.ztpl && zone) { if (t.value !== 'custom') zoneTemplateGive(t.dataset.ztpl, t.value, zone); return; }
+  if (t.dataset.ztplRename && zone) {
+    const from = t.dataset.v, to = t.value.trim(), sp = t.dataset.ztplRename === 'space';
+    if (to && to !== from) applyEdit((tx) => (sp ? ZT.renameSpaceUse(tx, from, to) : ZT.renameZoneSet(tx, from, to)), `${from} renamed ${to}`);
+    showInfo(current());
+    return;
+  }
+  if (t.dataset.zclass && zone) {
+    const k = t.dataset.zclass, v = t.value;
+    applyEdit((tx, m) => { if (v) ZT.setZoneClass(tx, m, zone, k, v); else { const r = tx.epjson[ZT.ZONE_ZSET]?.[zone]; if (r?.classes?.[k]) { const c = { ...r.classes }; delete c[k]; tx.get(ZT.ZONE_ZSET, zone).classes = c; } } }, `${zone} ${k} assembly ${v || 'none'}`);
+    showInfo(current());
+    return;
+  }
   if (t.dataset.zcons && zone) {
     const list = Object.values(model.surfaces).filter((x) => x.zone === zone && x.csType === t.dataset.zcons);
     applyEdit((tx, m) => { if (TYPICAL_ASSEMBLIES[t.value]) addTypicalAssembly(tx, t.value); for (const x of list) setSurfaceConstruction(tx, m, x.name, t.value); }, `${zone} ${t.dataset.zcons} assembly ${t.value}`);
     return;
   }
-  // the zone's peak occupancy from a code figure (occupancies.js), kept as the tool's own record of it
+  // the zone's activity (ACTIVITY_TYPE, the tool's own record; Typical not set: none)
+  if (t.matches('[data-zact]') && zone) {
+    const k = t.dataset.zact, v = t.value;
+    t.blur();
+    if (k === 'schedule' || (k === 'typ' && v && !occActRec(zone))) schedOpen = 'act'; // (a schedule picked, or the activity first set: its editor open)
+    if (k === 'typ' && !v) applyEdit((tx) => { if (tx.epjson[ACTIVITY_TYPE]?.[zone]) tx.remove(ACTIVITY_TYPE, zone); }, `zone ${zone} activity: the model's`);
+    else applyEdit((tx) => { const o = tx.get(ACTIVITY_TYPE, zone, true); if (v) o[k] = v; else delete o[k]; if (!o.schedule || o.schedule === ACT_ALLDAY) { addActAllDay(tx); o.schedule = ACT_ALLDAY; } }, `zone ${zone} activity ${{ typ: 'typical', min: 'min', max: 'max', schedule: 'schedule' }[k]} ${v ? (ACTIVITIES[v]?.label || v) : 'none'}`);
+    showInfo(current()); massingUI.render(); occDraw();
+    return;
+  }
+  // the zone's lighting setting (LIGHTS_TYPE, the tool's own record; none: not as drawn, dimming)
+  if (t.matches('[data-zlights]') && zone) {
+    const k = t.dataset.zlights, on = t.checked;
+    applyEdit((tx) => { const o = tx.get(LIGHTS_TYPE, zone, true); o[k] = on; if (!o.asDrawn && o.dim !== false) tx.remove(LIGHTS_TYPE, zone); }, `zone ${zone} lights ${k === 'asDrawn' ? 'as drawn' : 'dimming'} ${on ? 'on' : 'off'}`);
+    showInfo(current()); massingUI.render(); occDraw();
+    return;
+  }
+  // the zone's Max: from VBBL's occupant load, typed (Custom), or not set (MAX_TYPE, the tool's own record)
+  if (t.matches('[data-zmax]') && zone) {
+    const [src, use] = t.value.split('|'), A = model.zones[zone].floorArea.value;
+    t.blur();
+    if (src === 'none') applyEdit((tx) => { if (tx.epjson[MAX_TYPE]?.[zone]) tx.remove(MAX_TYPE, zone); }, `zone ${zone} max not set`);
+    else if (src === 'custom') applyEdit((tx) => { const o = tx.get(MAX_TYPE, zone, true); o.src = 'custom'; if (!Number.isFinite(o.people)) o.people = Math.ceil(occTargetPeople(zone) ?? 0); }, `zone ${zone} max custom`);
+    else {
+      const row = VBBL_2025.find((r) => r[1] === use);
+      if (!row) return;
+      applyEdit((tx) => Object.assign(tx.get(MAX_TYPE, zone, true), { src: 'vbbl', use: `vbbl|${use}`, people: vbblPeople(row, A), by: 'people' }), `zone ${zone} max: VBBL 2025 ${use}`);
+    }
+    showInfo(current()); massingUI.render(); occDraw();
+    return;
+  }
+  if (t.matches('[data-zmaxn]') && zone) {
+    // typed as a number, a density or an area each: kept as the number of people (and which was typed)
+    const v = String(t.value).trim(), x = Number(v.replace(',', '.')), k = t.dataset.zmaxn || 'people', A = model.zones[zone].floorArea.value;
+    const n = k === 'density' ? x * A : k === 'area' ? (x > 0 ? A / x : NaN) : x;
+    if (v === '') applyEdit((tx) => { if (tx.epjson[MAX_TYPE]?.[zone]) tx.remove(MAX_TYPE, zone); }, `zone ${zone} max not set`);
+    else if (Number.isFinite(n) && n >= 0) applyEdit((tx) => { const o = tx.get(MAX_TYPE, zone, true); delete o.use; Object.assign(o, { src: 'custom', people: n, by: k }); }, `zone ${zone} max ${fmt(n, 1)}`);
+    showInfo(current()); massingUI.render(); occDraw();
+    return;
+  }
+  // the zone's Typical from a code figure (occupancies.js), kept as the tool's own record of it
   if (t.matches('[data-zuse], [data-zair]') && zone) {
     const air = t.matches('[data-zair]'), [src, use] = t.value.split('|'), A = model.zones[zone].floorArea.value, type = air ? AIR_TYPE : USE_TYPE;
     t.blur();
@@ -3711,6 +4166,8 @@ function onChange(e) {
     return;
   }
   // a prototype building's schedule chosen: brought into the model (a template), and given to the zone
+  const schedKind = { peopleSchedule: 'occ', lightsSchedule: 'lights', equipmentSchedule: 'equip' }[t.dataset.zset];
+  if (schedKind && zone && t.tagName === 'SELECT') schedOpen = schedKind; // a schedule picked: its editor open
   if (t.dataset.zset && zone && t.tagName === 'SELECT' && t.value.startsWith('proto|')) {
     const [, set, b, n] = t.value.split('|'), proto = findPrototype(set, b, n);
     t.blur();
@@ -3728,6 +4185,7 @@ function onChange(e) {
       const was = kind && tx.epjson[kind]?.[zone];
       if (was && was.src !== 'custom') Object.assign(tx.get(kind, zone), { src: 'custom', use: was.use });
     }, `zone ${zone} ${k}`);
+    if (schedKind) { showInfo(current()); massingUI.render(); }
     return;
   }
   // a free wall's settings, a massing wall's location line
@@ -3746,6 +4204,15 @@ function onChange(e) {
   const s = selected && model.surfaces[selected], base = assemblyOf(t);
   const num = () => Number(String(t.value).replace(',', '.'));
   const act = t.dataset.act;
+  if (act === 'asm-type') {
+    const name = t.dataset.v;
+    applyEdit((tx) => setAssemblyType(tx, name, t.value), `${name} listed as ${ASM_TYPES[t.value]}`);
+    occLib.focus = { cat: ASM_CAT[t.value], id: name }; occLibShow();
+    return;
+  }
+  if (act === 'glz-gap' && base) { if (num() > 0) applyEdit((tx) => GZ.setGap(tx, base, Number(t.dataset.i), { thickness: num() / 1000 }), `gap of ${base}`); else refreshPanels(); occLibShow(); return; }
+  if (act === 'glz-gas' && base) { applyEdit((tx) => GZ.setGap(tx, base, Number(t.dataset.i), { gas: t.value }), `gas of ${base}`); occLibShow(); return; }
+  if (act === 'glz-pane' && base) { applyEdit((tx) => GZ.setPane(tx, base, Number(t.dataset.i), t.value), `pane of ${base}`); occLibShow(); return; }
   if (act === 'construction' && s) applyEdit((tx, m) => setSurfaceConstruction(tx, m, s.name, t.value), `assembly of ${s.name}`);
   else if (act === 'layer-mat' && base) applyEdit((tx) => setLayer(tx, base, Number(t.dataset.i), { material: t.value }), `layer of ${base}`);
   else if (act === 'layer-thk' && base) {
@@ -3759,7 +4226,7 @@ function onChange(e) {
     const m = t.closest('[data-m]').dataset.m;
     if (t.value.trim() && t.value.trim() !== m) applyEdit((tx) => rename(tx, 'material', m, t.value), `material ${m} renamed`);
   } else if (act === 'asm-name' && base) {
-    if (t.value.trim() && t.value.trim() !== base) { libOpen = t.value.trim(); applyEdit((tx) => rename(tx, 'construction', base, t.value), `assembly ${base} renamed`); }
+    if (t.value.trim() && t.value.trim() !== base) { applyEdit((tx) => rename(tx, 'construction', base, t.value), `assembly ${base} renamed`); }
   }
 }
 function onKey(e) {
@@ -3811,12 +4278,15 @@ function onClick(e) {
   if (!b || !model || b.disabled) return;
   const s = selected && model.surfaces[selected], base = assemblyOf(b), i = Number(b.dataset.i), act = b.dataset.act;
   if (act === 'layers') { layersOpen = !layersOpen; showInfo(current()); }
+  else if (act === 'glz-move' && base) { applyEdit((tx) => GZ.movePane(tx, base, i, Number(b.dataset.dir)), `pane of ${base} moved`); occLibShow(); }
+  else if (act === 'glz-del' && base) { applyEdit((tx) => GZ.removePane(tx, base, i), `pane of ${base} taken out`); occLibShow(); }
+  else if (act === 'glz-add' && base) { applyEdit((tx) => GZ.addPane(tx, base), `pane added to ${base}`); occLibShow(); }
   else if (act === 'asm-edit') editAssembly(b.dataset.v);
   else if (act === 'wall-flip' || act === 'fline-flip') flipSelected();
   else if (act === 'wall-del') { const f = current(); if (f?.kind === 'wall') { const b = wallBetween(f); view.select(null); if (b?.zones.length > 1) deleteWallAsk(b); else massingChange((x) => deleteWall(x, f.item.id), 'wall deleted'); } }
   else if (act === 'layer-del' && base) applyEdit((tx) => removeLayer(tx, base, i), `layer of ${base}`);
-  else if (act === 'layer-up' && base) applyEdit((tx) => moveLayer(tx, base, i, -1), `layer of ${base}`);
-  else if (act === 'layer-down' && base) applyEdit((tx) => moveLayer(tx, base, i, 1), `layer of ${base}`);
+  else if (act === 'layer-dup' && base) applyEdit((tx) => addLayer(tx, base, i + 1, layersOf(tx.epjson.Construction[base])[i]), `layer of ${base}`);
+  else if (act === 'layer-mats') { $('library').hidden = false; renderLibrary(); }
   else if (act === 'layer-add' && base) applyEdit((tx) => { const l = layersOf(tx.epjson.Construction[base]); addLayer(tx, base, l.length, l[l.length - 1]); }, `layer of ${base}`);
   else if (act === 'copy' && s && base) {
     const box = b.closest('.poprow').querySelector('[data-act=copy-name]'), name = (box.value || box.placeholder).trim();
@@ -3824,24 +4294,307 @@ function onClick(e) {
   } else if (act === 'winedit' && model.windows[selected]) {
     if (winEdit.name === selected) winEdit.stop(); else winEdit.start(selected);
     showInfo(current());
-  } else if (act === 'lib-tab') { libTab = b.dataset.v; renderLibrary(); }
-  else if (act === 'asm-open') { libOpen = libOpen === b.dataset.v ? null : b.dataset.v; renderLibrary(); }
-  else if (act === 'asm-new') {
+  } else if (act === 'asm-new') {
     const first = materialNames()[0];
     let made = null;
     if (first) applyEdit((tx) => { made = newConstruction(tx, 'New assembly', [first]); }, 'new assembly');
-    if (made) { libOpen = made; renderLibrary(); }
-  } else if (act === 'asm-del') applyEdit((tx) => removeConstruction(tx, b.dataset.v), `assembly ${b.dataset.v} removed`);
-  else if (act === 'mat-new') applyEdit((tx) => newMaterial(tx, $('lib-kind').value, 'New material'), 'new material');
+    if (made) editAssembly(made);
+  } else if (act === 'mat-dup') {
+    let made = null;
+    applyEdit((tx) => { made = copyMaterial(tx, b.dataset.v, `${b.dataset.v} copy`); }, `material ${b.dataset.v} duplicated`);
+    if (made) requestAnimationFrame(() => $('library').querySelector(`[data-m="${CSS.escape(made)}"] input`)?.focus());
+  } else if (act === 'mat-new') applyEdit((tx) => newMaterial(tx, $('lib-kind').value, 'New material'), 'new material');
   else if (act === 'mat-del') applyEdit((tx) => removeMaterial(tx, b.dataset.v), `material ${b.dataset.v} removed`);
 }
 $('massing').addEventListener('change', onChange);
-for (const id of ['info', 'library']) {
+for (const id of ['info', 'library', 'objlib']) {
   $(id).addEventListener('change', onChange);
   $(id).addEventListener('keydown', onKey);
   $(id).addEventListener('click', onClick);
 }
 function refreshPanels() { showInfo(current()); renderLibrary(); massingUI.render(); }
+// The library's templates as the Assemblies tab's picker: by set, each assembly's type named
+// ----- "From the library…": the templates, searched -----
+// Typed words, each found anywhere in a name (or its set, or what it is made of), narrow the list; a
+// click, or Enter on the one lit (the arrows move it), brings it into the model (templatePicked).
+const TPL_LISTS = {
+  'asm-tpl': () => [
+    ...CS_ASSEMBLIES.map(([n, type, set, layers]) => ({ v: `a|${n}`, name: n, note: `${ASM_TYPES[type] || type} · RSI ${fmt(csRsi(layers), 2)}`, group: CS_SETS[set][0], set })),
+    ...CS_GLAZING.map(([n, set, u]) => ({ v: `g|${n}`, name: n, note: `Glazing · U ${fmt(u, 2)}`, group: CS_SETS[set][0], set })),
+  ].sort((a, b) => a.set - b.set),
+  'mat-tpl': () => Object.entries(CS_MATERIALS).map(([n, r]) => ({ v: n, name: n, note: '', group: r[0] }))
+    .sort((a, b) => (a.group === 'DOE reference buildings') - (b.group === 'DOE reference buildings') || a.group.localeCompare(b.group) || a.name.localeCompare(b.name)),
+};
+// a template assembly's RSI (m²·K/W, its layers only, no air films): each layer's thickness over its
+// material's conductivity
+const csRsi = (layers) => layers.reduce((r, [m, t]) => { const k = CS_MATERIALS[m]?.[2]; return r + (k > 0 ? t / k : 0); }, 0);
+const tplCache = {};
+const tplItems = (act) => (/^type-/.test(act) ? typeAsmItems(act.slice(5)) : /^ztpl-/.test(act) ? zoneTplItems(act.slice(5)) : (tplCache[act] ||= TPL_LISTS[act]()));
+// a zone's templates (the model's own first): space uses with their people, lighting and equipment
+function zoneTplItems(kind) {
+  const f = (v, d) => (v === null || v === undefined ? null : fmt(v, d));
+  if (kind === 'space') return ZT.spaceUses(model.epjson).map((t) => ({ v: t.key, name: t.name, group: t.group, note: [f(t.v.people, 3) && `${f(t.v.people, 3)} p/m²`, f(t.v.lights, 1) && `lights ${f(t.v.lights, 1)}`, f(t.v.equip, 1) && `equip. ${f(t.v.equip, 1)} W/m²`].filter(Boolean).join(' · ') }));
+  return ZT.zoneSets(model.epjson).map((t) => ({ v: t.key, name: t.name, group: t.group, note: '' }));
+}
+// cur: the value it holds now (a zone's template), shown as its placeholder (cls tplcur: in ink)
+function tplSearch(act, title, { placeholder = 'From the library…', data = '', cls = '', cur = null } = {}) {
+  return `<div class="tplpick" data-tpl="${act}" ${data}><input type="search" class="popsel tplq ${cls}" placeholder="${esc(placeholder)}" title="${esc(title)}" autocomplete="off" spellcheck="false"${cur === null ? '' : ` data-cur="${esc(cur)}"`}><div class="tpllist" hidden></div></div>`;
+}
+function tplFilter(box) {
+  const input = box.querySelector('.tplq'), list = box.querySelector('.tpllist');
+  const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const found = (box._items || tplItems(box.dataset.tpl)).filter((x) => { const h = `${x.name} ${x.group} ${x.note}${/glazing/i.test(x.note) ? ' window' : ''}`.toLowerCase(); return words.every((w) => h.includes(w)); });
+  const shown = found.slice(0, 300);
+  let g = null, html = '';
+  const lit = words.length ? 0 : Math.max(0, shown.findIndex((x) => x.on)); // nothing typed: the one it has
+  shown.forEach((x, i) => {
+    if (x.group !== g) { g = x.group; if (g) html += `<div class="tplgrp">${esc(g)}</div>`; }
+    html += `<div class="tplopt${i === lit ? ' on' : ''}" data-v="${esc(x.v)}" title="${esc(x.name)}"><span class="tplname">${esc(x.name)}</span>${x.note ? `<span class="tplnote">${esc(x.note)}</span>` : ''}</div>`;
+  });
+  if (!shown.length) html = '<div class="tplnone">None contains that</div>';
+  else if (found.length > shown.length) html += `<div class="tplnone">${found.length - shown.length} more: type more to narrow</div>`;
+  list.innerHTML = html;
+  // over everything, below the box (above it where there is more room there)
+  const r = input.getBoundingClientRect(), below = innerHeight - r.bottom, up = below < 240 && r.top > below, w = Math.max(r.width, 300);
+  Object.assign(list.style, { left: `${Math.max(4, Math.min(r.left, innerWidth - w - 4))}px`, width: `${w}px`, maxHeight: `${Math.min(340, (up ? r.top : below) - 8)}px`, top: up ? '' : `${r.bottom + 2}px`, bottom: up ? `${innerHeight - r.top + 2}px` : '' });
+  list.hidden = false;
+  if (lit) list.querySelector('.tplopt.on')?.scrollIntoView({ block: 'nearest' });
+}
+function tplChoose(o) {
+  const box = o.closest('.tplpick'), input = box.querySelector('.tplq');
+  input.value = ''; box.querySelector('.tpllist').hidden = true; input.blur();
+  if (box._pick) box._pick(o.dataset.v); else templatePicked(box.dataset.tpl, o.dataset.v, box);
+}
+// ----- a long list (a schedule, a Typical or Max, an assembly...) opened as a search box -----
+// A list of SEL_MIN options or more, in a pop-up, the library or the Zones window, opens as the
+// templates' search box over it (any words of an option or its group); the list underneath keeps its
+// value and gets the change, so it is handled as before. Keys on the list itself work as a list's.
+const SEL_MIN = 8;
+function selSearch(sel) {
+  document.querySelector('.tplpick.selpick')?.remove();
+  const r = sel.getBoundingClientRect(), cur = sel.selectedOptions[0];
+  const box = document.createElement('div');
+  box.className = 'tplpick selpick';
+  box._items = [...sel.options].filter((o) => !o.disabled && o.value !== '__varies')
+    .map((o) => ({ v: o.value, name: o.textContent, note: '', group: o.parentElement.tagName === 'OPTGROUP' ? o.parentElement.label : '', on: o === cur }));
+  box._pick = (v) => { box.remove(); if (sel.value === v && !sel.classList.contains('varies')) return; sel.value = v; sel.dispatchEvent(new Event('change', { bubbles: true })); };
+  box.innerHTML = `<input type="search" class="popsel tplq tplcur" autocomplete="off" spellcheck="false" placeholder="${esc(cur && cur.value !== '__varies' ? cur.textContent : 'varies')}" title="Type any words of one to find it; Enter or a click picks it, Esc leaves it as it is"><div class="tpllist" hidden></div>`;
+  Object.assign(box.style, { position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, zIndex: 60 });
+  box.querySelector('.tplq').style.height = `${r.height}px`;
+  document.body.appendChild(box);
+  box.querySelector('.tplq').focus();
+  tplFilter(box);
+}
+document.addEventListener('mousedown', (e) => {
+  const sel = e.target.closest?.('select');
+  if (!sel || sel.disabled || sel.multiple || e.button !== 0 || sel.options.length < SEL_MIN || !sel.closest('#info, #objlib, #library, #massing')) return;
+  e.preventDefault(); // (not the browser's own list)
+  selSearch(sel);
+}, true);
+// let go (a pick, Esc, a click elsewhere) or its pane scrolled: gone
+document.addEventListener('focusout', (e) => { const b = e.target.closest?.('.tplpick.selpick'); if (b) setTimeout(() => b.remove(), 0); });
+document.addEventListener('scroll', (e) => { const b = document.querySelector('.tplpick.selpick'); if (b && !b.contains(e.target)) b.remove(); }, true);
+document.addEventListener('focusin', (e) => { if (e.target.matches?.('.tplq')) tplFilter(e.target.closest('.tplpick')); });
+document.addEventListener('input', (e) => { if (e.target.matches?.('.tplq')) tplFilter(e.target.closest('.tplpick')); });
+document.addEventListener('focusout', (e) => { if (e.target.matches?.('.tplq')) { const l = e.target.closest('.tplpick').querySelector('.tpllist'); setTimeout(() => { l.hidden = true; }, 0); } });
+document.addEventListener('pointerdown', (e) => { const o = e.target.closest?.('.tplopt'); if (o) { e.preventDefault(); tplChoose(o); } else if (e.target.closest?.('.tpllist')) e.preventDefault(); });
+document.addEventListener('keydown', (e) => {
+  if (!e.target.matches?.('.tplq')) return;
+  const box = e.target.closest('.tplpick'), list = box.querySelector('.tpllist'), opts = [...list.querySelectorAll('.tplopt')], i = opts.findIndex((o) => o.classList.contains('on'));
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (list.hidden) { tplFilter(box); return; }
+    const j = Math.max(0, Math.min(opts.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+    opts[i]?.classList.remove('on'); opts[j]?.classList.add('on'); opts[j]?.scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter') { e.preventDefault(); if (opts[i] && !list.hidden) tplChoose(opts[i]); }
+  else if (e.key === 'Escape') { e.preventDefault(); if (list.hidden || !e.target.value) { e.target.blur(); if (box.classList.contains('selpick')) box.remove(); } else { e.target.value = ''; tplFilter(box); } }
+  e.stopPropagation(); // the keys are the box's (in the capture: before the library's and the page's own)
+}, true);
+// a template picked: an assembly (a|name) or glazing (g|name) brought in and opened in the library; a
+// material brought in 100 mm thick and shown in Materials
+function templatePicked(act, v, box) {
+  if (/^type-/.test(act)) { occLib.api.onSet(box.dataset.type, 'asm', v); return; }
+  if (/^ztpl-/.test(act)) { const z = multiZones?.[0] || box.closest('[data-zone-name]')?.dataset.zoneName || selected; if (model?.zones[z]) zoneTemplateGive(act.slice(5), v, z); return; }
+  if (act === 'asm-tpl') {
+    const [k, name] = [v.slice(0, 1), v.slice(2)];
+    let made = null;
+    applyEdit((tx) => { made = k === 'g' ? addCsGlazing(tx, name) : addCsAssembly(tx, name); }, `${name} from the library`);
+    const q = made && asmItems().find((x) => x.id === made);
+    if (q) { occLib.focus = { cat: q.cat, id: made }; occLib.shut?.delete(q.cat); occLibShow(); requestAnimationFrame(() => $('objlib').querySelector(`[data-ol-pick="${CSS.escape(made)}"]`)?.scrollIntoView({ block: 'nearest' })); }
+  } else if (act === 'mat-tpl') {
+    let made = null;
+    applyEdit((tx) => { made = addCsMaterial(tx, v, 0.1); }, `${v} from the library`);
+    if (made) editMaterial(made);
+  }
+}
+// ----- the model's assemblies in the library (its Assemblies tab) -----
+// Each one's section: its type (edit.js assemblyTypeOf: its own, else the surfaces using it most, else
+// its name), or glazing; its tile drawn in section (a wall's outside at the left, a roof's on top, a
+// floor's below), its R and thickness.
+const ASM_CAT = { Facade: 'asm-facade', Partition: 'asm-partition', Roof: 'asm-roof', InteriorFloor: 'asm-intfloor', ExteriorFloor: 'asm-extfloor', GroundFloor: 'asm-ground' };
+const alongOf = (cat) => (cat === 'asm-facade' || cat === 'asm-partition' ? 'wall' : cat === 'asm-roof' ? 'roof' : 'floor');
+// The model's opaque assemblies as a picker's options, grouped by type (first: the one given, as a
+// surface's class would have), cur selected; extra: names to list though they are not in the model yet.
+function asmOptions(cur, first = null, extra = []) {
+  const items = asmItems().filter((q) => q.cat !== 'asm-glazing'), types = Object.keys(ASM_TYPES).sort((a, b) => (b === first) - (a === first));
+  const more = extra.filter((n) => !items.some((q) => q.id === n)).map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  return more + types.map((t) => { const l = items.filter((q) => q.type === t); return l.length ? `<optgroup label="${esc(ASM_TYPES[t])}">${l.map((q) => `<option${q.id === cur ? ' selected' : ''}>${esc(q.id)}</option>`).join('')}</optgroup>` : ''; }).join('');
+}
+const ASM_FILL = { ins: '#F3E3BD', mas: '#C9CECB', wood: '#E3CBA2', board: '#ECEDEA', metal: '#9AA5A2', gap: '#FFFFFF', res: '#DADDDB' };
+let asmCache = null;
+function asmItems() {
+  if (!model) return [];
+  if (asmCache?.m === model && asmCache.n === undoStack.length) return asmCache.items;
+  const ep = model.epjson, count = {};
+  for (const s of Object.values(model.surfaces || {})) { const n = baseConstruction(s.construction || ''), c = (count[n] ||= {}); c[s.csType] = (c[s.csType] || 0) + 1; }
+  const items = [];
+  for (const name of Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED')).sort()) {
+    const c = constructionProperties(ep, name);
+    if (!c) continue;
+    const type = c.glazing ? null : assemblyTypeOf(ep, name, count[name]), cat = type ? ASM_CAT[type] : 'asm-glazing';
+    items.push({ id: name, cat, type, name, uses: constructionUses(ep, name), pic: asmPic(ep, name, cat), fig: c.glazing ? (c.uFactor ? `U ${fmt(c.uFactor, 2)}` : 'glazing') : `R ${fmt(c.R, 2)} · ${fmt((c.thickness || 0) * 1000, 0)} mm` });
+  }
+  asmCache = { m: model, n: undoStack.length, items };
+  return items;
+}
+function asmPic(ep, name, cat) {
+  const svg = (g) => `<svg viewBox="0 0 64 44" width="64" height="44" aria-hidden="true">${g}</svg>`;
+  if (cat === 'asm-glazing') {
+    // in section, outside at the left: panes and gaps as thick as they are (a simple glazing: one band)
+    const gl = layersOf(ep.Construction[name] || {}), gt = gl.map((m) => { const ty = materialType(ep, m); return ty === 'WindowMaterial:SimpleGlazingSystem' ? 0 : ep[ty]?.[m]?.thickness || 0; });
+    const tot = gt.reduce((a, b) => a + b, 0);
+    if (!tot) return svg('<rect x="28" y="6" width="8" height="32" fill="#5AA6E0" fill-opacity="0.25" stroke="#2F6F68" stroke-width="1"/>');
+    const span = Math.min(44, 8 + tot * 600), raw = gt.map((x) => Math.max(2, (x / tot) * span)), k = span / raw.reduce((a, b) => a + b, 0);
+    let at = (64 - span) / 2, g = '';
+    gl.forEach((m, i) => {
+      const w = raw[i] * k, glass = materialType(ep, m) === 'WindowMaterial:Glazing';
+      g += `<rect x="${at.toFixed(1)}" y="6" width="${w.toFixed(1)}" height="32" fill="${glass ? '#5AA6E0' : '#FFFFFF'}" fill-opacity="${glass ? 0.4 : 1}" stroke="#2F6F68" stroke-width="${glass ? 0.8 : 0.4}"${glass ? '' : ' stroke-dasharray="1.5 1.5"'}/>`;
+      at += w;
+    });
+    return svg(g);
+  }
+  const layers = layersOf(ep.Construction[name] || {}), t = layers.map((m) => (materialType(ep, m) === 'Material' ? ep.Material[m].thickness || 0 : 0));
+  const wall = alongOf(cat) === 'wall', span = wall ? 44 : 30, tot = t.reduce((a, b) => a + b, 0) || 1, raw = t.map((x) => Math.max(2.5, (x / tot) * span)), k = span / (raw.reduce((a, b) => a + b, 0) || 1);
+  let at = wall ? (64 - span) / 2 : (44 - span) / 2, g = '';
+  const order = alongOf(cat) === 'floor' ? layers.map((m, i) => i).reverse() : layers.map((m, i) => i);
+  for (const i of order) {
+    const w = raw[i] * k, f = ASM_FILL[materialLook(ep, layers[i])] || '#DADDDB';
+    g += wall ? `<rect x="${at.toFixed(1)}" y="6" width="${w.toFixed(1)}" height="32" fill="${f}" stroke="#56625F" stroke-width="0.6"/>` : `<rect x="6" y="${at.toFixed(1)}" width="52" height="${w.toFixed(1)}" fill="${f}" stroke="#56625F" stroke-width="0.6"/>`;
+    at += w;
+  }
+  return svg(g);
+}
+// an assembly's settings in the library: its section and layers, as a surface's pop-up shows them
+function asmPane(name) {
+  const q = asmItems().find((x) => x.id === name);
+  if (!q) return '';
+  if (q.cat === 'asm-glazing') return glazingPane(name, q);
+  const along = alongOf(q.cat);
+  const type = `<label class="olrow"><span class="tipped" title="Type: where it is listed, in the library and the assembly lists (any assembly can go on any wall, roof or floor)">Type</span><select class="popsel" data-act="asm-type" data-v="${esc(name)}">${Object.entries(ASM_TYPES).map(([t, l]) => `<option value="${t}"${t === q.type ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+  return type + assemblyEditor(name, { along, film: FILMS[along] ?? 0.17 }).map((r) => (r.startsWith('<div') ? r : `<div>${r}</div>`)).join('');
+}
+// A glazing in the library: its figures and its layers, outside to inside, each with its thickness (glass
+// and gas; a simple glazing is one layer with none: EnergyPlus takes its U, SHGC and visible
+// transmittance for the whole window), shown greyed: a glazing is taken as tested, not changed here
+function glazingPane(name, q) {
+  const ep = model.epjson, c = constructionProperties(ep, name), layers = layersOf(ep.Construction[name] || {});
+  const copy = GZ.glazingCopyOf(ep, name), editable = copy && GZ.isLayeredGlazing(ep, name);
+  const tested = copy
+    ? `Not tested: a copy of ${copy.from}, changed here. Its gaps' thickness and gas can be changed, and its panes added, taken out, moved or swapped for another of the model's glass; a pane's own thickness cannot (its optical data were measured at it)`
+    : "A glazing is taken as tested: its figures are its maker's or its standard's, so they are not changed here. Duplicate it to change a copy's gaps and panes, or bring another in from the library";
+  const ucalc = "EnergyPlus works out its U and SHGC from the layers when it runs (its window calculation: each gap's convection and radiation, so a gap's resistance is not in proportion to its thickness, and past about 13 to 16 mm the gas starts to circulate); nothing is added up here";
+  const figs = c.uFactor ? `U ${fmt(c.uFactor, 2)} W/m²·K · SHGC ${fmt(c.shgc, 2)} · VT ${fmt(c.visibleTransmittance, 2)}` : `${fmt((c.thickness || 0) * 1000, 1)} mm · <span class="tipped" title="${esc(ucalc)}">U from EnergyPlus</span>`;
+  const KIND = { 'WindowMaterial:Glazing': 'glass', 'WindowMaterial:Gas': 'gas', 'WindowMaterial:GasMixture': 'gas', 'WindowMaterial:SimpleGlazingSystem': 'simple', 'WindowMaterial:Shade': 'shade', 'WindowMaterial:Blind': 'blind' };
+  if (editable) return glazingCopyPane(name, q, layers, KIND, figs, tested);
+  const rows = layers.map((m, i) => {
+    const type = materialType(ep, m), f = ep[type]?.[m] || {}, kind = KIND[type] || 'layer';
+    const t = kind === 'simple' ? '<span class="muted" title="A simple glazing has no layers in EnergyPlus: its U-factor, SHGC and visible transmittance stand for the whole window, glass and gaps together, so it has no thickness">no thickness</span>'
+      : `<input class="popnum" disabled value="${f.thickness ? +(f.thickness * 1000).toFixed(1) : '–'}" title="Thickness, mm (${tested.split(':')[0].toLowerCase()})"> mm`;
+    const note = kind === 'gas' ? (f.gas_type || 'gas') : kind === 'glass' ? 'glass' : kind;
+    return `<div class="poplayer glz"><span class="lnum" title="${i ? `Layer ${i + 1} from the outside` : 'Outermost, on the outside'}">${i + 1}</span><span class="lname" title="${esc(m)} (${esc(note)})">${esc(m.replace(/_\d*\.\d+_.*$/, '').trim())}</span>${t}</div>`;
+  });
+  return `<div class="popdraw">${glazingDrawing(ep, layers, KIND)}</div><div class="muted"><span>${figs}</span> · ${q.uses} window${q.uses === 1 ? '' : 's'} · <span class="tipped" title="${esc(tested)}">${copy ? 'not tested' : 'tested'}</span></div>`
+    + `<div class="lside">▲ Outside</div><div class="layers glz">${rows.join('')}</div><div class="lside">▼ Inside</div>`;
+}
+// a layered glazing's copy: each pane a list of the model's glass (its thickness greyed), moved out or in
+// or taken out; each gap its thickness and gas; a pane added on the inside (glazing.js)
+function glazingCopyPane(name, q, layers, KIND, figs, tested) {
+  const ep = model.epjson, glass = Object.keys(ep['WindowMaterial:Glazing'] || {}).sort();
+  const panes = layers.map((m, i) => (KIND[materialType(ep, m)] === 'glass' ? i : -1)).filter((i) => i >= 0);
+  const short = (m) => m.replace(/_\d*\.\d+_.*$/, '').trim();
+  const rows = layers.map((m, i) => {
+    const f = ep[materialType(ep, m)]?.[m] || {}, k = panes.indexOf(i), num = `<span class="lnum" title="${i ? `Layer ${i + 1} from the outside` : 'Outermost, on the outside'}">${i + 1}</span>`;
+    if (k >= 0) {
+      return `<div class="poplayer glz">${num}<select class="popsel lname" data-act="glz-pane" data-i="${i}" title="${esc(`${m}: swap it for another of the model's glass`)}">${glass.map((n) => `<option value="${esc(n)}"${n === m ? ' selected' : ''}>${esc(short(n))}</option>`).join('')}</select>`
+        + `<input class="popnum" disabled value="${f.thickness ? +(f.thickness * 1000).toFixed(1) : '–'}" title="Thickness, mm: the pane's own (its optical data were measured at it)"> mm`
+        + `<button type="button" class="pbtn x" data-act="glz-move" data-dir="-1" data-i="${i}" title="Move this pane one place out"${k > 0 ? '' : ' disabled'}>▲</button>`
+        + `<button type="button" class="pbtn x" data-act="glz-move" data-dir="1" data-i="${i}" title="Move this pane one place in"${k < panes.length - 1 ? '' : ' disabled'}>▼</button>`
+        + `<button type="button" class="pbtn x" data-act="glz-del" data-i="${i}" title="Take this pane out, with its gap"${panes.length > 1 ? '' : ' disabled'}>×</button></div>`;
+    }
+    return `<div class="poplayer glz gap">${num}<select class="popsel lname" data-act="glz-gas" data-i="${i}" title="The gas in this gap">${GZ.GASES.map((g) => `<option${g === f.gas_type ? ' selected' : ''}>${g}</option>`).join('')}</select>`
+      + `<input class="popnum" data-act="glz-gap" data-i="${i}" value="${f.thickness ? +(f.thickness * 1000).toFixed(1) : ''}" title="The gap's thickness, mm"> mm</div>`;
+  });
+  return `<div class="popdraw">${glazingDrawing(ep, layers, KIND)}</div><div class="muted"><span>${figs}</span> · ${q.uses} window${q.uses === 1 ? '' : 's'} · <span class="tipped" title="${esc(tested)}">not tested</span></div>`
+    + `<div class="lside">▲ Outside</div><div class="layers glz">${rows.join('')}</div><div class="lside">▼ Inside</div>`
+    + `<div class="poprow"><button type="button" class="pbtn" data-act="glz-add" title="Another pane on the inside, of the innermost one's glass, behind a gap as the innermost one (EnergyPlus takes up to ${GZ.MAX_PANES})"${panes.length < GZ.MAX_PANES ? '' : ' disabled'}>New pane</button></div>`;
+}
+// a glazing in section, outside at the left: glass panes and gas gaps as thick as they are (a simple
+// glazing: one band, the whole window)
+function glazingDrawing(ep, layers, KIND) {
+  const t = layers.map((m) => { const ty = materialType(ep, m); return KIND[ty] === 'simple' ? 0 : ep[ty]?.[m]?.thickness || 0; });
+  const total = t.reduce((a, b) => a + b, 0), W = 300, H = 74, span = 200;
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="asm" role="img" aria-label="The glazing in section">`;
+  if (!total) {
+    s += `<g><title>A simple glazing: one U, SHGC and visible transmittance for the whole window</title><rect x="140" y="10" width="20" height="48" fill="#5AA6E0" fill-opacity="0.25" stroke="#2F6F68" stroke-width="1"/></g>`;
+    return s + '<text x="135" y="38" class="side" text-anchor="end">Outside</text><text x="165" y="38" class="side">Inside</text></svg>';
+  }
+  const raw = t.map((x) => Math.max(3, (x / total) * span)), k = span / raw.reduce((a, b) => a + b, 0);
+  let at = 50;
+  layers.forEach((m, i) => {
+    const w = raw[i] * k, kind = KIND[materialType(ep, m)], glass = kind === 'glass';
+    s += `<g><title>${esc(`${i + 1}. ${m.replace(/_\d*\.\d+_.*$/, '').trim()}, ${fmt(t[i] * 1000, 1)} mm`)}</title><rect x="${at.toFixed(1)}" y="10" width="${w.toFixed(1)}" height="48" fill="${glass ? '#5AA6E0' : '#FFFFFF'}" fill-opacity="${glass ? 0.35 : 1}" stroke="#2F6F68" stroke-width="${glass ? 1 : 0.5}"${glass ? '' : ' stroke-dasharray="2 2"'}/>`;
+    if (w >= 12) s += `<text x="${(at + w / 2).toFixed(1)}" y="37" class="lyn">${i + 1}</text>`;
+    s += '</g>';
+    at += w;
+  });
+  return s + `<text x="45" y="38" class="side" text-anchor="end">Outside</text><text x="${at + 5}" y="38" class="side">Inside</text></svg>`;
+}
+// The assembly the selection has, for the library: a surface's, a drawn wall's
+function asmSelected() {
+  const f = current();
+  if (f?.kind === 'wall') { const w = massing?.walls?.find((x) => x.id === f.item.id), id = w && (w.asm || 'Generic Exterior Wall'); return w ? { cat: asmItems().find((x) => x.id === id)?.cat || 'asm-facade', id } : null; }
+  const s = selected && model?.surfaces[selected];
+  if (!s) return null;
+  const id = baseConstruction(s.construction), q = asmItems().find((x) => x.id === id);
+  return q ? { cat: q.cat, id } : null;
+}
+// An assembly given to the selection (a surface, a drawn wall, a window's glazing); true when given.
+function asmGive(id) {
+  const f = current(), q = asmItems().find((x) => x.id === id);
+  if (!q) return false;
+  if (f?.kind === 'wall') { if (q.cat === 'asm-glazing') return false; massingChange((x) => { const w = x.walls.find((y) => y.id === f.item.id); if (w) w.asm = id; }, `wall given ${id}`); return true; }
+  const s = selected && model?.surfaces[selected];
+  if (s && q.cat !== 'asm-glazing') { applyEdit((tx, m) => setSurfaceConstruction(tx, m, s.name, id), `assembly of ${s.name}`); return true; }
+  const w = selected && model?.windows[selected];
+  if (w && q.cat === 'asm-glazing') { openGiveAsm([w.name], id); return true; }
+  return false;
+}
+// The library follows the selection: an array, crowd or light at Populate, a window or door at
+// Openings, a surface or drawn wall at Assemblies (open or not as it was).
+let libFollowed = null;
+function libFollow() {
+  if (selected === libFollowed) return;
+  libFollowed = selected;
+  newAsked = null; // New asked over another selection: let go
+  if (!selected || !occLibOpen) return;
+  const f = current();
+  const tab = occFind(selected) ? 'populate'
+    : model?.windows[selected] || (view.doors || []).some((d) => d.name === selected) || net?.links.some((l) => l.name === selected && l.door) ? 'openings'
+    : f?.kind === 'wall' || model?.surfaces[selected] ? 'assemblies' : null;
+  if (!tab) return;
+  occLib.focus = null;
+  if (occLib.tab !== tab) occLib.setTab(tab); else occLib.refresh();
+}
 
 // ---------- massing ----------
 // A building modelled from scratch: zones standing on levels, each face with a window array
@@ -3875,31 +4628,104 @@ let zoneTab = 'use';
 $('info').addEventListener('click', (e) => {
   const t = e.target.closest('[data-ztab]');
   if (t) { zoneTab = t.dataset.ztab; showInfo(current()); return; }
-  const b = e.target.closest('[data-zsetapply]');
-  if (!b || !model) return;
-  const name = $('info').querySelector('[data-zsetname]')?.value, every = $('info').querySelector('[data-zsetall]')?.checked;
-  const zone = selected && model.zones[selected] ? selected : null;
-  if (!name || !ASSEMBLY_SETS[name] || (!zone && !every)) return;
-  applyAssemblySet(name, every ? Object.keys(model.zones) : [zone]);
+  const b = e.target.closest('[data-ztpl-save], [data-ztpl-dup], [data-ztpl-del]');
+  if (b && model) zoneTemplateAct(b);
 });
-// A typical set's assemblies given to the zones' surfaces, class by class (a shared surface's other
-// side too, reversed).
-function applyAssemblySet(name, zones) {
-  const set = ASSEMBLY_SETS[name], on = new Set(zones);
-  applyEdit((tx, m) => {
-    for (const s of Object.values(m.surfaces)) {
-      const key = on.has(s.zone) && CLASS_KEY[s.csType];
-      if (!key || !set[key]) continue;
-      setSurfaceConstruction(tx, m, s.name, addTypicalAssembly(tx, set[key][0]));
-    }
-  }, `${name} assemblies given to ${zones.length === 1 ? zones[0] : `${zones.length} zones`}`);
+// ----- zone templates (zonetemplates.js): an assembly set and a space use, each on its tab's first line -----
+// The zones a template goes to: the selected zones, else the one in the pop-up.
+const tplZones = (zone) => { const zs = [...selection].filter((n) => model.zones[n]); return zs.length > 1 && zs.includes(zone) ? zs : [zone]; };
+const tplDensity = (zone) => model.zones[zone]?.people?.density?.value ?? null;
+// the template's line: its list (Custom while the zone no longer matches its own, "changed from" it),
+// and under it Save (Custom: a name, then saved as the model's own), or the name to rename it, Duplicate
+// and Delete (the model's own), or Duplicate (the library's: a copy of the model's own, to change)
+const name0 = (key) => key.slice(key.indexOf('|') + 1);
+function templateRows(kind, zone, list, st, tip) {
+  const word = kind === 'zset' ? 'set' : 'space use', on = st.matches ? st.key : null, from = st.key && !st.matches ? (st.set || st.use)?.name : null;
+  // a search box (any words typed, as the library's), the zone's own shown in it (Custom while it no
+  // longer matches one)
+  const cur = on ? list.find((t) => t.key === on)?.name || name0(on) : `Custom${from ? ` · changed from ${from}` : ''}`;
+  const rows = [`<div class="poprow">${tplSearch(`ztpl-${kind}`, `${tip}. Type any words of its name or group to find one`, { placeholder: cur, cls: 'tplcur', cur: on || 'custom' })}</div>`];
+  const own = on && on.startsWith('own|'), name = on ? on.slice(on.indexOf('|') + 1) : null;
+  if (!on) {
+    const ph = from && st.key.startsWith('own|') ? from : from ? `${from} copy` : `A name for this ${word}`;
+    rows.push(`<div class="poprow"><input class="popname" data-ztpl-name="${kind}" placeholder="${esc(ph)}" title="${esc(`A name for this zone's ${word}, saved as one of the model's own${from && st.key.startsWith('own|') ? `. Left as ${from}: that ${word} takes this zone's, and so does every zone of it` : ''}`)}"><button type="button" class="pbtn" data-ztpl-save="${kind}" title="${esc(`Save this zone's ${word} as one of the model's own, under the name typed`)}">Save</button></div>`);
+  } else if (own) {
+    rows.push(`<div class="poprow"><input class="popname" data-ztpl-rename="${kind}" data-v="${esc(name)}" value="${esc(name)}" title="${esc(`Its name: type a new one to rename it (the zones of it follow)`)}"><button type="button" class="pbtn" data-ztpl-dup="${kind}" title="${esc(`A copy of it, given to this zone, to change and save`)}">Duplicate</button><button type="button" class="pbtn danger" data-ztpl-del="${kind}" title="${esc(`Take it out of the model (the zones of it keep what they have, as Custom)`)}">Delete</button></div>`);
+  } else rows.push(`<div class="poprow"><button type="button" class="pbtn" data-ztpl-dup="${kind}" title="${esc(`A copy of it as one of the model's own, given to this zone, to change and save (the library's stay as they are)`)}">Duplicate</button></div>`);
+  return rows;
 }
+function spaceTemplateRows(zone) {
+  const st = ZT.spaceUseState(model.epjson, zone, tplDensity(zone));
+  return [popSec('Space use template', "People, lighting and equipment (each with its schedule) and the outdoor air of a kind of space, given to the zone at once: the model's own, or the library's (ASHRAE 90.1-2019 and NECB 2020 space types, the DOE reference buildings). Change a figure below and the zone is Custom: save it under a name to keep it as the model's own."),
+    ...templateRows('space', zone, ZT.spaceUses(model.epjson), st, 'The space use: picked, it is given to this zone (or the selected zones) at once')];
+}
+// a class's picture: the zone in section, the surfaces of the class drawn heavy
+const CLASS_ICONS = {
+  facade: '<rect x="5" y="3" width="12" height="10"/><path class="k" d="M5 3v10M17 3v10"/>',
+  roof: '<rect x="5" y="4" width="12" height="9"/><path class="k" d="M4 4h14"/>',
+  slab: '<rect x="5" y="1" width="12" height="14"/><path class="k" d="M5 8h12"/>',
+  ground: '<rect x="5" y="2" width="12" height="9"/><path class="k" d="M5 11h12"/><path d="M1 11h3M18 11h3M2 13l2-2M19 13l2-2"/>',
+  exposed: '<path d="M2 2h16v6M2 8v-6M8 8v6h10V8"/><path class="k" d="M2 8h6"/>',
+  partition: '<rect x="2" y="3" width="18" height="10"/><path class="k" d="M11 3v10"/>',
+  groundwall: '<path d="M1 5h20"/><rect x="5" y="5" width="12" height="9"/><path class="k" d="M5 5v9M17 5v9"/>',
+  glazing: '<rect x="5" y="3" width="12" height="10"/><path class="k" d="M5 6v4M17 6v4"/>',
+};
+const classIcon = (k) => `<svg class="zcls" viewBox="0 0 22 16" aria-hidden="true">${CLASS_ICONS[k]}</svg>`;
 function zoneAssemblyRows(name) {
-  const opts = Object.keys(ASSEMBLY_SETS).map((n) => `<option>${esc(n)}</option>`).join('');
-  return [popSec('Typical set', 'A typical assembly for each class of surface, as a BIM tool\'s wall, floor and roof types: picked and applied, they go to every surface of this zone (or of every zone), shared surfaces on both sides'),
-    `<div class="poprow"><select class="popsel wide" data-zsetname title="The set">${opts}</select></div>`
-    + `<div class="poprow"><label class="chk" title="Give the set to every zone of the model, not only this one"><input type="checkbox" data-zsetall> Every zone</label><button type="button" class="pbtn" data-zsetapply title="Give this set's assemblies to the zone's surfaces, class by class">Apply</button></div>`,
-    ...zoneConstructionRows(name)];
+  const ep = model.epjson, st = ZT.zoneSetState(ep, model, name);
+  const rows = [popSec('Zone assemblies template', "An assembly for each class of surface, as a BIM tool's wall, floor and roof types, given to the zone at once (a shared surface's other side too, reversed): the model's own, the tool's typical sets, or the library's (ASHRAE 90.1-2019 and NECB 2020 by climate zone, the DOE reference buildings). Pick another for a class below and the zone is Custom: save it under a name to keep it as the model's own."),
+    ...templateRows('zset', name, ZT.zoneSets(ep), st, 'The assembly set: picked, it is given to this zone (or the selected zones) at once')];
+  rows.push(popSec('Construction', "Each class of the zone's surfaces: picked here, it goes to every surface of the class in this zone (and the other side of those it shares). A class it has no surface of is kept for it, and saved with the set"));
+  const has = ZT.zoneClasses(model, name), kept = ep[ZT.ZONE_ZSET]?.[name]?.classes || {}, set = st.set?.cls || {};
+  const count = {};
+  for (const s of Object.values(model.surfaces)) if (s.zone === name && CLASS_KEY[s.csType]) count[CLASS_KEY[s.csType]] = (count[CLASS_KEY[s.csType]] || 0) + 1;
+  count.glazing = model.zones[name]?.windows.length || 0;
+  const names = Object.keys(ep.Construction || {});
+  for (const [k, label, cls] of ZT.ZONE_CLASSES) {
+    const present = k in has, cur = present ? has[k] : kept[k] ?? set[k] ?? '', glz = k === 'glazing';
+    const typical = glz ? Object.keys(TYPICAL_GLAZING).filter((n) => !names.includes(n)) : [...new Set(Object.values(ASSEMBLY_SETS).map((x) => x[k]?.[0]).filter((n) => n && !names.includes(n)))];
+    // the glazing: the model's glazings (the library's: given by a set, or dropped from the library)
+    const mine = glz ? asmItems().filter((q) => q.cat === 'asm-glazing').map((q) => q.id) : null;
+    const opts = (present && cur === null ? '<option selected disabled>mixed</option>' : '') + (present ? '' : `<option value=""${cur ? '' : ' selected'}>None</option>`)
+      + (glz ? [...(cur && !mine.includes(cur) ? [cur] : []), ...mine].map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('') : asmOptions(cur, CLASS_TYPE[cls], cur && !names.includes(cur) ? [cur] : []))
+      + (typical.length ? `<optgroup label="Typical (added when picked)">${typical.filter((n) => n !== cur).map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</optgroup>` : '');
+    const tip = `${glz ? "The zone's windows (and the other side of an inside one)" : CLASS_TIPS[cls] || label}: ${present ? `${count[k]} ${glz ? 'window' : 'surface'}${count[k] > 1 ? 's' : ''}` : `none in this zone (kept for it, and saved with the set)`}`;
+    rows.push(`<span class="popkv zclsrow${present ? '' : ' absent'}"><span class="tipped" title="${esc(tip)}">${classIcon(k)}${esc(label)}</span><select class="popsel wide" data-zclass="${k}">${opts}</select></span>`);
+  }
+  return rows;
+}
+// a template given to the zone (or the selected zones), one undo step
+function zoneTemplateGive(kind, key, zone) {
+  const sp = kind === 'space', zs = tplZones(zone), label = name0(key), start = undoStack.length;
+  applyEdit((tx, m) => (sp ? ZT.applySpaceUse(tx, zs, key, (types, n) => freeEpName(tx.epjson, types, n)) : ZT.applyZoneSet(tx, m, zs, key)), `${zs.length === 1 ? zone : `${zs.length} zones`}: ${label}`);
+  if (sp) for (const z of zs) if (model.epjson[USE_TYPE]?.[z]) applyEdit((tx) => tx.remove(USE_TYPE, z), `${z}: Typical from ${label}`);
+  groupUndo(start, label);
+  showInfo(current());
+}
+// Save, Duplicate or Delete on a template's line
+function zoneTemplateAct(b) {
+  const zone = multiZones?.[0] || (selected && model.zones[selected] ? selected : null);
+  if (!zone) return;
+  const kind = b.dataset.ztplSave || b.dataset.ztplDup || b.dataset.ztplDel, sp = kind === 'space', ep = model.epjson;
+  const st = sp ? ZT.spaceUseState(ep, zone, tplDensity(zone)) : ZT.zoneSetState(ep, model, zone);
+  const recType = sp ? ZT.SPACE_TYPE : ZT.ZSET_TYPE, freeOwn = (n) => { let x = n, i = 2; while (ep[recType]?.[x]) x = `${n} ${i++}`; return x; };
+  const fn = (tx) => (types, n) => freeEpName(tx.epjson, types, n);
+  if (b.dataset.ztplSave) {
+    const box = b.closest('.poprow').querySelector('[data-ztpl-name]'), name = (box.value || box.placeholder).trim();
+    if (!name || /^A name for/.test(name)) { box.focus(); return; }
+    applyEdit((tx, m) => (sp ? ZT.saveSpaceUse(tx, zone, name, tplDensity(zone), fn(tx)) : ZT.saveZoneSet(tx, m, zone, name)), `${zone}: ${sp ? 'space use' : 'assembly set'} saved as ${name}`);
+  } else if (b.dataset.ztplDup) {
+    if (!st.key) return;
+    const from = (st.set || st.use).name, name = freeOwn(`${from} copy`);
+    applyEdit((tx, m) => {
+      const key = sp ? ZT.duplicateSpaceUse(tx, st.key, name, fn(tx)) : ZT.duplicateZoneSet(tx, st.key, name);
+      if (sp) ZT.applySpaceUse(tx, tplZones(zone), key, fn(tx)); else ZT.applyZoneSet(tx, m, tplZones(zone), key);
+    }, `${from} duplicated as ${name}`);
+  } else if (b.dataset.ztplDel) {
+    const name = st.key?.startsWith('own|') && st.key.slice(4);
+    if (name) applyEdit((tx) => (sp ? ZT.removeSpaceUse(tx, name) : ZT.removeZoneSet(tx, name)), `${sp ? 'space use' : 'assembly set'} ${name} deleted`);
+  }
+  showInfo(current());
 }
 const CLASS_TIPS = { Facade: 'Walls to the outside', Partition: 'Walls between zones', Roof: 'Roofs to the outside', Slab: 'Floors and ceilings between zones', 'External Floor': 'Floors over the outside', 'Ground Slab': 'Floors on the ground', 'Ground Wall': 'Walls against the ground' };
 function zoneConstructionRows(name) {
@@ -3911,7 +4737,7 @@ function zoneConstructionRows(name) {
   for (const [cls, list] of by) {
     const now = new Set(list.map((s) => baseConstruction(s.construction))), one = now.size === 1 ? [...now][0] : null;
     const key = CLASS_KEY[cls], typical = [...new Set(Object.values(ASSEMBLY_SETS).map((set) => set[key]?.[0]).filter((n) => n && !names.includes(n)))];
-    const opts = (one ? '' : '<option selected disabled>mixed</option>') + names.map((n) => `<option${n === one ? ' selected' : ''}>${esc(n)}</option>`).join('')
+    const opts = (one ? '' : '<option selected disabled>mixed</option>') + asmOptions(one, CLASS_TYPE[cls])
       + (typical.length ? `<optgroup label="Typical (added when picked)">${typical.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</optgroup>` : '');
     rows.push(`<span class="popkv"><span class="tipped" title="${esc(CLASS_TIPS[cls] || cls)}: ${list.length} surface${list.length > 1 ? 's' : ''}">${esc(cls)}</span><select class="popsel wide" data-zcons="${esc(cls)}">${opts}</select></span>`);
   }
@@ -3961,7 +4787,7 @@ const ws = workspace({
   norths: () => view.cube.norths || null,
   defaultNorth: () => 'building', // plans: the building's own north up (its walls square to the view) unless a plan chooses another
   // under each zone's name in plans: its peak occupancy, the zone's people at their most (its target)
-  zoneNote: (zn) => { const t = occTargetPeople(zn); return t > 0 ? `max ${+t.toFixed(1)} ${+t.toFixed(1) === 1 ? 'person' : 'people'}` : ''; },
+  zoneNote: (zn) => { const t = occTargetPeople(zn), m = occMaxPeople(zn); return t > 0 ? `typical ${+t.toFixed(1)}${m != null ? ` · max ${+m.toFixed(1)}` : ''} people` : ''; },
   wind: () => (weather ? { speed: Number($('wind').value) || 0, dir: Number($('wind-dir').value) || 0 } : null),
   // a plan edited as the 3D view is: its zones, walls and windows picked and pushed, the tools at work
   editorFor: (d) => (d.host.addEventListener('pointerdown', (e) => {
@@ -3970,13 +4796,14 @@ const ws = workspace({
     drawnPick = { el: d.host, x: e.clientX - r.left, y: e.clientY - r.top, cx: e.clientX, cy: e.clientY, time: performance.now() };
   }, true), new PlanEdit(d, {
     view, tools, massing: () => massing, selected: () => selected,
-    occupancyAt: (pe, e) => occAt(pe, e), occupancyAll: (pe, e) => occAllAt(pe, e), occupancyHover: (pe, name) => { const it = occFind(name); return it ? occItemDrawn(pe, it, 'hover') : ''; }, occupancyDrawn: (pe, sel) => occDrawnIn(pe, sel), occupancyDown: (pe, e) => occDown(pe, e),
+    occupancyAt: (pe, e) => occAt(pe, e), occupancyAll: (pe, e) => occAllAt(pe, e), occupancyHover: (pe, name) => { const it = occFind(name); return it ? occItemDrawn(pe, it, 'hover') : ''; }, occupancyDrawn: (pe, sel) => occDrawnIn(pe, sel), occupancyDown: (pe, e) => occDown(pe, e), occDragging: () => !!occDrag, libDragging: () => !!libDrag,
     roofs: () => roofList(), levelZ: (L) => levelsNow()?.[L]?.z,
     roofMove: (id, which, k, p) => roofMovePoint(id, which, k, p),
     roofMoveEdge: (id, which, k, v) => roofMoveEdge(id, which, k, v),
     select: (name) => { selectNames(name ? [name] : []); },
     selectNames: (names, add) => selectNames(names, add),
     selection: () => selection,
+    firstSelected: () => { const p = principalOf(selection); return p.length > 1 ? p[0] : null; },
     mergeAsk: () => (mergeAsk ? mergeAsk.zones.map((i) => zoneName(massing, i)) : []),
     placing: () => placing,
     offerAt: (wall, p) => offerAt(wall, p),
@@ -4140,16 +4967,15 @@ function wallTab(on) {
   for (const el of MASSING_ONLY) el.hidden = on !== 'massing';
   if (on === 'imported') {
     const ep = model.epjson, cur = $('wall-asm').value, usualOne = Object.values(ep['BuildingSurface:Detailed'] || {}).find((o) => o.surface_type === 'Wall' && o.outside_boundary_condition === 'Surface')?.construction_name?.replace(/_FLIPPED$/, '');
-    const walls = Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED') && !constructionProperties(ep, n)?.glazing && !/slab|floor|roof/i.test(n)).sort();
-    const pick = walls.includes(cur) ? cur : usualOne;
-    $('wall-asm').innerHTML = walls.map((n) => `<option${n === pick ? ' selected' : ''}>${esc(n)}</option>`).join('');
+    const pick = asmItems().some((q) => q.id === cur && q.type) ? cur : usualOne;
+    $('wall-asm').innerHTML = asmOptions(pick, asmItems().find((q) => q.id === pick)?.type || 'Facade');
     fillBase();
     return;
   }
   if (on) {
     const ep = model.epjson, cur = $('wall-asm').value || 'Generic Exterior Wall';
-    const walls = Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED') && !constructionProperties(ep, n)?.glazing && !/slab|floor|roof/i.test(n)).sort();
-    $('wall-asm').innerHTML = walls.map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
+    void ep;
+    $('wall-asm').innerHTML = asmOptions(cur, asmItems().find((q) => q.id === cur)?.type || 'Facade', [cur]);
     fillBase();
   }
 }
@@ -4397,7 +5223,7 @@ const IMPORTED_TITLES = {
 };
 function toolMode(imported) {
   document.body.classList.toggle('imp', imported);
-  $('model-tools').hidden = false; $('create-tools').hidden = false; $('populate-tools').hidden = false;
+  for (const id of ['model-tools', 'create-tools', 'opening-tools', 'populate-tools']) $(id).hidden = false;
   queueMicrotask(occLibShow); // the Populate library, if left open
   $('draw-zone').hidden = true; // Add zone draws an imported model's zones
   for (const b of document.querySelectorAll('.mtools [data-tool]')) {
@@ -4651,56 +5477,78 @@ function newMassing(m) {
 }
 $('mass-open').addEventListener('click', () => { $('massing').hidden = !$('massing').hidden; massingUI.render(); });
 
-// ---------- the Materials and assemblies window ----------
-// The model's library: every material with the figures that define it, and every assembly with its
-// layers, each typed over, renamed, added or (when nothing uses it) removed.
-let libTab = 'assemblies', libOpen = null;
+// ---------- the Materials window ----------
+// The model's materials, each with the figures that define it, typed over, renamed, duplicated, added
+// or (when no assembly uses it) removed. The assemblies are in the library at the left (Assemblies).
 function renderLibrary() {
+  if (occLibOpen && occLib.tab === 'assemblies' && !$('objlib').contains(document.activeElement)) occLib.refresh();
   const box = $('library');
   if (box.hidden || !model) return;
   if (box.contains(document.activeElement) && document.activeElement.matches('input, select')) return;
   const ep = model.epjson, scroll = box.querySelector('.libbody')?.scrollTop || 0;
-  const tab = (v, label) => `<button type="button" data-act="lib-tab" data-v="${v}" aria-pressed="${libTab === v}">${label}</button>`;
   let body = '';
-  if (libTab === 'materials') {
-    // One table for each kind of material, its figures under column titles that stay in view.
+  {
+    // One table for each kind of material, its figures under column titles that stay in view; a thickness
+    // is each assembly's to set (its layers), so it is not one of a material's figures here.
+    const fieldsOf = (type) => MATERIAL_FIELDS[type].filter(([f]) => f !== 'thickness');
     for (const type of Object.keys(MATERIAL_FIELDS)) {
       const list = Object.entries(ep[type] || {}).sort(([a], [b]) => a.localeCompare(b));
       if (!list.length) continue;
       body += `<table class="libtable"><thead><tr><th>${MATERIAL_KINDS[type]}</th>`
-        + MATERIAL_FIELDS[type].map(([, label, unit]) => `<th class="num">${label}${unit ? `<span class="unit"> ${unit}</span>` : ''}</th>`).join('')
+        + fieldsOf(type).map(([, label, unit]) => `<th class="num">${label}${unit ? `<span class="unit"> ${unit}</span>` : ''}</th>`).join('')
         + '<th class="num" title="Assemblies using it">Used</th><th></th></tr></thead><tbody>';
+      const tested = type === 'WindowMaterial:SimpleGlazingSystem'; // a glazing's figures are its test's
       for (const [name, m] of list) {
         const uses = materialUses(ep, name);
         body += `<tr data-m="${esc(name)}"><td><input class="libname" data-act="mat-name" value="${esc(name)}" title="${esc(name)}: type a new name"></td>`
-          + MATERIAL_FIELDS[type].map(([f, label, unit, per]) => `<td class="num"><input class="popnum" data-act="mat-field" data-f="${f}" data-per="${per}" value="${+((m[f] ?? 0) * per).toFixed(per > 1 ? 1 : 4)}" title="${label}${unit ? `, ${unit}` : ''}"></td>`).join('')
-          + `<td class="num">${uses}</td><td>${uses ? '' : `<button type="button" class="pbtn x" data-act="mat-del" data-v="${esc(name)}" title="Remove this material (no assembly uses it)">×</button>`}</td></tr>`;
+          + fieldsOf(type).map(([f, label, unit, per]) => `<td class="num"><input class="popnum" data-act="mat-field" data-f="${f}" data-per="${per}" value="${+((m[f] ?? 0) * per).toFixed(per > 1 ? 1 : 4)}" title="${label}${unit ? `, ${unit}` : ''}${tested ? ': a tested glazing&#39;s figure, not changed here' : ''}"${tested ? ' disabled' : ''}></td>`).join('')
+          + `<td class="num">${uses}</td><td><button type="button" class="pbtn x" data-act="mat-dup" data-v="${esc(name)}" title="Duplicate: a copy of this material, to change on its own">⧉</button>${uses ? '' : `<button type="button" class="pbtn x" data-act="mat-del" data-v="${esc(name)}" title="Remove this material (no assembly uses it)">×</button>`}</td></tr>`;
       }
       body += '</tbody></table>';
     }
-    body += `<div class="poprow libfoot"><select id="lib-kind" class="popsel">${Object.entries(MATERIAL_KINDS).map(([t, l]) => `<option value="${t}">${l}</option>`).join('')}</select><button type="button" class="pbtn" data-act="mat-new">New material</button></div>`;
-  } else {
-    body += '<div class="libasms">';
-    for (const name of Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED')).sort()) {
-      const c = constructionProperties(ep, name), uses = constructionUses(ep, name), open = libOpen === name;
-      body += `<div class="libasm${open ? ' open' : ''}" data-c="${esc(name)}"><div class="libasmhd">`
-        + `<button type="button" class="pbtn more" data-act="asm-open" data-v="${esc(name)}" title="${open ? 'Close' : 'Show and edit its layers'}">${open ? '▾' : '▸'}</button>`
-        + `<input class="libname" data-act="asm-name" value="${esc(name)}" title="Its name: type a new one">`
-        + `<span class="muted">${c.layers.length} layer${c.layers.length === 1 ? '' : 's'} · ${c.glazing ? (c.uFactor ? `U ${fmt(c.uFactor, 2)}` : 'glazing') : `R ${fmt(c.R, 2)}`} · ${uses} surface${uses === 1 ? '' : 's'}</span>`
-        + (uses ? '' : `<button type="button" class="pbtn x" data-act="asm-del" data-v="${esc(name)}" title="Remove this assembly (no surface uses it)">×</button>`)
-        + '</div>';
-      if (open) body += (c.glazing ? [`<span class="muted">A window's glazing: its layers are set in the material list.</span>`] : assemblyEditor(name, { users: uses }))
-        .map((r) => (r.startsWith('<div') ? r : `<div>${r}</div>`)).join('');
-      body += '</div>';
-    }
-    body += '</div><div class="poprow libfoot"><button type="button" class="pbtn" data-act="asm-new" title="A new assembly of one layer, to build up here and give to surfaces from their pop-up">New assembly</button></div>';
+    body += `<div class="poprow libfoot"><select id="lib-kind" class="popsel">${Object.entries(MATERIAL_KINDS).filter(([t]) => t !== 'WindowMaterial:SimpleGlazingSystem').map(([t, l]) => `<option value="${t}">${l}</option>`).join('')}</select><button type="button" class="pbtn" data-act="mat-new">New material</button>`
+      + `${tplSearch('mat-tpl', "A material from the library's templates (the ASHRAE 90.1, NECB and DOE reference buildings' assemblies' materials), brought in 100 mm thick (set its thickness in each assembly). Type any part of a name or what it is")}</div>`;
   }
-  box.innerHTML = `<div class="pophd" title="Drag to move"><span class="popttl">Materials and assemblies</span><span class="seg mini">${tab('assemblies', 'Assemblies')}${tab('materials', 'Materials')}</span>`
+  box.innerHTML = `<div class="pophd" title="Drag to move"><span class="popttl">Materials</span>`
     + '<span class="popbtns"><button type="button" data-pop="close" title="Close">×</button></span></div>'
     + `<div class="libbody">${body}</div>`;
   box.querySelector('.libbody').scrollTop = scroll;
 }
 $('lib-open').addEventListener('click', () => { const box = $('library'); box.hidden = !box.hidden; renderLibrary(); });
+// A material opened in the Materials window: in view, its name ready to type over, lit a moment.
+function editMaterial(name) {
+  const box = $('library');
+  box.hidden = false;
+  if (box.contains(document.activeElement)) document.activeElement.blur();
+  renderLibrary();
+  const row = box.querySelector(`[data-m="${CSS.escape(name)}"]`);
+  if (!row) return;
+  row.scrollIntoView({ block: 'center' });
+  row.classList.add('flash');
+  setTimeout(() => row.classList.remove('flash'), 1200);
+}
+// a layer's handle dragged up or down its assembly's list: the layer put where it is let go
+document.addEventListener('pointerdown', (e) => {
+  const grip = e.target.closest('.lgrip'), row = grip?.closest('.poplayer'), list = row?.closest('.layers');
+  if (!grip || !list || e.button !== 0 || !model) return;
+  e.preventDefault();
+  const base = list.dataset.c, from = Number(row.dataset.i), rows = [...list.querySelectorAll('.poplayer')];
+  let to = from;
+  row.classList.add('dragging');
+  const move = (ev) => {
+    // the gap the pointer is over: before the first row whose middle is below it
+    to = rows.findIndex((r) => ev.clientY < r.getBoundingClientRect().top + r.getBoundingClientRect().height / 2);
+    if (to < 0) to = rows.length;
+    rows.forEach((r, k) => { r.classList.toggle('dropbefore', k === to && to !== from && to !== from + 1); r.classList.toggle('dropafter', to === rows.length && k === rows.length - 1 && from !== rows.length - 1); });
+  };
+  const up = () => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+    rows.forEach((r) => r.classList.remove('dragging', 'dropbefore', 'dropafter'));
+    const at = to > from ? to - 1 : to;
+    if (at !== from) applyEdit((tx) => moveLayerTo(tx, base, from, at), `layer of ${base} moved`);
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+});
 $('library').addEventListener('click', (e) => { if (e.target.closest('[data-pop=close]')) $('library').hidden = true; });
 $('library').addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.pophd') || e.target.closest('button') || e.button !== 0) return;
@@ -4778,7 +5626,7 @@ $('export-idf').addEventListener('click', async () => {
   if (!model) return;
   const [{ writeIDF }, idd] = await Promise.all([import('../src/model/idf.js'), import('../src/model/idd-fields.js').then((x) => x.default)]);
   const ep = exportEpJSON(model);
-  applyMeasured(ep, occMeasuredNow()); // the people and lights drawn, where they are
+  occApplyLoads(ep); // each zone's people (Typical, Max) and the lights drawn
   const blob = new Blob([writeIDF(ep, idd)], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -4789,7 +5637,7 @@ $('export-idf').addEventListener('click', async () => {
 $('export').addEventListener('click', () => {
   if (!model) return;
   const ep = exportEpJSON(model);
-  applyMeasured(ep, occMeasuredNow()); // the people and lights drawn, where they are
+  occApplyLoads(ep); // each zone's people (Typical, Max) and the lights drawn
   const blob = new Blob([serializeEpJSON(ep)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -4825,12 +5673,14 @@ function occCommit(what, fn, from = null) {
   const before = from || occClone(occ);
   fn();
   const after = occClone(occ);
-  const set = (s) => { occ = occClone(s); occCache.clear(); if (!occFind(selected)) { selectNames([]); showInfo(null); } else showInfo(current()); occDraw(); occLib.refresh(); };
+  // (the air solved again: the people and lights populated give the room air its heat and CO2)
+  const set = (s) => { occ = occClone(s); occCache.clear(); if (!occFind(selected)) { selectNames([]); showInfo(null); } else showInfo(current()); occDraw(); occLib.refresh(); solveAir(); };
   undoStack.push({ undo: () => set(before), redo: () => set(after), what, view: true });
   if (undoStack.length > 100) undoStack.shift();
   redoStack.length = 0;
   occDraw();
   occLib.refresh();
+  solveAir();
 }
 tools.crowdMode = () => ({ shape: $('crowd-draw').querySelector('[aria-pressed="true"]')?.dataset.draw || (tools.crowdLine?.select || tools.crowdLine?.op ? 'select' : 'rect'), chain: $('crowd-chain').checked, centre: $('crowd-centre').checked, three: $('crowd-3pt').checked, snap: $('crowd-snap').checked });
 for (const id of ['crowd-centre', 'crowd-3pt', 'crowd-snap', 'crowd-chain']) $(id).addEventListener('change', () => { tools.crowdClick = null; });
@@ -4839,7 +5689,7 @@ for (const b of $('crowd-draw').querySelectorAll('[data-draw]')) b.addEventListe
   $('crowd-chain-l').hidden = b.dataset.draw !== 'line';
   $('crowd-centre-l').hidden = b.dataset.draw !== 'rect' && b.dataset.draw !== 'ellipse';
   $('crowd-3pt-l').hidden = $('crowd-centre-l').hidden;
-  $('crowd-snap-l').hidden = b.dataset.draw === 'pick' || b.dataset.draw === 'zone';
+  $('crowd-snap-l').hidden = b.dataset.draw === 'pick' || b.dataset.draw === 'zone' || b.dataset.draw === 'one';
   // lines and picked walls gather together: only a chain or a line half drawn is let go
   if (tools.crowdLine) { tools.crowdLine.pts = []; tools.crowdLine.open = null; tools.crowdLine.select = false; tools.crowdLine.sel = []; tools.crowdLine.op = null; tools.crowdLine.first = null; }
   boundOpButtons(null);
@@ -4877,14 +5727,33 @@ const occFloors = (z) => {
   return occFloorCache.by.get(k).floors;
 };
 // every light and piece of furniture kept over its level's floors: none outside the building
-setFloorsOf((z) => { if (!model || !Number.isFinite(z)) return null; occFloors(z); const p = occFloorCache.by.get(z.toFixed(3)).polys; return p.length ? p : null; });
+setFloorsOf((z, zone) => {
+  if (!model || !Number.isFinite(z)) return null;
+  const fl = occFloors(z);
+  if (zone) return fl.filter((f) => f.zone === zone).map((f) => f.poly); // a parent zone's (none: none of it kept)
+  const p = occFloorCache.by.get(z.toFixed(3)).polys;
+  return p.length ? p : null;
+});
+// The zone a crowd or piece of furniture is given as its parent when drawn or pasted: the one under its
+// middle, else the one most of its members (a crowd: its boundary's corners) stand in.
+function occParentZone(it) {
+  const floors = occFloors(it.z), at = (q) => floors.find((f) => insidePoly(f.poly, q))?.zone ?? null;
+  const c = 'shape' in it ? centreOf(it.shape) : it.box.c;
+  if (at(c)) return at(c);
+  const n = new Map();
+  for (const q of 'shape' in it ? loopsOf(it.shape).flat() : fittings({ ...it, zone: null })) { const z = at(q); if (z) n.set(z, (n.get(z) || 0) + 1); }
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
 // A crowd as it would be drawn in a boundary (model axes), not yet added
 function occDraftCrowd(shape, level) {
   const z = occLevelZ(level), c = centreOf(shape), floors = occFloors(z);
   // as many people as the room's own density gives for the boundary's area (ASHRAE's office density, 5 per 100 m2, without one)
   const room = floors.find((f) => insidePoly(f.poly, c) && insideShape(shape, c)) || floors.find((f) => f.poly.some((q) => insideShape(shape, q)) || loopsOf(shape)[0].some((q) => insidePoly(f.poly, q)));
-  const dens = model.zones[room?.zone]?.people?.density.value || 0.05;
-  return { id: 0, level, z, shape, count: Math.max(2, Math.ceil(shapeArea(shape) * Math.max(dens, 0.05))), posture: occPeopleNext, activity: occPeopleNext === 'standing' ? 'standing' : 'typing', seed: occSeedNext, buffer: 0 };
+  // the library's settings for them (Density blank: the zone's)
+  const set = occPeopleSet[occPeopleNext] || occPeopleSet.seated, dens = model.zones[room?.zone]?.people?.density.value || 0.05;
+  const cr = { id: 0, level, z, shape, count: Math.max(2, Math.ceil(shapeArea(shape) * (set.density ?? Math.max(dens, 0.05)))), posture: occPeopleNext, activity: set.activity, seed: occSeedNext, buffer: set.buffer };
+  cr.zone = room?.zone ?? occParentZone(cr); // its parent zone: kept within it, filled by its people
+  return cr;
 }
 function occNewCrowd(shape, level) {
   const cr = occDraftCrowd(shape, level);
@@ -4893,20 +5762,18 @@ function occNewCrowd(shape, level) {
   occCommit('people drawn', () => occ.crowds.push(cr));
   selectNames([`crowd:${cr.id}`]);
 }
-// The boundary's settings (the People bar): shown for People, and for Light and Furniture set to
-// Boundary, titled for which.
+// The boundary's settings (the People bar): shown for People, Light and Furniture, titled for which;
+// One (a light or piece placed alone) only for Light and Furniture.
 function occBoundaryBar(tool = tools.tool) {
-  const on = tool === 'crowd' || ((tool === 'light' || tool === 'furniture') && tools.arrayMode() === 'boundary');
+  const on = tool === 'crowd' || tool === 'light' || tool === 'furniture';
   crowdGroup.hidden = !on;
   crowdGroup.querySelector('.ribttl').textContent = tool === 'crowd' ? 'People' : 'Boundary';
+  $('crowd-draw').querySelector('[data-draw="one"]').hidden = tool !== 'light' && tool !== 'furniture';
   queueMicrotask(placeToolset);
 }
-tools.arrayMode = () => $(tools.tool === 'furniture' ? 'furn-place' : 'light-place').querySelector('[aria-pressed="true"]')?.dataset.place || 'box';
-for (const bar of ['light-place', 'furn-place']) for (const b of $(bar).querySelectorAll('[data-place]')) b.addEventListener('click', () => {
-  for (const x of $(bar).querySelectorAll('[data-place]')) x.setAttribute('aria-pressed', String(x === b));
-  tools.crowdLine = null; tools.crowdClick = null;
-  occBoundaryBar();
-});
+// Light and Furniture: 'one' (One pressed: a click places one alone), else 'boundary' (an array laid in
+// the boundary drawn)
+tools.arrayMode = () => ($('crowd-draw').querySelector('[aria-pressed="true"]')?.dataset.draw === 'one' && tools.crowdLine?.editing == null ? 'one' : 'boundary');
 // Zone (boundary drawing): a zone's floor on a level, and the zones taken joined, in the tools' own axes
 tools.zonePolys = (level, zn) => floorsAt(model, occLevelZ(level)).filter((f) => f.zone === zn).map((f) => f.poly.map(occPlanPt));
 tools.zoneLoops = (level, zones) => {
@@ -4946,12 +5813,12 @@ function occEditArrayBoundary(name) {
   if (!shape) shape = { kind: 'poly', pts: occLightBox(it) };
   selectNames([]); showInfo(null);
   tools.start(cat);
-  const bar = cat === 'furniture' ? 'furn-place' : 'light-place';
-  $(bar).querySelector('[data-place="boundary"]').click();
-  if (!['line', 'pick', 'zone'].includes(tools.crowdMode().shape)) $('crowd-draw').querySelector('[data-draw="line"]').click();
-  tools.crowdLine = { level: it.level, pts: [], segs: linesOf(shape).map((sg) => sg.map(occPlanPt)), open: null, editing: name };
+  // opened selecting its lines: no drawing shape on until one is clicked
+  tools.crowdLine = { level: it.level, pts: [], segs: linesOf(shape).map((sg) => sg.map(occPlanPt)), open: null, editing: name, select: true, sel: [] };
+  tools.boundHist(); // its undo starts here
+  tools.onBoundSelect(tools.crowdLine);
   document.body.classList.add('bedit');
-  popMessage('Editing the boundary: Delete takes off the line under the pointer, Lines, Pick walls or Zone add more, Enter keeps it; Esc leaves it as it was.');
+  popMessage('Editing the boundary: select its lines to push, pull or delete, or Lines, Pick walls or Zone to add more; Enter keeps it, Esc leaves it as it was.');
   occDraw();
 }
 // An array's boundary drawn again: kept within it, laid along it (its box the boundary's extent along
@@ -4971,11 +5838,12 @@ function occEditBoundary(id) {
   if (!c) return;
   selectNames([]); showInfo(null);
   tools.start('crowd');
-  // its lines are shown and added to in Lines or Pick walls
-  if (!['line', 'pick'].includes(tools.crowdMode().shape)) $('crowd-draw').querySelector('[data-draw="line"]').click();
-  tools.crowdLine = { level: c.level, pts: [], segs: linesOf(c.shape).map((s) => s.map(occPlanPt)), open: null, editing: id };
+  // opened selecting its lines: no drawing shape on until one is clicked (Lines or Pick walls add more)
+  tools.crowdLine = { level: c.level, pts: [], segs: linesOf(c.shape).map((s) => s.map(occPlanPt)), open: null, editing: id, select: true, sel: [] };
+  tools.boundHist(); // its undo starts here
+  tools.onBoundSelect(tools.crowdLine);
   document.body.classList.add('bedit');
-  popMessage('Editing the boundary: Delete takes off the line under the pointer, Lines and Pick walls add more, Enter makes it again; Esc leaves it as it was.');
+  popMessage('Editing the boundary: select its lines to push, pull or delete, or Lines and Pick walls to add more; Enter makes it again, Esc leaves it as it was.');
   occDraw();
 }
 // A distance typed beside the pointer, in the plan it was pressed in (for the tools' typed figures).
@@ -5017,6 +5885,7 @@ function occDraftArray(cat, box, level, confine = null) {
   const ax = (len, sp) => ({ by, n: layoutAxis(len, { by: 'spacing', sp, just: 'centre' }).n, sp, just: 'centre' });
   const it = applyPreset({ id: 0, level, z: occLevelZ(level), box: b, arr: { x: ax(b.bw, cat === 'light' ? p.spacing : p.spX ?? p.w), y: ax(b.bh, cat === 'light' ? p.spacing : p.spY ?? p.d) } }, p);
   if (confine) it.confine = confine;
+  if (cat === 'furniture') it.zone = occParentZone(it); // its parent zone: kept within it, filled by its people
   return it;
 }
 function occNewArray(cat, box, level, confine = null) {
@@ -5028,31 +5897,45 @@ function occNewArray(cat, box, level, confine = null) {
   occCommit(b.bw ? `array of ${cat === 'light' ? 'lights' : 'furniture'} drawn` : `${cat === 'light' ? 'light' : 'furniture'} placed`, () => occListOf(kind).push(it));
   selectNames([`${kind}:${it.id}`]);
 }
-for (const b of $('occ-fill').querySelectorAll('[data-fill]')) b.addEventListener('click', () => {
-  for (const x of $('occ-fill').querySelectorAll('[data-fill]')) x.setAttribute('aria-pressed', String(x === b));
-  occFill = b.dataset.fill;
-  occDraw();
-});
 // What a box or boundary being drawn would place (occtools.js draws it as it goes), in the tools' own
 // axes: an array's members and its first direction ({ pts, u, spec, overlaps }), or a crowd's people
 // ({ pts, count }); null where nothing would be.
+// While a boundary is edited (Edit boundary), the array or crowd itself as the boundary would leave it:
+// an array laid in it again with its own set out (as occSetArrayBoundary does), a crowd its own people.
+function occEdited() {
+  const e = tools.tool ? tools.crowdLine?.editing : null;
+  return e == null ? null : typeof e === 'string' ? occFind(e) : occ.crowds.find((x) => x.id === e) || null;
+}
 tools.arrayPreview = (cat, { box, shape }, level) => {
   let it;
+  const ed = shape && occEdited();
+  if (ed && occKind(ed) !== 'crowd') {
+    const sh = occModelShape(shape), b = boxIn(sh);
+    if (!(b.bw > 0.3 && b.bh > 0.3)) return null;
+    it = { ...occClone(ed), confine: { shape: sh }, box: { c: b.c, u: b.u, bw: b.bw, bh: b.bh } };
+    const zoneLoops = it.zone ? tools.zoneLoops(level, [it.zone]) : null;
+    // overlapping more of the others than it does now: not kept (occCapped), so shown red
+    let n = 0;
+    for (const o of [...occ.lights, ...occ.furniture]) if (o !== ed && o.level === it.level && layerOf(o) === layerOf(it)) n += overlapCount(it, o);
+    return { pts: fittings(it).map(occPlanPt), u: occPlanDir(it.box.u), spec: presetOf(occ, it.preset) || it, overlaps: n > occOverlaps(ed), zone: it.zone, zoneLoops };
+  }
   if (shape) {
     const sh = occModelShape(shape), b = boxIn(sh);
     if (!(b.bw > 0.3 && b.bh > 0.3)) return null;
     it = occDraftArray(cat, { c: occPlanPt(b.c), u: occPlanDir(b.u), bw: b.bw, bh: b.bh }, level, { shape: sh });
   } else it = occDraftArray(cat, box, level);
-  return { pts: fittings(it).map(occPlanPt), u: occPlanDir(it.box.u), spec: presetOf(occ, it.preset), overlaps: occOverlaps(it) > 0 };
+  return { pts: fittings(it).map(occPlanPt), u: occPlanDir(it.box.u), spec: presetOf(occ, it.preset), overlaps: occOverlaps(it) > 0, zone: it.zone, zoneLoops: it.zone ? tools.zoneLoops(level, [it.zone]) : null };
 };
 tools.crowdPreview = (shape, level) => {
-  const cr = occDraftCrowd(occModelShape(shape), level);
+  const ed = occEdited(), cr = ed && occKind(ed) === 'crowd' ? { ...occClone(ed), shape: occModelShape(shape) } : occDraftCrowd(occModelShape(shape), level);
   cr.count = Math.min(cr.count, 400);
-  return { pts: scatter(cr, occFloors(cr.z)).people.map((q) => occPlanPt([q.x, q.y])), count: cr.count };
+  return { pts: scatter(cr, occFloors(cr.z)).people.map((q) => occPlanPt([q.x, q.y])), count: cr.count, zone: cr.zone, zoneLoops: cr.zone ? tools.zoneLoops(level, [cr.zone]) : null };
 };
 tools.onLight = ({ box, level }) => occNewArray(tools.tool === 'furniture' ? 'furniture' : 'light', box, level);
 tools.placeName = (cat) => presetOf(occ, occActive[cat])?.name || '';
 tools.placeSpec = (cat) => presetOf(occ, occActive[cat]); // the preset placed next: its sizes, for the tool's preview
+// the zone a piece of furniture placed at q (the tools' axes) would belong to, with its outline
+tools.parentAt = (level, q) => { const zn = tools.zoneAt?.(level, q); return zn ? { zone: zn, loops: tools.zoneLoops(level, [zn]) } : null; };
 function occListOf(kind) { return kind === 'crowd' ? occ.crowds : kind === 'furn' ? occ.furniture : occ.lights; }
 const occFind = (name) => {
   const m = /^(crowd|light|furn):(\d+)$/.exec(String(name || ''));
@@ -5065,54 +5948,387 @@ const occNameOf = (it) => `${occKind(it)}:${it.id}`;
 // The people the library offers to draw (their posture), and the one drawn next
 const OCC_PEOPLE = [{ id: 'seated', name: 'Seated', note: '0.85 m apart' }, { id: 'standing', name: 'Standing', note: '0.65 m apart' }];
 let occPeopleNext = 'seated';
-// open or closed (the ribbon's Library, its ×), remembered in this browser; a draw command ending leaves it
-let occLibOpen = (() => { try { return localStorage.getItem('nvv.objlib.open') === '1'; } catch { return false; } })();
-function occLibSet(open) {
-  occLibOpen = open;
-  try { localStorage.setItem('nvv.objlib.open', open ? '1' : '0'); } catch { /* not kept */ }
+// each one's settings for the people drawn next (the library's People pane): density per m2, null: the zone's
+const occPeopleSet = { seated: { activity: 'typing', buffer: 0, density: null }, standing: { activity: 'standing', buffer: 0, density: null } };
+// always there with a model (folded to the side or open: its own ‹ and ›, remembered in this browser)
+const occLibOpen = true;
+// opened at a tab: a tool with things in it started (Window, Door: Openings; People, Furniture, Lights:
+// Populate; Wall: Assemblies), or the ribbon's Assemblies; that again folds it
+function occLibReveal(tab) {
+  if (!massing && !model) return;
+  occLib.setFolded(false);
+  if (occLib.tab !== tab) occLib.setTab(tab);
+}
+for (const b of document.querySelectorAll('[data-lib]')) b.addEventListener('click', () => {
+  if (!occLib.folded && occLib.tab === b.dataset.lib) { occLib.setFolded(true); occLibShow(); return; }
+  occLibReveal(b.dataset.lib);
+  occLibShow();
+});
+// What is selected, for the library: each window, door, crowd, array or light, with its category and
+// its type (a window or door without one: New, 'new-window' or 'new-door'); it: the crowd, array or light.
+function libSel() {
+  const names = principalOf(selection.size ? selection : new Set(selected ? [selected] : [])), out = [];
+  for (const n of names) {
+    const it = occFind(n);
+    if (it) { const k = occKind(it); out.push({ name: n, it, cat: k === 'crowd' ? 'people' : occCatOf(k), id: k === 'crowd' ? (it.posture === 'standing' ? 'standing' : 'seated') : it.preset }); continue; }
+    const l = net?.links.find((x) => x.name === n && (x.door || model?.windows[n]));
+    if (l) { const cat = l.door ? 'door' : 'window'; out.push({ name: n, l, cat, id: typeSet.get(n) || `new-${cat}` }); }
+  }
+  return out;
+}
+const libSelKey = (cat) => libSel().filter((x) => x.cat === cat).map((x) => x.name).join('|');
+// The library's New window and door: settings to save as a type, from the selected ones of its kind (the
+// first: its size, sill, sash and maximum opening factor) or, with none, from the type placed next. Kept
+// while the same ones are selected (newAsked: New clicked over ones that have a type).
+let openDraft = { window: null, door: null }, newAsked = null;
+function openNew(cat) {
+  const key = libSelKey(cat), d = openDraft[cat];
+  if (d && d.key === key) return d;
+  const free = (word) => { let k = 1; while (OPEN_TYPES.some((t) => t.name === `${word} ${k}`)) k++; return `${word} ${k}`; };
+  const x = libSel().find((s) => s.cat === cat), T = openTypeOf(openActive[cat]) || OPEN_TYPES.find((t) => t.cat === cat);
+  const q = { id: `new-${cat}`, cat, isNew: true, key, from: x ? x.name : null, name: free(cat === 'door' ? 'Door' : 'Window'), w: T.w, h: T.h, maxFactor: T.maxFactor, asm: T.asm || null };
+  if (cat === 'window') { q.sill = T.sill; q.sash = T.sash; }
+  if (x) {
+    const l = x.l, r = model?.windows[x.name] && windowRect(model, x.name), ext = r && wallExtent(model, model.windows[x.name].parent);
+    q.w = +(r ? r.s1 - r.s0 : l.width).toFixed(3); q.h = +(r ? r.z1 - r.z0 : l.height).toFixed(3);
+    if (cat === 'window') { if (r && ext) q.sill = +(r.z0 - ext.z0).toFixed(3); q.sash = sashOf(x.name).type; }
+    q.maxFactor = +maxFactorOf(l).toFixed(2);
+    const c = model?.windows[x.name]?.construction || model?.doors?.[x.name]?.construction;
+    if (c && model.epjson.Construction?.[c]) q.asm = baseConstruction(c);
+  }
+  openDraft[cat] = q;
+  return q;
+}
+// New saved: a type of its settings, given to the selected ones of its kind (their size made its), or,
+// with none selected, picked to place next.
+function openSaveNew(cat) {
+  const d = openNew(cat), names = libSel().filter((x) => x.cat === cat).map((x) => x.name);
+  const q = { id: `own-${cat}-${openNext++}`, cat, name: d.name, w: d.w, h: d.h, maxFactor: Math.max(0, Math.min(1, d.maxFactor)), own: true, asm: d.asm || null };
+  if (cat === 'window') { q.sill = d.sill; q.sash = d.sash; }
+  OPEN_TYPES.push(q);
+  openDraft[cat] = null; newAsked = null; openActive[cat] = q.id; occLib.focus = { cat, id: q.id };
+  if (names.length) openSetType(names, q.id); else occLibShow();
+}
+// Window and door types in the library (OPEN_TYPES): found, changed, copied, taken out
+const openTypeOf = (id) => OPEN_TYPES.find((t) => t.id === id) || null;
+const openUses = (id) => { const names = openingNames(); return [...typeSet].filter(([n, t]) => t === id && names.has(n)).length; };
+function openTypeSet(t, key, v) {
+  t[key] = key === 'asm' ? v || null : v;
+  if (key === 'sash' || key === 'maxFactor') { solveAir(); if (model) showInfo(current()); }
+  // a glazing or door assembly: given to those placed of this type
+  if (key === 'asm' && typeAsm(t)) { const names = openingNames(); openGiveAsm([...typeSet].filter(([n, id]) => id === t.id && names.has(n)).map(([n]) => n), t.asm); }
   occLibShow();
 }
-$('pop-lib').addEventListener('click', () => occLibSet(!occLibOpen));
+// A type's glazing (a window's) or assembly (a door's), when the model has it
+const typeAsm = (T) => (T?.asm && model?.epjson.Construction?.[T.asm] ? T.asm : null);
+// Windows' glazing or doors' assembly (a construction) given, as one undo step: on a massing kept with
+// what makes each (its array's side, the window or the door: massing.js setOpeningAsm), else written
+// on each and its other side (a door between rooms).
+function openGiveAsm(names, c) {
+  if (!names.length || !model?.epjson.Construction?.[c]) return;
+  const what = `${names.length === 1 ? names[0] : `${names.length} openings`} given ${c}`;
+  if (massing) { massingChange((x) => { for (const n of names) setOpeningAsm(x, n, c); }, what); return; }
+  applyEdit((tx) => {
+    const F = tx.epjson['FenestrationSurface:Detailed'] || {};
+    for (const n of names) {
+      if (!F[n]) continue;
+      tx.get('FenestrationSurface:Detailed', n).construction_name = c;
+      const p = F[n].outside_boundary_condition_object;
+      if (p && F[p]) tx.get('FenestrationSurface:Detailed', p).construction_name = c;
+    }
+  }, what);
+}
+// A type's Glazing (window) or Assembly (door): a search box as the library's own (tplSearch), listing
+// "As each is", the model's ("In this model"), then the library's by set (lib|name: brought into the
+// model when picked; a door's, the library's walls); it shows the one the type has
+function openAsmSelect(q) {
+  const now = q.asm && model?.epjson.Construction?.[q.asm] ? q.asm : null;
+  const word = q.cat === 'window' ? 'glazing' : 'assembly';
+  return tplSearch(`type-${q.cat}`, `The ${word} every ${q.cat} of this type takes: type any part of a name, its set${q.cat === 'window' ? ', its U' : ''}; the model's are listed first, the library's are brought in when picked. As each is: each keeps its own`, { placeholder: now || 'As each is', data: `data-type="${esc(q.id || `new-${q.cat}`)}"` });
+}
+// the list it searches (made each time: the model's change)
+function typeAsmItems(cat) {
+  const have = new Set(Object.keys(model?.epjson.Construction || {})), out = [{ v: '', name: cat === 'door' ? 'As each is (a door: its own)' : "As each is (the model's)", note: '', group: '' }];
+  if (cat === 'window') {
+    for (const x of asmItems().filter((y) => y.cat === 'asm-glazing')) out.push({ v: x.id, name: x.id, note: x.fig, group: 'In this model' });
+    for (const [n, set, u] of CS_GLAZING) if (!have.has(n)) out.push({ v: `lib|${n}`, name: n, note: `U ${fmt(u, 2)}`, group: `Library · ${CS_SETS[set][0]}`, set });
+  } else {
+    for (const x of asmItems().filter((y) => y.cat !== 'asm-glazing')) out.push({ v: x.id, name: x.id, note: x.fig, group: 'In this model' });
+    for (const [n, type, set] of CS_ASSEMBLIES) if ((type === 'Facade' || type === 'Partition') && !have.has(n)) out.push({ v: `lib|${n}`, name: n, note: ASM_TYPES[type] || '', group: `Library · ${CS_SETS[set][0]}`, set });
+  }
+  return out;
+}
+// a library glazing or assembly picked for a type: brought into the model; its name there
+function libAsmIn(v, cat) {
+  if (!v?.startsWith('lib|') || !model) return v;
+  const name = v.slice(4);
+  let made = null;
+  applyEdit((tx) => { made = cat === 'window' ? addCsGlazing(tx, name) : addCsAssembly(tx, name); }, `${name} from the library`);
+  return made;
+}
+// A library tile dragged onto a thing: what is under the pointer that it can be given to: a window type or
+// a glazing, a window; a door type, a door; an opaque assembly, a wall, roof or floor (a drawn wall on a
+// massing); a preset, an array or crowd of its kind. { pe, h } in a plan, { c } in 3D; null over nothing.
+function dropOnto(x, y, cat) {
+  const e = { clientX: x, clientY: y, button: 0, buttons: 0, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+  const fits = (kind, name) => {
+    if (cat === 'window' || cat === 'asm-glazing') return kind === 'window' && !!model?.windows[name];
+    if (cat === 'door') return kind === 'door';
+    if (cat.startsWith('asm-')) return (kind === 'surface' && !!model?.surfaces[name]?.zone) || (kind === 'wall' && !!massing);
+    if (!['crowd', 'furn', 'light'].includes(kind)) return false;
+    const it = occFind(name), k = it && occKind(it);
+    return !!it && (k === 'crowd' ? 'people' : occCatOf(k)) === cat;
+  };
+  const pe = ws.editorAt?.(x, y);
+  if (pe) {
+    let hits = [];
+    try { hits = [...(pe.api.occupancyAll?.(pe, e) || []), pe.pickBase(e)]; } catch { return null; }
+    // a window in a plan stands for its wall too (an assembly let go on it goes to the wall)
+    const w = hits.find((x1) => x1?.kind === 'window'), wall = w && model?.windows[w.name]?.parent;
+    if (wall && model.surfaces[wall]) hits.push({ kind: 'surface', name: wall });
+    const h = hits.find((x1) => x1 && fits(x1.kind, x1.name));
+    return h ? { pe, h, kind: h.kind, name: h.name } : null;
+  }
+  if (document.elementFromPoint(x, y) === view.renderer.domElement) {
+    const c = candidatesAt(e).find((x1) => fits(x1.kind, x1.name));
+    return c ? { c, kind: c.kind, name: c.name } : null;
+  }
+  return null;
+}
+// the thing a tile would go onto, lit as a hover is (in its plan, or in 3D)
+// (the window or door the Window or Door tool would put there instead: not shown)
+let dropWas = null, libDrag = null;
+function dropLit(t) {
+  if (dropWas?.pe && dropWas.pe !== t?.pe) { dropWas.pe.dropHover = null; dropWas.pe.paint(); }
+  if (dropWas?.c && !t?.c) hover.clear();
+  if (t?.pe) { t.pe.dropHover = t.h; t.pe.offer = null; t.pe.paint(); }
+  if (t?.c) { hover.list = [t.c]; hover.index = 0; hover.at = dropXY; hover.show(); if (offer3d) { offer3d = null; showOffer(null); } }
+  dropWas = t;
+}
+let dropXY = [0, 0];
+// given to it: a window or door its type, a window its glazing, a surface or drawn wall its assembly, an
+// array or crowd the preset (as clicking the tile with it selected does)
+function dropGive(t, cat, id) {
+  const { kind, name } = t;
+  if (cat === 'window' || cat === 'door') { openActive[cat] = id; occLib.focus = { cat, id }; openSetType([name], id); return; }
+  if (cat === 'asm-glazing') { openGiveAsm([name], id); occLibShow(); return; }
+  if (cat.startsWith('asm-')) {
+    if (kind === 'wall') { const wid = Number(String(name).slice(5)); massingChange((m) => { const w = m.walls.find((y) => y.id === wid); if (w) w.asm = id; }, `wall given ${id}`); }
+    else applyEdit((tx, m) => setSurfaceConstruction(tx, m, name, id), `assembly of ${name}`);
+    occLibShow();
+    return;
+  }
+  const it = occFind(name);
+  if (!it) return;
+  if (cat === 'people') {
+    const set = occPeopleSet[id];
+    if (it.posture !== id) occCommit(`people ${id}`, () => { it.posture = id; if (set) it.activity = set.activity; });
+  } else {
+    const p = presetOf(occ, id);
+    occActive[cat] = id; occBarNames();
+    if (p && it.preset !== id) occCommit(`${p.name} in the ${it.box?.bw || it.box?.bh ? 'array' : 'place'}`, () => occCapped(it, () => occSwap(it, p)));
+  }
+  occCache.delete(it.id);
+  occDraw(); showInfo(current()); occLibShow();
+}
+// The wall tool's assembly (Draw wall's list) made this one
+function wallAsmPick(id) { const s = $('wall-asm'); if (![...s.options].some((o) => o.value === id)) s.add(new Option(id, id)); s.value = id; occLibShow(); }
+// A library item's command started, of it: walls of a wall assembly, a window or door type placed, a
+// preset drawn (a tile dragged into a view; or clicked while its kind is being drawn)
+function libStart(cat, id) {
+  if (cat === 'asm-facade' || cat === 'asm-partition') {
+    if (tools.tool !== 'wall') { setPlacing(null); tools.start('wall'); }
+    wallAsmPick(id); queueMicrotask(() => wallAsmPick(id));
+    return;
+  }
+  if (cat === 'window' || cat === 'door') {
+    if (id === `new-${cat}`) return;
+    newAsked = null; openActive[cat] = id; setPlacing(cat); occLibShow();
+    return;
+  }
+  const tool = cat === 'people' ? 'crowd' : cat;
+  if (cat === 'people') occPeopleNext = id; else { occActive[cat] = id; occBarNames(); }
+  if (tools.tool !== tool || tools.crowdLine?.editing != null) { setPlacing(null); tools.start(tool); }
+  else if (tools.last) tools.preview(tools.last);
+  occLibShow();
+}
 const occLib = new ObjLibrary($('objlib'), {
-  lib: () => occ.lib,
+  lib: () => [...occ.lib, ...OPEN_TYPES.filter((t) => t.cat === 'window'), openNew('window'), ...OPEN_TYPES.filter((t) => t.cat === 'door'), openNew('door'), ...asmItems()],
+  asmPane: (id) => asmPane(id),
+  openAsm: (q) => (model ? openAsmSelect(q) : ''),
+  tabFoot: (tab) => (tab === 'assemblies' && model ? `<div class="poprow"><button type="button" class="pbtn" data-act="asm-new" title="A new assembly of one layer, to build up below and give to surfaces">New assembly</button></div><div class="poprow">${tplSearch('asm-tpl', "An assembly or glazing from the library's templates, brought into the model with its materials and type: ASHRAE 90.1-2019 and NECB 2020 by climate zone, and the US DOE reference buildings' by climate zone. Type any part of a name, its set or its type")}</div>` : ''),
   people: () => OCC_PEOPLE,
-  uses: (id) => [...occ.lights, ...occ.furniture].filter((x) => x.preset === id).length,
+  peopleSet: (id) => { const q = OCC_PEOPLE.find((x) => x.id === id); return q && occPeopleSet[id] ? { ...q, cat: 'people', ...occPeopleSet[id] } : null; },
+  onPeopleSet: (id, key, v) => { if (!occPeopleSet[id]) return; occPeopleSet[id][key] = v; occLib.refresh(); if (tools.last) tools.preview(tools.last); },
+  uses: (id) => (openTypeOf(id) ? openUses(id) : asmItems().find((x) => x.id === id)?.uses ?? [...occ.lights, ...occ.furniture].filter((x) => x.preset === id).length),
   state: () => {
     const t = tools.tool, sel = occFind(selected);
-    const drawing = t === 'crowd' && tools.crowdLine?.editing == null ? { cat: 'people', id: occPeopleNext } : t === 'light' || t === 'furniture' ? { cat: t, id: occActive[t] } : null;
-    const selItem = !sel ? null : occKind(sel) === 'crowd' ? { cat: 'people', id: sel.posture === 'standing' ? 'standing' : 'seated' } : { cat: occCatOf(occKind(sel)), id: sel.preset };
+    const drawing = placing ? { cat: placing, id: openActive[placing] } : t === 'wall' || (t === 'cut' && tools.asked === 'wall') ? { cat: asmItems().find((q) => q.id === $('wall-asm').value)?.cat || 'asm-facade', id: $('wall-asm').value } : t === 'crowd' && tools.crowdLine?.editing == null ? { cat: 'people', id: occPeopleNext } : t === 'light' || t === 'furniture' ? { cat: t, id: occActive[t] } : null;
+    // what is selected, by the library's categories: one ({ cat, id }), or many (their number, and each
+    // category's count and types; same: the one type they all are)
+    const sels = libSel(), principal = principalOf(selection.size ? selection : new Set(selected ? [selected] : [])), byCat = {};
+    for (const x of sels) { const c = byCat[x.cat] || (byCat[x.cat] = { n: 0, ids: [] }); c.n++; if (!c.ids.includes(x.id)) c.ids.push(x.id); }
+    if (newAsked && newAsked.key === libSelKey(newAsked.cat) && byCat[newAsked.cat]) byCat[newAsked.cat].ids = [`new-${newAsked.cat}`];
+    const one = Object.keys(byCat).length === 1 && Object.values(byCat)[0].ids.length === 1 ? { cat: Object.keys(byCat)[0], id: Object.values(byCat)[0].ids[0] } : null;
+    if (principal.length > 1) return { drawing, selected: null, many: { n: principal.length, byCat, same: one } };
+    const selItem = sels.length ? one : !sel && !t ? asmSelected() : null;
     return { drawing, selected: selItem };
   },
+  onTab: () => occLibShow(),
   // a tile clicked: its draw command started (or the item it draws switched); on the one being drawn, stopped
   onPick: (cat, id) => {
     if (!massing && !model) return;
-    const tool = cat === 'people' ? 'crowd' : cat, same = tools.tool === tool && (cat === 'people' ? occPeopleNext === id : occActive[cat] === id);
-    if (same) { tools.stop(); occLibShow(); return; }
-    if (cat === 'people') occPeopleNext = id; else { occActive[cat] = id; occBarNames(); }
-    if (tools.tool !== tool || tools.crowdLine?.editing != null) { setPlacing(null); tools.start(tool); }
-    else if (tools.last) tools.preview(tools.last);
+    const idle = !tools.tool && !placing;
+    if (cat.startsWith('asm-')) {
+      // an assembly clicked: opened below; walls being drawn are drawn of it (any opaque one); else given
+      // to the selection
+      occLib.focus = { cat, id };
+      const walling = tools.tool === 'wall' || (tools.tool === 'cut' && tools.asked === 'wall');
+      if (walling && cat !== 'asm-glazing') { wallAsmPick(id); return; }
+      if (idle && selected && asmGive(id)) { occLibShow(); return; }
+      occLibShow();
+      return;
+    }
+    if (cat === 'window' || cat === 'door') {
+      const mine = idle ? libSel().filter((x) => x.cat === cat).map((x) => x.name) : [];
+      // New: its settings below, from the selected ones of its kind (else from scratch), to save as a type
+      if (id === `new-${cat}`) {
+        if (placing) setPlacing(null);
+        newAsked = { cat, key: libSelKey(cat) };
+        occLibShow();
+        return;
+      }
+      newAsked = null;
+      // a type clicked with windows or doors of its kind selected: they all take it
+      if (mine.length) { openActive[cat] = id; openSetType(mine, id); return; }
+      // else opened below (and placed next: while placing, at once)
+      openActive[cat] = id;
+      occLib.focus = { cat, id };
+      if (placing === cat) setPlacing(cat);
+      occLibShow();
+      return;
+    }
+    // a preset clicked with one of its kind selected: the selection takes it (an array keeps its
+    // boundary and set-out and takes the preset's spacing; a crowd its posture and activity)
+    // (all the selected of its kind at once)
+    const its = idle ? libSel().filter((x) => x.it && x.cat === cat).map((x) => x.it) : [];
+    if (its.length && cat === 'people') {
+      const set = occPeopleSet[id], to = its.filter((x) => x.posture !== id);
+      occPeopleNext = id;
+      if (to.length) occCommit(`people ${id}`, () => { for (const x of to) { x.posture = id; if (set) x.activity = set.activity; } });
+      for (const x of its) occCache.delete(x.id);
+      occDraw(); showInfo(current()); occLibShow();
+      return;
+    }
+    if (its.length) {
+      const p = presetOf(occ, id), to = its.filter((x) => x.preset !== id);
+      occActive[cat] = id; occBarNames();
+      if (p && to.length) occCommit(`${p.name} in ${to.length === 1 ? `the ${to[0].box.bw || to[0].box.bh ? 'array' : 'place'}` : `${to.length} arrays`}`, () => { for (const x of to) occCapped(x, () => occSwap(x, p)); });
+      for (const x of its) occCache.delete(x.id);
+      occDraw(); showInfo(current()); occLibShow();
+      return;
+    }
+    // else opened below; while its kind is being drawn, drawn of it instead
+    const tool = cat === 'people' ? 'crowd' : cat;
+    occLib.focus = { cat, id };
+    if (tools.tool === tool) libStart(cat, id);
     occLibShow();
   },
-  onClose: () => occLibSet(false),
-  onSet: (id, key, v) => { const p = presetOf(occ, id); if (!p) return; occCommit(`${p.name} changed`, () => { if (key === 'name') p.name = v; else setPreset(occ, p, key, v); }); showInfo(current()); },
+  // a tile dragged over a view: onto a thing it can be given to (lit, as a hover), else, where its
+  // command can start, there (the next click places it; Esc stops)
+  dropAt: (x, y, cat) => {
+    if (!massing && !model) return false;
+    const el = document.elementFromPoint(x, y);
+    if (!el?.closest('main#results > .views') || el.closest('.pick-info, .popover, .lvpop, .zset')) { dropLit(null); return false; }
+    const t = dropOnto(x, y, cat);
+    dropXY = [x, y]; dropLit(t);
+    return t ? 'onto' : !(cat === 'asm-glazing' || /^new-/.test(String(cat)) || (cat.startsWith('asm-') && cat !== 'asm-facade' && cat !== 'asm-partition'));
+  },
+  // the drag begun: its command started (a wall assembly's walls, a type placed, a preset drawn), its
+  // preview following the pointer
+  dragStart: (cat, id) => {
+    const can = !(cat === 'asm-glazing' || /^new-/.test(String(cat)) || (cat.startsWith('asm-') && cat !== 'asm-facade' && cat !== 'asm-partition'));
+    libDrag = { cat, id, started: can && (!!massing || !!model) };
+    if (libDrag.started) libStart(cat, id);
+  },
+  // let go away from the views: what the drag started stops
+  dropEnd: () => { dropLit(null); if (libDrag?.started) { setPlacing(null); tools.stop?.(); } libDrag = null; },
+  // let go over a view: onto a thing it fits, given to it (what the drag started stops); else placed
+  // there: the command's first click (a window or door put, a wall or boundary begun), the command left
+  // on for more (Esc stops)
+  onDrop: (cat, id, x, y) => {
+    const t = x === undefined ? null : dropOnto(x, y, cat), was = libDrag;
+    dropLit(null);
+    libDrag = null;
+    if (t) { if (was?.started) { setPlacing(null); tools.stop?.(); } dropGive(t, cat, id); return; }
+    if (!was?.started) libStart(cat, id);
+    if (x === undefined || !(placing || tools.tool)) return;
+    const el = document.elementFromPoint(x, y);
+    if (!el) return;
+    const ev = (type) => new PointerEvent(type, { clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true });
+    el.dispatchEvent(ev('pointermove'));
+    el.dispatchEvent(ev('pointerdown'));
+    el.dispatchEvent(ev('pointerup'));
+  },
+  onFold: () => occLibShow(),
+  onSet: (id, key, v) => {
+    if (key === 'asm') v = libAsmIn(v, /^new-/.test(id) ? id.slice(4) : openTypeOf(id)?.cat);
+    if (/^new-(window|door)$/.test(id)) { const d = openNew(id.slice(4)); d[key] = v; occLibShow(); return; }
+    if (openTypeOf(id)) { openTypeSet(openTypeOf(id), key, v); return; }
+    const a = asmItems().find((x) => x.id === id);
+    if (a) { if (key === 'name' && v !== id) { let to = null; applyEdit((tx) => { to = rename(tx, 'construction', id, v); }, `assembly ${id} renamed`); if (to) { occLib.focus = { cat: a.cat, id: to }; occLibShow(); } } return; } const p = presetOf(occ, id); if (!p) return; occCommit(`${p.name} changed`, () => { if (key === 'name') p.name = v; else setPreset(occ, p, key, v); }); showInfo(current()); },
   onDuplicate: (id) => {
+    const idle = !tools.tool && !placing;
+    const a = asmItems().find((x) => x.id === id);
+    if (a) {
+      // a copy with materials of its own; given to the selection when it has this one
+      const mine = idle && asmSelected()?.id === id, name = freeEpName(model.epjson, ['Construction'], `${id} copy`);
+      applyEdit((tx) => { if (GZ.isLayeredGlazing(tx.epjson, id)) GZ.copyGlazing(tx, id, name); else copyConstruction(tx, id, name); }, `assembly ${id} duplicated`);
+      if (mine) asmGive(name);
+      occLib.focus = { cat: a.cat, id: name }; occLibShow();
+      return;
+    }
+    const o = openTypeOf(id);
+    if (o) {
+      // Save as new, with a window or door of this type selected: the copy has its size and is its type
+      const lk = idle && selected && typeSet.get(selected) === id && net?.links.find((l) => l.name === selected);
+      const q = { ...o, id: `own-${o.cat}-${openNext++}`, name: `${o.name} copy`, own: true };
+      const w = lk && model.windows[selected], r = w && windowRect(model, selected), ext = w && wallExtent(model, w.parent);
+      if (r) { q.w = +(r.s1 - r.s0).toFixed(3); q.h = +(r.z1 - r.z0).toFixed(3); if (o.cat === 'window' && ext) q.sill = +(r.z0 - ext.z0).toFixed(3); }
+      OPEN_TYPES.push(q); openActive[o.cat] = q.id; occLib.focus = { cat: o.cat, id: q.id };
+      if (lk) for (const n of lk.door ? [selected] : scopeOf(selected)) typeSet.set(n, q.id);
+      occLibShow(); if (lk) showInfo(current());
+      return;
+    }
     const p = presetOf(occ, id);
     if (!p) return;
     // with a light or piece made from it selected (no tool on): the copy is its, to change it alone
     const it = !tools.tool && occFind(selected), mine = it && occKind(it) !== 'crowd' && it.preset === id;
     let q;
-    occCommit(`${p.name} duplicated`, () => { q = duplicatePreset(occ, p); if (mine) applyPreset(it, q); });
+    occCommit(`${p.name} ${mine ? 'saved as new' : 'duplicated'}`, () => {
+      q = duplicatePreset(occ, p);
+      if (!mine) return;
+      // Save as new: the copy keeps the array's spacing (its pitch as laid out), and is its alone
+      const pitch = (ax) => { const len = ax === 'x' ? it.box.bw : it.box.bh; return len > 0 ? layoutAxis(len, it.arr[ax]).pitch : it.arr[ax].sp; };
+      if (p.cat === 'light') q.spacing = +pitch('x').toFixed(3); else { q.spX = +pitch('x').toFixed(3); q.spY = +pitch('y').toFixed(3); }
+      applyPreset(it, q);
+    });
     occActive[p.cat] = q.id; occBarNames(); occLib.focus = { cat: p.cat, id: q.id }; occLibShow();
     if (mine) showInfo(current());
   },
-  onDelete: (id) => { const p = presetOf(occ, id); if (!p?.own) return; occCommit(`${p.name} deleted`, () => { occ.lib = occ.lib.filter((x) => x !== p); }); if (occActive[p.cat] === id) occActive[p.cat] = occ.lib.find((x) => x.cat === p.cat).id; occBarNames(); occLibShow(); },
+  onSave: (id) => { const m = /^new-(window|door)$/.exec(id); if (m) openSaveNew(m[1]); },
+  onDelete: (id) => {
+    if (asmItems().some((x) => x.id === id)) { applyEdit((tx) => removeConstruction(tx, id), `assembly ${id} removed`); occLib.focus = null; occLibShow(); return; }
+    const o = openTypeOf(id);
+    if (o) { if (!o.own || openUses(id)) return; OPEN_TYPES.splice(OPEN_TYPES.indexOf(o), 1); if (openActive[o.cat] === id) openActive[o.cat] = OPEN_TYPES.find((t) => t.cat === o.cat).id; occLibShow(); return; }
+    const p = presetOf(occ, id); if (!p?.own) return; occCommit(`${p.name} deleted`, () => { occ.lib = occ.lib.filter((x) => x !== p); }); if (occActive[p.cat] === id) occActive[p.cat] = occ.lib.find((x) => x.cat === p.cat).id; occBarNames(); occLibShow(); },
 });
 // the bars name the preset placed next
 function occBarNames() { $('light-pick').textContent = presetOf(occ, occActive.light)?.name || ''; $('furn-pick').textContent = presetOf(occ, occActive.furniture)?.name || ''; }
 // The library shown while it is open (the item being drawn lit, the selection's outlined); the ribbon's
 // Library pressed with it.
 function occLibShow() {
-  $('pop-lib').setAttribute('aria-pressed', String(occLibOpen));
+  for (const b of document.querySelectorAll('[data-lib]')) b.setAttribute('aria-pressed', String(!occLib.folded && occLib.tab === b.dataset.lib));
   if (!occLibOpen || (!massing && !model)) { occLib.hide(); return; }
   occLib.show();
 }
@@ -5123,7 +6339,16 @@ const occAtPx = (pe, x, y) => { const o3 = view.origin || [0, 0, 0], [u, v] = pe
 const occPxPerM = (pe) => { const a = pe.d.toPx(0, 0), b = pe.d.toPx(1, 0); return Math.hypot(b[0] - a[0], b[1] - a[1]); };
 // the plan's right and up as model directions
 const occAxes = (pe) => { const o = occAtPx(pe, 0, 0), r = occAtPx(pe, 100, 0), up = occAtPx(pe, 0, -100), n = (a) => { const L = Math.hypot(a[0], a[1]) || 1; return [a[0] / L, a[1] / L]; }; return [n([r[0] - o[0], r[1] - o[1]]), n([up[0] - o[0], up[1] - o[1]])]; };
-const PEOPLE_COLOR = '#C65D3B', LIGHT_COLOR = '#B8860B', FURN_COLOR = '#7A6A58';
+const PEOPLE_COLOR = '#C65D3B', LIGHT_COLOR = '#B8860B', FURN_COLOR = '#4A4A4A'; // furniture: outlines only
+// people themselves in plans (a crowd's boundary, and a zone with nothing showing, stay PEOPLE_COLOR)
+const FIGURE_COLOR = '#1FA39C', FIGURE_EDGE = '#10302D';
+// A person seen from above in a plan: torso and shoulders as a pill across the way they face, the head
+// a circle on it. at: the model point; yaw as in 3D (they face (-sin yaw, cos yaw)); seated: lighter.
+function occPersonSvg(pe, at, yaw, c, seated) {
+  const k = occPxPerM(pe), [x, y] = occPx(pe, at), f = occPx(pe, [at[0] - Math.sin(yaw), at[1] + Math.cos(yaw)]);
+  const deg = (Math.atan2(f[1] - y, f[0] - x) * 180) / Math.PI - 90, w = Math.max(6, 0.46 * k), d = Math.max(3, 0.24 * k), r = Math.max(1.8, 0.1 * k);
+  return `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) rotate(${deg.toFixed(0)})"><rect x="${(-w / 2).toFixed(1)}" y="${(-d / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${d.toFixed(1)}" rx="${(d / 2).toFixed(1)}" fill="${c}" fill-opacity="${seated ? 0.45 : 0.7}" stroke="${FIGURE_EDGE}" stroke-width="1"/><circle cx="0" cy="${(0.03 * k).toFixed(1)}" r="${r.toFixed(1)}" fill="${c}" stroke="${FIGURE_EDGE}" stroke-width="1"/></g>`;
+}
 const planEdits = new Set();
 let occLastPe = null, occPaste = null, occDrag = null;
 let occDims = null; // Edit dimensions: the name of the light or piece whose dimensions are being edited
@@ -5149,17 +6374,29 @@ function occArrayBuffer(pe, it) {
   try { rings = pc.union(...P.map((poly) => [poly])).flat().map((r) => r.slice(0, -1)); } catch { rings = P; }
   return occBufferLine(pe, insetLoops(rings, it.buffer, (p) => P.some((poly) => insidePoly(poly, p))));
 }
+// An array's boundary (one alone: its box): dotted while selected, with its buffer; orange while none
+// of it shows (moved out of its zone, or nothing fits), so it can be found and picked.
+function occBoundDrawn(pe, it, look, c) {
+  const S = it.confine?.shape, d = S ? loopsOf(S).map((L) => `M${L.map((q) => occPx(pe, q).map((v) => v.toFixed(1)).join(',')).join('L')}Z`).join('') : `M${occLightBox(it).map((q) => occPx(pe, q).map((v) => v.toFixed(1)).join(',')).join('L')}Z`;
+  if (look === 'sel') return `<path d="${d}" fill="none" stroke="var(--glass)" stroke-width="1.3" stroke-dasharray="2 3"/>` + (it.buffer > 0 && S ? occBufferLine(pe, insetLoops(loopsOf(S), it.buffer, (p) => insideShape(S, p))) : occArrayBuffer(pe, { ...it, confine: S ? null : it.confine }));
+  if (look !== 'ghost' && look !== 'hover' && !fittings(it).length) return `<path d="${d}" fill="none" stroke="${PEOPLE_COLOR}" stroke-width="1.4" stroke-dasharray="6 4" opacity="0.8"/>`;
+  return '';
+}
 function occItemDrawn(pe, it, look) {
   // look: 'sel' (selected), 'hover' (what a click would take: Tab steps through what is under the pointer), 'ghost' (a paste) or null
   const k = occPxPerM(pe), col = look === 'sel' || look === 'hover' ? 'var(--glass)' : look === 'ghost' ? '#7FA6A0' : null;
   let g = '';
   const pts = (P) => P.map((q) => q.map((v) => v.toFixed(1)).join(',')).join(' ');
   if (occKind(it) === 'crowd') {
-    // its boundary only while it is selected (or carried to a paste)
+    // its boundary while it is selected (or carried to a paste), and while nobody is in it at the hour
+    // shown, so it can still be found (in its own colour, not filled)
     const c = col || PEOPLE_COLOR, loops = loopsOf(it.shape).map((L) => L.map((q) => occPx(pe, q))), P = loops.flat();
-    if (look) g += `<path d="${loops.map((L) => `M${L.map((q) => q.map((v) => v.toFixed(1)).join(',')).join('L')}Z`).join('')}" fill="${c}" fill-opacity="0.08" fill-rule="evenodd" stroke="${c}" stroke-width="${look === 'sel' ? 1.8 : 1}" stroke-dasharray="6 4"/>`;
-    if (look === 'sel' && it.buffer > 0) g += occBufferLine(pe, insetLoops(loopsOf(it.shape), it.buffer, (p) => insideShape(it.shape, p)));
     const r = peopleOf(it), rad = Math.max(2.5, 0.22 * k);
+    const here = occPresent ? r.people.filter((_, i) => occPresent.has(`c${it.id}.${i}`)).length : r.fitted;
+    const d = loops.map((L) => `M${L.map((q) => q.map((v) => v.toFixed(1)).join(',')).join('L')}Z`).join('');
+    if (look) g += `<path d="${d}" fill="${c}" fill-opacity="0.08" fill-rule="evenodd" stroke="${c}" stroke-width="${look === 'sel' ? 1.8 : 1}" stroke-dasharray="6 4"/>`;
+    else if (!here) g += `<path d="${d}" fill="none" stroke="${c}" stroke-width="1.4" stroke-dasharray="6 4" opacity="0.8"/>`;
+    if (look === 'sel' && it.buffer > 0) g += occBufferLine(pe, insetLoops(loopsOf(it.shape), it.buffer, (p) => insideShape(it.shape, p)));
     for (const [i, p] of r.people.entries()) {
       if (look !== 'ghost' && occPresent && !occPresent.has(`c${it.id}.${i}`)) continue;
       const [x, y] = occPx(pe, [p.x, p.y]);
@@ -5167,21 +6404,19 @@ function occItemDrawn(pe, it, look) {
         const bx = x - Math.cos(p.yaw + Math.PI / 2) * rad * 1.1, by = y + Math.sin(p.yaw + Math.PI / 2) * rad * 1.1;
         g += `<rect x="${(bx - rad * 0.9).toFixed(1)}" y="${(by - rad * 0.9).toFixed(1)}" width="${(rad * 1.8).toFixed(1)}" height="${(rad * 1.8).toFixed(1)}" fill="none" stroke="${c}" stroke-width="0.8" opacity="0.6"/>`;
       }
-      g += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad.toFixed(1)}" fill="${c}" fill-opacity="${p.seated ? 0.35 : 0.8}" stroke="${c}" stroke-width="1"/>`;
+      g += occPersonSvg(pe, [p.x, p.y], p.yaw, col || FIGURE_COLOR, p.seated);
     }
     const top = P.reduce((m, q) => (q[1] < m[1] ? q : m), P[0]);
-    const here = occPresent ? r.people.filter((_, i) => occPresent.has(`c${it.id}.${i}`)).length : r.fitted;
     if (look === 'sel') g += svgLabel(top[0] + 4, top[1] - 6, occPresent ? `${here} of ${r.fitted} here now` : `${r.fitted}${r.fitted < it.count ? ` of ${it.count}` : ''} people`, { size: 9, fill: c, anchor: 'start' });
     return g;
   }
   if (occKind(it) === 'furn') {
     // a table's top, and a chair at each seat (a chair is its own seat)
     const c = col || FURN_COLOR, [ux, uy] = it.box.u, seats = seatsOf(it);
-    if (look === 'sel') g += occArrayBuffer(pe, it);
-    if (look === 'sel' && (it.box.bw || it.box.bh)) g += `<polygon points="${pts(occLightBox(it).map((q) => occPx(pe, q)))}" fill="none" stroke="${c}" stroke-width="1" stroke-dasharray="5 4" opacity="0.8"/>`;
+    g += occBoundDrawn(pe, it, look, c);
     for (const [fi, q] of fittings(it).entries()) {
       const at = (a, b) => occPx(pe, [q[0] + a * ux - b * uy, q[1] + a * uy + b * ux]), o = at(0, 0), ex = at(1, 0), ey = at(0, 1);
-      if (it.kind === 'table') g += `<polygon points="${pts([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => at((a * it.w) / 2, (b * it.d) / 2)))}" fill="${c}" fill-opacity="0.1" stroke="${c}" stroke-width="1.4"/>`;
+      if (it.kind === 'table') g += `<polygon points="${pts([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => at((a * it.w) / 2, (b * it.d) / 2)))}" fill="none" stroke="${c}" stroke-width="1.2"/>`;
       for (const s of seats) {
         const P = (x, y) => [o[0] + (ex[0] - o[0]) * x + (ey[0] - o[0]) * y, o[1] + (ex[1] - o[1]) * x + (ey[1] - o[1]) * y];
         const h = (it.kind === 'chair' ? it.w : 0.45) / 2, f = [Math.cos(s.a), Math.sin(s.a)], n = [-f[1], f[0]], B = (t, m) => P(s.x - f[0] * t + n[0] * m, s.y - f[1] * t + n[1] * m);
@@ -5192,24 +6427,23 @@ function occItemDrawn(pe, it, look) {
       // the people seated: everyone (Full), or those present by the schedule
       if (look !== 'ghost') seats.forEach((s, j) => {
         if (occPresent && !occPresent.has(`f${it.id}.${fi}.${j}`)) return;
-        const P = (x, y) => [o[0] + (ex[0] - o[0]) * x + (ey[0] - o[0]) * y, o[1] + (ex[1] - o[1]) * x + (ey[1] - o[1]) * y], m = P(s.x, s.y);
-        g += `<circle cx="${m[0].toFixed(1)}" cy="${m[1].toFixed(1)}" r="${Math.max(2.5, 0.22 * k).toFixed(1)}" fill="${PEOPLE_COLOR}" fill-opacity="0.35" stroke="${PEOPLE_COLOR}" stroke-width="1"/>`;
+        g += occPersonSvg(pe, [q[0] + s.x * ux - s.y * uy, q[1] + s.x * uy + s.y * ux], Math.atan2(uy, ux) + s.a - Math.PI / 2, FIGURE_COLOR, true);
       });
     }
     return g;
   }
   const c = col || LIGHT_COLOR, [ux, uy] = it.box.u;
-  // an array's box and buffer, only while it is selected
-  if (look === 'sel') g += occArrayBuffer(pe, it);
-  if (look === 'sel' && (it.box.bw || it.box.bh)) g += `<polygon points="${pts(occLightBox(it).map((q) => occPx(pe, q)))}" fill="none" stroke="${c}" stroke-width="1" stroke-dasharray="5 4" opacity="0.8"/>`;
-  for (const q of fittings(it)) {
+  g += occBoundDrawn(pe, it, look, c);
+  // how lit each is now (occLit): its fill; off, none
+  const lit = (i) => { const v = look === 'ghost' ? null : occLit?.get(`l${it.id}.${i}`); return v == null ? 0.12 : 0.02 + 0.3 * v; };
+  for (const [i, q] of fittings(it).entries()) {
     if (it.type === 'floor') {
       const [x, y] = occPx(pe, q), r = Math.max(4, (it.w / 2) * k);
-      g += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="none" stroke="${c}" stroke-width="1.4"/><line x1="${x - r}" y1="${y}" x2="${x + r}" y2="${y}" stroke="${c}"/><line x1="${x}" y1="${y - r}" x2="${x}" y2="${y + r}" stroke="${c}"/>`;
+      g += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="${c}" fill-opacity="${lit(i).toFixed(2)}" stroke="${c}" stroke-width="1.4"/><line x1="${x - r}" y1="${y}" x2="${x + r}" y2="${y}" stroke="${c}"/><line x1="${x}" y1="${y - r}" x2="${x}" y2="${y + r}" stroke="${c}"/>`;
       continue;
     }
     const hw = it.w / 2, hd = it.d / 2, C = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([a, b]) => occPx(pe, [q[0] + a * ux - b * uy, q[1] + a * uy + b * ux]));
-    g += `<polygon points="${pts(C)}" fill="${c}" fill-opacity="0.12" stroke="${c}" stroke-width="1.4"${it.type === 'suspended' ? ' stroke-dasharray="4 2"' : ''}/>`;
+    g += `<polygon points="${pts(C)}" fill="${c}" fill-opacity="${lit(i).toFixed(2)}" stroke="${c}" stroke-width="1.4"${it.type === 'suspended' ? ' stroke-dasharray="4 2"' : ''}/>`;
     if (it.type === 'ceiling') g += `<line x1="${C[0][0]}" y1="${C[0][1]}" x2="${C[2][0]}" y2="${C[2][1]}" stroke="${c}" stroke-width="0.9"/><line x1="${C[1][0]}" y1="${C[1][1]}" x2="${C[3][0]}" y2="${C[3][1]}" stroke="${c}" stroke-width="0.9"/>`;
   }
   return g;
@@ -5226,20 +6460,27 @@ function occGrips(pe, it) {
   const grips = [];
   let g = '';
   const mark = (p, key) => { grips.push({ key, p }); g += gripMark(p[0], p[1]); };
-  const crowd = occKind(it) === 'crowd';
-  if (crowd) {
-    const sh = it.shape;
-    if (sh.kind === 'poly') sh.pts.forEach((q, i) => mark(occPx(pe, q), `v${i}`));
-    else if (sh.kind === 'region') sh.loops.forEach((L, l) => L.forEach((q, i) => mark(occPx(pe, q), `r${l}.${i}`)));
-    else {
-      const [ux, uy] = sh.u, at = (a, b) => occPx(pe, [sh.c[0] + a * ux - b * uy, sh.c[1] + a * uy + b * ux]);
-      for (const [a, b, key] of [[1, 0, 'e+u'], [-1, 0, 'e-u'], [0, 1, 'e+v'], [0, -1, 'e-v']]) mark(at(a * sh.hw, b * sh.hh), key);
-      if (sh.kind === 'rect') for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) mark(at(a * sh.hw, b * sh.hh), `c${a}${b}`);
-    }
-  } else if (occDims === occNameOf(it)) { const dm = occDimGrips(pe, it, grips, mark); g += dm; return { grips, g }; }
-  else { const br = occBrackets(pe, it, grips, mark); g += br + occTotals(pe, it); }
+  const crowd = occKind(it) === 'crowd', S = crowd ? it.shape : it.confine?.shape;
+  if (!crowd && occDims === occNameOf(it)) { const dm = occDimGrips(pe, it, grips, mark); g += dm; return { grips, g }; }
+  // the boundary's own grips (an array's members follow it); then an array's brackets, its number and
+  // spacing on them (their ends are the boundary's: no grips of their own where it has one)
+  if (S) occShapeGrips(pe, S, grips, mark);
+  if (!crowd) g += occBrackets(pe, it, grips, mark, !!S) + occTotals(pe, it);
   g += occGumball(pe, it, grips).g;
   return { grips, g };
+}
+// A boundary's grips: a rectangle's corners and edges, an ellipse's four (its width and height), an
+// outline's corners and the middle of each edge (dragged: the edge pushed or pulled square to itself).
+function occShapeGrips(pe, sh, grips, mark) {
+  if (sh.kind === 'poly') {
+    sh.pts.forEach((q, i) => mark(occPx(pe, q), `v${i}`));
+    sh.pts.forEach((q, i) => { const b = sh.pts[(i + 1) % sh.pts.length]; mark(occPx(pe, [(q[0] + b[0]) / 2, (q[1] + b[1]) / 2]), `s${i}`); });
+  } else if (sh.kind === 'region') sh.loops.forEach((L, l) => L.forEach((q, i) => mark(occPx(pe, q), `r${l}.${i}`)));
+  else {
+    const [ux, uy] = sh.u, at = (a, b) => occPx(pe, [sh.c[0] + a * ux - b * uy, sh.c[1] + a * uy + b * ux]);
+    for (const [a, b, key] of [[1, 0, 'e+u'], [-1, 0, 'e-u'], [0, 1, 'e+v'], [0, -1, 'e-v']]) mark(at(a * sh.hw, b * sh.hh), key);
+    if (sh.kind === 'rect') for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) mark(at(a * sh.hw, b * sh.hh), `c${a}${b}`);
+  }
 }
 // Edit dimensions (a light's or piece's pop-up): its first member outlined, a grip at the middle of each
 // edge (dragged: that size, the member kept centred) and its width and depth beside it to click and type.
@@ -5296,7 +6537,7 @@ function occGumball(pe, it, grips) {
 }
 // A light array's brackets, one each way, outside its box, with a length grip at each end and, where
 // the two meet beyond the box's corner, a grip for both lengths at once.
-function occBrackets(pe, it, grips, mark) {
+function occBrackets(pe, it, grips, mark, bounded = false) {
   const { c, u, bw, bh } = it.box, v = [-u[1], u[0]], col = 'var(--glass)', outs = {}, ends = {};
   let g = '';
   for (const [ax, along, across, len, wide] of [['x', u, v, bw, bh], ['y', v, u, bh, bw]]) {
@@ -5314,7 +6555,7 @@ function occBrackets(pe, it, grips, mark) {
     outs[ax] = out; ends[ax] = e1;
     if (len > 0) g += svgLine(e0[0], e0[1], e1[0], e1[1], { stroke: col, w: 1.2, dash: '2 3' });
     B.forEach((p, i) => { const t = i === 0 || i === B.length - 1 ? 6 : 3.5; g += svgLine(p[0] - out[0] * t, p[1] - out[1] * t, p[0] + out[0] * t, p[1] + out[1] * t, { stroke: col }); });
-    if (len > 0) { mark(e0, `end:${ax}:-1`); mark(e1, `end:${ax}:1`); }
+    if (len > 0 && !bounded) { mark(e0, `end:${ax}:-1`); mark(e1, `end:${ax}:1`); }
     // its number and spacing, beyond the line's middle
     const m = off([(e0[0] + e1[0]) / 2, (e0[1] + e1[1]) / 2], 12), many = `${L.n} ${occWord(it, L.n)}`, at = `@ ${Math.round(L.pitch * 1000)} mm`;
     const fig = (text, x, y, anchor, key) => {
@@ -5322,10 +6563,17 @@ function occBrackets(pe, it, grips, mark) {
       const w = text.length * 5.6 + 6, x0 = anchor === 'end' ? x - w : anchor === 'start' ? x - 3 : x - w / 2;
       grips.push({ key, box: [x0 - 3, y - 12, x0 + w + 3, y + 5] });
     };
-    fig(many, m[0] - 3, m[1] + 3, len > 0 && L.n > 1 ? 'end' : 'middle', `${ax}.n`);
-    if (L.n > 1) fig(at, m[0] + 3, m[1] + 3, 'start', `${ax}.sp`);
+    if (Math.abs(out[0]) > Math.abs(out[1])) {
+      // a bracket running up the sheet: its figures beyond it, one over the other, clear of the edge's grip
+      const anchor = out[0] > 0 ? 'start' : 'end';
+      fig(many, m[0], m[1] + (L.n > 1 ? -2 : 3), anchor, `${ax}.n`);
+      if (L.n > 1) fig(at, m[0], m[1] + 10, anchor, `${ax}.sp`);
+    } else {
+      fig(many, m[0] - 3, m[1] + 3, len > 0 && L.n > 1 ? 'end' : 'middle', `${ax}.n`);
+      if (L.n > 1) fig(at, m[0] + 3, m[1] + 3, 'start', `${ax}.sp`);
+    }
   }
-  if (bw > 0 && bh > 0) {
+  if (bw > 0 && bh > 0 && !bounded) {
     // the corner the brackets meet at: each bracket's line carried on to it
     const k = occPx(pe, [c[0] + (bw / 2) * u[0] + (bh / 2) * v[0], c[1] + (bw / 2) * u[1] + (bh / 2) * v[1]]);
     const C = [k[0] + (outs.x[0] + outs.y[0]) * 18, k[1] + (outs.x[1] + outs.y[1]) * 18];
@@ -5349,11 +6597,12 @@ function occTotals(pe, it) {
   // the zone holding most of its members
   const fl = floorsAt(model, it.z), count = {};
   for (const q of F) { const z = fl.find((f) => insidePoly(f.poly, q))?.zone; if (z) count[z] = (count[z] || 0) + 1; }
-  const zone = Object.entries(count).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const zone = (furn && it.zone) || Object.entries(count).sort((a, b) => b[1] - a[1])[0]?.[0];
   let tgt = '';
   if (zone) {
-    const m = occMeasuredNow()[zone] || {}, t = furn ? occTargetPeople(zone) : occTargetLights(zone);
-    if (t != null) tgt = furn ? `${zone} target: ${m.people || 0} / ${fmt(t, 1)} people` : `${zone} target: ${fmt(m.lights || 0, 0)} / ${fmt(t, 0)} W`;
+    // furniture: its parent zone's places drawn against its Max (Typical where none is set)
+    const m = occMeasuredNow()[zone] || {}, t = furn ? occMaxPeople(zone) ?? occTargetPeople(zone) : occTargetLights(zone);
+    if (t != null) tgt = furn ? `${zone}: ${m.people || 0} places · max ${fmt(t, 0)}` : `${zone}: ${fmt(m.lights || 0, 0)} of ${fmt(t, 0)} W typical`;
   }
   return svgLabel(x, y - (tgt ? 14 : 0), total, { size: 9, fill: 'var(--ink)', bg: 0.94 }) + (tgt ? svgLabel(x, y, tgt, { size: 9, fill: 'var(--ink2)', bg: 0.94 }) : '');
 }
@@ -5374,8 +6623,12 @@ function occDrawnIn(pe, sel) {
   const L = pe.ctx.level();
   if (!Number.isInteger(L)) return '';
   let g = '';
-  const selIt = occFind(sel);
-  for (const it of [...occ.crowds, ...occ.furniture, ...occ.lights]) if (it.level === L && occShownIn(pe, it)) g += occItemDrawn(pe, it, it === selIt ? 'sel' : null);
+  const selIt = occFind(sel), ed = occEdited();
+  for (const it of [...occ.crowds, ...occ.furniture, ...occ.lights]) {
+    if (it.level !== L || !occShownIn(pe, it)) continue;
+    const d = occItemDrawn(pe, it, it === selIt ? 'sel' : null);
+    g += it === ed ? `<g opacity="0.25">${d}</g>` : d; // its boundary being edited: faint, the preview over it
+  }
   if (occPaste?.pe === pe && occPaste.at) for (const it of occPasteItems(pe)) g += occItemDrawn(pe, it, 'ghost');
   pe.occGrips = null;
   if (occDims && occDims !== sel) occDims = null;
@@ -5418,7 +6671,7 @@ function occMembersAt(L, q, pe = null) {
 // anywhere within its box or boundary.
 function occAllAt(pe, e) {
   const L = pe.ctx.level();
-  if (!Number.isInteger(L)) return [];
+  if (!Number.isInteger(L) || occZonePick) return [];
   const q = occAtPx(pe, ...pe.px(e)), out = [], seen = new Set();
   const pick = (it) => { const name = occNameOf(it); if (!seen.has(name)) { seen.add(name); out.push({ kind: occKind(it), name, item: { name } }); } };
   for (const m of occMembersAt(L, q, pe)) pick(m.it);
@@ -5426,6 +6679,11 @@ function occAllAt(pe, e) {
   const sel = occFind(selected);
   if (sel && sel.level === L && occShownIn(pe, sel)) {
     if (occKind(sel) === 'crowd' ? insideShape(sel.shape, q) : (sel.box.bw || sel.box.bh) && insidePoly(occLightBox(sel), q)) pick(sel);
+  }
+  // one with nothing showing (its outline drawn instead): inside it
+  if (!pe.d.rcp) {
+    for (const c of occ.crowds) if (c.level === L && occShownIn(pe, c) && !occShowing(c) && insideShape(c.shape, q)) pick(c);
+    for (const F of [...occ.furniture, ...occ.lights]) if (F.level === L && occShownIn(pe, F) && !fittings(F).length && (F.confine?.shape ? insideShape(F.confine.shape, q) : insidePoly(occLightBox(F), q))) pick(F);
   }
   return out;
 }
@@ -5447,6 +6705,31 @@ function occAt(pe, e) {
   for (const c of occ.crowds) if (c.level === L && peopleOf(c).people.some((p) => Math.hypot(p.x - q[0], p.y - q[1]) < r)) return pick(c);
   return null;
 }
+// Choosing an array's or crowd's parent zone in a view: Pick in its pop-up, then the zone clicked in a
+// plan or in 3D (a zone, or a surface or opening of one) becomes it, one undo step; Esc, or a click on
+// nothing, stops. While choosing, a plan picks zones under arrays, not the arrays.
+function occZonePickStart(name) {
+  occZonePick = name ? { name } : null;
+  document.body.classList.toggle('zonepick', !!occZonePick);
+  showInfo(current());
+}
+// a pick while choosing: true when taken (showInfo goes no further)
+function occZonePicked(found) {
+  if (!occZonePick) return false;
+  const name = occZonePick.name, it = occFind(name), m = model;
+  const z = !found ? null : found.kind === 'zone' ? found.item.name : found.item?.zone ?? m?.surfaces[found.item?.surface || found.item?.parent]?.zone ?? null;
+  if (found && !z) return false;
+  occZonePickStart(null);
+  if (it && z) {
+    if (!occFloors(it.z).some((f) => f.zone === z)) popMessage(`${z} has no floor on this one's level`);
+    else if (it.zone !== z) occCommit(`${{ crowd: 'people', light: 'light', furn: 'furniture' }[occKind(it)]} moved to zone ${z}`, () => { it.zone = z; });
+  }
+  queueMicrotask(() => selectNames([name]));
+  return true;
+}
+addEventListener('keydown', (e) => { if (occZonePick && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); occZonePickStart(null); } }, true);
+// a crowd's people shown now (by the schedule, or all of them)
+const occShowing = (c) => (occPresent ? peopleOf(c).people.some((_, i) => occPresent.has(`c${c.id}.${i}`)) : peopleOf(c).fitted > 0);
 // A press in a plan: placing a paste, a grip of the one selected, or a light's fitting (selected, and
 // dragged: the array's spacing, as a window of an array sets its pitch). True when taken, so the plan
 // does not begin a box selection.
@@ -5516,15 +6799,42 @@ function occDown(pe, e) {
 }
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const snap = (v, s = 0.05) => Math.round(v / s) * s;
-// Moved or turned: a crowd's boundary; an array's box, as it is (its members neither re-laid nor added):
-// laid in a drawn boundary, the boundary stays (Edit boundary moves that) and only the members still
-// within it are kept, so a row or column moved over its edge is cut off.
+// An array laid in a boundary: its box the boundary's extent along its main directions (occupancy.js
+// boxIn), worked out again whenever the boundary changes, so its members fill it. One alone (no
+// boundary) keeps its own.
+function occFit(it) {
+  const S = it.confine?.shape;
+  if (!S) return;
+  const b = boxIn(S);
+  it.box = { c: b.c, u: b.u, bw: b.bw, bh: b.bh };
+}
+// An array (or one alone) given another preset of its kind: its figures the preset's, its spacing the
+// preset's (both ways; a light's one spacing), laid in its boundary again. Set out by number, it keeps
+// its number.
+function occSwap(it, p) {
+  applyPreset(it, p);
+  const sx = p.cat === 'light' ? p.spacing ?? 1.8 : p.spX ?? p.w, sy = p.cat === 'light' ? p.spacing ?? 1.8 : p.spY ?? p.d;
+  it.arr = { x: { ...it.arr.x, sp: sx }, y: { ...it.arr.y, sp: sy } };
+  if (p.cat === 'light') it.ceiling = occCeiling(it.level, it.box.c);
+  occFit(it);
+}
+// One alone made an array of n along: a rectangle round them (n cells of its spacing along, one of its
+// spacing across), held at its middle, the array laid in it.
+function occMakeArray(it, n) {
+  const sp = it.arr.x.sp, spy = it.arr.y.sp, u = it.box.u;
+  it.confine = { shape: { kind: 'rect', c: [...it.box.c], u: [...u], hw: (n * sp) / 2, hh: spy / 2 } };
+  it.arr = { x: { ...it.arr.x, by: 'spacing', n, sp, just: 'centre' }, y: { ...it.arr.y, by: 'spacing', n: 1, sp: spy, just: 'centre' } };
+  occFit(it);
+}
+// Moved or turned: a crowd's boundary; an array's boundary and the array in it (one alone: its box).
 const occMoved = (it, m) => {
   if (occKind(it) === 'crowd') { it.shape = moveShape(it.shape, m); return; }
+  if (it.confine?.shape) { it.confine = { ...it.confine, shape: moveShape(it.confine.shape, m) }; occFit(it); return; }
   it.box = { ...it.box, c: [it.box.c[0] + m[0], it.box.c[1] + m[1]] };
 };
 function occTurned(it, a, O) {
   if (occKind(it) === 'crowd') { it.shape = turnShape(it.shape, a, O); return; }
+  if (it.confine?.shape) { it.confine = { ...it.confine, shape: turnShape(it.confine.shape, a, O) }; occFit(it); return; }
   const c = Math.cos(a), s = Math.sin(a), b = it.box, T = (p) => [O[0] + (p[0] - O[0]) * c - (p[1] - O[1]) * s, O[1] + (p[0] - O[0]) * s + (p[1] - O[1]) * c];
   it.box = { ...b, c: T(b.c), u: [b.u[0] * c - b.u[1] * s, b.u[0] * s + b.u[1] * c] };
 }
@@ -5571,18 +6881,81 @@ function occDragTo(dr, q, d, ev) {
     occTurned(it, Math.round((a1 - a0) / step) * step, dr.O);
     return;
   }
-  if (!crowd) { occDragLight(dr, d, ev); return; }
-  const sh0 = start.shape;
-  if (key[0] === 'v') { const i = Number(key.slice(1)); it.shape = { ...sh0, pts: sh0.pts.map((p, k) => (k === i ? [p[0] + snap(d[0]), p[1] + snap(d[1])] : p)) }; return; }
+  const sh0 = crowd ? start.shape : start.confine?.shape;
+  if (!crowd && !(sh0 && OCC_SHAPE_KEY.test(key))) { occDragLight(dr, d, ev); return; }
+  const sn = occGripSnap(dr, sh0, key, d);
+  const sh = occShapeDragged(sh0, key, sn.d, sn.ex);
+  if (!sh) return;
+  if (crowd) it.shape = sh;
+  else { it.confine = { ...start.confine, shape: sh }; occFit(it); }
+}
+const OCC_SHAPE_KEY = /^(v\d+|s\d+|r\d+\.\d+|e[+-][uv]|c-?1-?1)$/;
+// A boundary's grip dragged near a wall of its level (a face as the plan draws it, within 8 px on the
+// sheet): the side it moves put on that wall's line (walls parallel to it, along its length or within
+// 1 m of it), a corner on a wall's line each way, an outline's corner as Draw wall's ends snap (snap.js).
+// { d: the drag with the snapped parts exact, ex: { u, v, s, p }: which are (the others go in 50 mm steps) }.
+function occGripSnap(dr, sh0, key, d) {
+  const L = dr.it.level, edges = Number.isInteger(L) ? tools.wallEdges?.(L) || [] : [];
+  if (!edges.length) return { d, ex: {} };
+  const tol = 8 / (occPxPerM(dr.pe) || 1);
+  // the offset along n (unit) of the wall face nearest t, of those parallel to a line through p0 along
+  // a, overlapping its span [s0, s1] along a (or within 1 m)
+  const onWall = (p0, a, n, t, s0, s1) => {
+    let best = null;
+    for (const [p, q] of edges) {
+      const e = [q[0] - p[0], q[1] - p[1]], le = Math.hypot(e[0], e[1]);
+      if (le < 1e-6 || Math.abs(dot(e, n)) / le > 0.02) continue;
+      const o = dot([p[0] - p0[0], p[1] - p0[1]], n), ea = dot([p[0] - p0[0], p[1] - p0[1]], a), eb = dot([q[0] - p0[0], q[1] - p0[1]], a);
+      if (Math.max(ea, eb) < s0 - 1 || Math.min(ea, eb) > s1 + 1) continue;
+      if (Math.abs(o - t) < tol && (best === null || Math.abs(o - t) < Math.abs(best - t))) best = o;
+    }
+    return best;
+  };
+  const vtx = /^v(\d+)$/.exec(key), rc = /^r(\d+)\.(\d+)$/.exec(key);
+  if (vtx || rc) {
+    const p0 = vtx ? sh0.pts[Number(vtx[1])] : sh0.loops[Number(rc[1])][Number(rc[2])];
+    const px = (p) => occPx(dr.pe, p), dist = (p, q) => { const A = px(p), B = px(q); return Math.hypot(A[0] - B[0], A[1] - B[1]); };
+    const r = snapTo(edges, [p0[0] + d[0], p0[1] + d[1]], false, null, dist, { axes: occAxes(dr.pe), alignTo: [] });
+    return r.kind ? { d: [r.p[0] - p0[0], r.p[1] - p0[1]], ex: { p: true } } : { d, ex: {} };
+  }
+  const sv = /^s(\d+)$/.exec(key);
+  if (sv) {
+    const i = Number(sv[1]), n = sh0.pts.length, a = sh0.pts[i], b = sh0.pts[(i + 1) % n], Lb = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (!(Lb > 1e-9)) return { d, ex: {} };
+    const al = [(b[0] - a[0]) / Lb, (b[1] - a[1]) / Lb], nv = [-al[1], al[0]], o = onWall(a, al, nv, dot(d, nv), 0, Lb);
+    return o === null ? { d, ex: {} } : { d: [o * nv[0], o * nv[1]], ex: { s: true } };
+  }
+  if (!sh0.u) return { d, ex: {} };
+  const u = sh0.u, v = [-u[1], u[0]], corner = /^c(-?1)(-?1)$/.exec(key);
+  let sx = 0, sy = 0;
+  if (corner) { sx = Number(corner[1]); sy = Number(corner[2]); }
+  else if (key[0] === 'e') { if (key.endsWith('u')) sx = key[1] === '+' ? 1 : -1; else sy = key[1] === '+' ? 1 : -1; }
+  let du = dot(d, u), dv = dot(d, v);
+  const ex = {};
+  if (sx) { const p0 = [sh0.c[0] + sx * sh0.hw * u[0], sh0.c[1] + sx * sh0.hw * u[1]], o = onWall(p0, v, u, du, -sh0.hh, sh0.hh); if (o !== null) { du = o; ex.u = true; } }
+  if (sy) { const p0 = [sh0.c[0] + sy * sh0.hh * v[0], sh0.c[1] + sy * sh0.hh * v[1]], o = onWall(p0, u, v, dv, -sh0.hw, sh0.hw); if (o !== null) { dv = o; ex.v = true; } }
+  return { d: [du * u[0] + dv * v[0], du * u[1] + dv * v[1]], ex };
+}
+// A boundary as one of its grips dragged by d (model) makes it: a corner moved, an outline's edge
+// pushed or pulled square to itself, a rectangle's or ellipse's side or corner (the other side held).
+// ex: the parts of d put on a wall (occGripSnap), kept as they are; the rest in 50 mm steps.
+function occShapeDragged(sh0, key, d, ex = {}) {
+  const sp = (x) => (ex.p ? x : snap(x));
+  if (key[0] === 'v') { const i = Number(key.slice(1)); return { ...sh0, pts: sh0.pts.map((p, k) => (k === i ? [p[0] + sp(d[0]), p[1] + sp(d[1])] : p)) }; }
+  if (key[0] === 's') {
+    const i = Number(key.slice(1)), n = sh0.pts.length, a = sh0.pts[i], b = sh0.pts[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (!(L > 1e-9)) return null;
+    const nv = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L], t = ex.s ? dot(d, nv) : snap(dot(d, nv));
+    return { ...sh0, pts: sh0.pts.map((p, k) => (k === i || k === (i + 1) % n ? [p[0] + t * nv[0], p[1] + t * nv[1]] : p)) };
+  }
   const rc = /^r(\d+)\.(\d+)$/.exec(key);
   if (rc) {
     // a corner of a region: it and any corner of another loop at the same place
     const at = sh0.loops[Number(rc[1])][Number(rc[2])];
-    const mv = (p) => (Math.hypot(p[0] - at[0], p[1] - at[1]) < 1e-6 ? [p[0] + snap(d[0]), p[1] + snap(d[1])] : p);
-    it.shape = { ...sh0, loops: sh0.loops.map((L) => L.map(mv)), ...(sh0.segs && { segs: sh0.segs.map((s) => s.map(mv)) }) };
-    return;
+    const mv = (p) => (Math.hypot(p[0] - at[0], p[1] - at[1]) < 1e-6 ? [p[0] + sp(d[0]), p[1] + sp(d[1])] : p);
+    return { ...sh0, loops: sh0.loops.map((L) => L.map(mv)), ...(sh0.segs && { segs: sh0.segs.map((s) => s.map(mv)) }) };
   }
-  const u = sh0.u, v = [-u[1], u[0]], du = snap(dot(d, u)), dv = snap(dot(d, v));
+  const u = sh0.u, v = [-u[1], u[0]], du = ex.u ? dot(d, u) : snap(dot(d, u)), dv = ex.v ? dot(d, v) : snap(dot(d, v));
   // an edge or a corner: that side moves, the other stays
   let sx = 0, sy = 0;
   const corner = /^c(-?1)(-?1)$/.exec(key);
@@ -5598,8 +6971,9 @@ function occDragTo(dr, q, d, ev) {
     };
     if (sx) grow('hw', sx, du, u);
     if (sy) grow('hh', sy, dv, v);
-    it.shape = n;
+    return n;
   }
+  return null;
 }
 
 // A light array's box made a length along one way, held at a side: start (-1, its start kept), end (1)
@@ -5651,6 +7025,13 @@ function occDragLight(dr, d, ev) {
   const fig = /^([xy])\.(n|sp)$/.exec(key);
   if (!fig) return;
   const ax = fig[1], a0 = start.arr[ax], len0 = ax === 'x' ? b0.bw : b0.bh, L0 = layoutAxis(len0, a0), along = ax === 'x' ? u : v, t = dot(d, along);
+  if (start.confine?.shape || !(b0.bw || b0.bh)) {
+    // laid in a boundary (or one alone, made an array round it): the number or the spacing set, the
+    // boundary as it is
+    if (fig[2] === 'n') occSetFigure(it, ax, 'n', Math.max(1, Math.round(L0.n + t / L0.pitch)));
+    else occSetFigure(it, ax, 'sp', Math.max(300, snap(L0.pitch + t / Math.max(1, L0.n - 1)) * 1000));
+    return;
+  }
   if (fig[2] === 'n') {
     const n = Math.max(1, Math.round(L0.n + t / L0.pitch));
     it.arr = { ...start.arr, [ax]: { ...a0, n, sp: a0.by === 'spacing' ? a0.sp : L0.pitch } };
@@ -5671,6 +7052,14 @@ function occTypeFigure(pe, e, it, key) {
   });
 }
 function occSetFigure(it, ax, what, x) {
+  // one alone given a number: an array of that many along, in a rectangle round them
+  if (!(it.box.bw || it.box.bh) && !it.confine?.shape) { if (what === 'n' && Math.round(x) > 1) occMakeArray(it, Math.min(60, Math.round(x))); return; }
+  if (it.confine?.shape) {
+    // in a boundary: the number spread over it, or as many as fit at the spacing
+    occSetBy(it, what === 'n' ? 'number' : 'spacing');
+    it.arr[ax] = what === 'n' ? { ...it.arr[ax], n: Math.max(1, Math.min(60, Math.round(x))) } : { ...it.arr[ax], sp: Math.max(0.3, x / 1000) };
+    return;
+  }
   const len = ax === 'x' ? it.box.bw : it.box.bh, L = layoutAxis(len, it.arr[ax]);
   occSetBy(it, what === 'n' ? 'number' : 'spacing');
   const a = it.arr[ax];
@@ -5710,6 +7099,8 @@ function occShifted(src, d, level) {
     if (it.confine?.shape) it.confine.shape = moveShape(it.confine.shape, d);
     else if (it.confine && (d[0] || d[1] || level !== src.level)) delete it.confine;
   }
+  // its parent zone: where it lands (a crowd or furniture)
+  if (('shape' in it || 'seats' in it) && (d[0] || d[1] || level !== src.level)) it.zone = occParentZone(it);
   return it;
 }
 function occPasteItems(pe) {
@@ -5744,6 +7135,21 @@ addEventListener('pointermove', (e) => {
 });
 
 // ----- the pop-up -----
+// The arrays (furniture and crowds) a zone's people fill, on a level
+const occFillArrays = (zone, level) => [...occ.crowds, ...occ.furniture].filter((x) => x.zone === zone && x.level === level);
+const occPriorityOf = (it) => it.priority ?? (occKind(it) === 'crowd' ? 2 : 1);
+// Its parent zone (the zones on its level to choose from) and its fill priority there (1 to the number
+// of arrays in that zone): rows for a crowd's or a piece of furniture's pop-up.
+function occZoneRows(it) {
+  const pr = occPriorityOf(it), picking = occZonePick?.name === occNameOf(it);
+  const n = Math.max(1, it.zone ? occFillArrays(it.zone, it.level).length : 1, pr);
+  const zTip = `The zone it belongs to: it is kept within that zone's floor (any ${occKind(it) === 'crowd' ? 'people' : 'pieces'} over its edge are left out), and that zone's people fill it. Drawn, it takes the zone under it; Pick, then click a zone in a plan or in 3D to change it.`;
+  const pTip = "Fill priority among the arrays in its zone: 1 fills first. Arrays at the same priority fill together, each equally full; the next priority takes people only once they are full.";
+  return [
+    `<span class="popkv"><span class="tipped" title="${esc(zTip)}">Zone</span><span class="popv"><span>${esc(it.zone || 'none')}</span> <button type="button" class="pbtn" data-occ-act="pickzone" data-name="${esc(occNameOf(it))}" aria-pressed="${picking}" title="${picking ? 'Click a zone in a plan or in 3D (Esc to stop)' : 'Choose its zone by clicking one in a plan or in 3D'}">${picking ? 'Picking…' : 'Pick'}</button></span></span>`,
+    `<span class="popkv"><span class="tipped" title="${esc(pTip)}">Priority</span><span class="popv"><select class="popsel" data-occ="priority" data-id="${it.id}">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${i + 1 === pr ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></span></span>`,
+  ];
+}
 function occRows(kind, name) {
   const it = occFind(name);
   if (!it) return { title: kind === 'crowd' ? 'People' : kind === 'furn' ? 'Furniture' : 'Light', rows: [] };
@@ -5752,14 +7158,15 @@ function occRows(kind, name) {
   const draft = '<span class="muted" title="What is drawn in a zone is its measured load: a rerun or an export gives EnergyPlus that, in place of the zone settings. The room air does not place it yet (its heat is spread through the room).">Counted for EnergyPlus; not yet placed in the room air</span>';
   const del = `<button type="button" class="pbtn danger" data-occ-act="del" data-kind="${kind}" data-id="${it.id}" title="Take ${kind === 'crowd' ? 'these people' : kind === 'furn' ? 'this furniture' : 'this light'} out (Delete); Ctrl+Z puts ${kind === 'crowd' ? 'them' : 'it'} back">Delete</button>`;
   if (kind === 'crowd') {
-    const r = peopleOf(it), w = wattsOf(it.activity);
+    const r = peopleOf(it), az = it.zone || r.people.find((p) => p.zone)?.zone, ar = az && occActRec(az), w = (az && occActNow(az)) ?? wattsOf(it.activity);
     return {
       title: `People · ${r.fitted}`,
       rows: [
         `<span class="popkv"><span class="tipped" title="How many people within the boundary: drag the number left or right, or type it. They keep 600 mm from walls and 0.65 m (standing) or 0.85 m (seated) from each other; those that do not fit are left out.">People</span><span class="popv"><input class="popnum short scrubnum" data-occ="count" data-id="${it.id}" data-min="1" data-max="500" data-per="0.25" value="${it.count}" title="Drag left or right, or type">${r.fitted < it.count ? ` <span class="warn" title="The boundary holds no more at these spacings">${r.fitted} fit</span>` : ''}</span></span>`,
         `<span class="popkv"><span class="tipped" title="Seated on chairs, standing, or about half of each">Posture</span><span class="popv"><select class="popsel" data-occ="posture" data-id="${it.id}">${opt([['seated', 'Seated'], ['standing', 'Standing'], ['mixed', 'Mixed']], it.posture)}</select></span></span>`,
-        `<span class="popkv"><span class="tipped" title="What they are doing: its metabolic rate (ASHRAE 55-2010 Addendum g, Table 5.2.1.2), 1 met = 58.2 W/m² of skin, an adult 1.8 m²">Activity</span><span class="popv"><select class="popsel" data-occ="activity" data-id="${it.id}">${opt(Object.entries(ACTIVITIES).map(([k, a]) => [k, `${a.label} · ${a.met} met`]), it.activity)}</select></span></span>`,
+        `<span class="popkv"><span class="tipped" title="What they are doing is their zone's: its Activity, in its pop-up (Min, Typical and Max on a schedule)">Activity</span><span class="popv">${ar ? esc(`${ACTIVITIES[ar.typ].label} · ${ACTIVITIES[ar.typ].met} met`) : az ? "The model's" : 'No zone'}${az ? ` <span class="muted">(${esc(az)})</span>` : ''}</span></span>`,
         `<span class="popkv"><span class="tipped" title="How far in from the boundary they are kept (beyond the 600 mm they keep from walls): drag the figure left or right, or type it. It holds them in; none are taken away while they fit.">Buffer</span><span class="popv"><input class="popnum short scrubnum" data-occ="buffer" data-id="${it.id}" data-min="0" data-max="5000" data-per="10" value="${Math.round((it.buffer || 0) * 1000)}" title="Drag left or right, or type (mm)"> mm</span></span>`,
+        ...occZoneRows(it),
         `<span class="popkv"><span class="tipped" title="The scatter's variation: another number, another arrangement of the same people (the same number always gives the same one)">Seed</span><span class="popv">${num('seed', it.seed, '', 'Seed')} <button type="button" class="pbtn" data-occ-act="reshuffle" data-id="${it.id}" title="Another seed, at random">Shuffle</button></span></span>`,
         `<span title="Each person's heat at this activity, and the crowd's">${fmt(w, 0)} W each · ${fmt((w * r.fitted) / 1000, 2)} kW in all</span>`,
         ...occItemZones(it),
@@ -5778,18 +7185,24 @@ function occRows(kind, name) {
 
   // its preset, sizes, wattage and seats are the library's (the sidebar beside it); here only the
   // array's own: its set out, justification, boundary and buffer
-  const bound = it.confine?.shape ? 'Drawn' : it.confine?.zones?.length ? esc(it.confine.zones.join(', ')) : 'None';
+  const bound = { rect: 'Rectangle', ellipse: 'Ellipse', poly: 'Outline', region: 'Outline' }[it.confine?.shape?.kind] || (it.confine?.zones?.length ? esc(it.confine.zones.join(', ')) : 'Its box');
   // one placed alone: an Array switch; its set out, justification and boundary once it is an array
   const single = !(it.box.bw || it.box.bh);
   const rows = [
     `<span class="popkv"><span class="tipped" title="Make it an array of ${word} (three along at the preset's spacing to start, to drag out or renumber on its brackets), or one alone again">Array</span><span class="popv"><button type="button" class="pbtn" data-occ-act="array" data-name="${kind}:${it.id}" aria-pressed="${!single}">${single ? 'Off' : 'On'}</button></span></span>`,
   ];
   if (!single) rows.push(
-    `<span class="popkv"><span class="tipped" title="Set out both ways by Number (the count kept as the array's length changes) or by Spacing (the spacing kept). Switching keeps the layout: the count becomes the number, the spacing the spacing.">Set out</span><span class="popv">${segBtns('by', [['number', 'Number'], ['spacing', 'Spacing']], it.arr.x.by, 'Set out both ways by this')}</span></span>`,
+    `<span class="popkv"><span class="tipped" title="Set out both ways by Number (the count kept, spread over the boundary as it changes) or by Spacing (the spacing kept: as many as fit). Switching keeps the layout: the count becomes the number, the spacing the spacing.">Set out</span><span class="popv">${segBtns('by', [['number', 'Number'], ['spacing', 'Spacing']], it.arr.x.by, 'Set out both ways by this')}</span></span>`,
     arrRow('x', 'along'), arrRow('y', 'across'),
-    `<span class="popkv"><span class="tipped" title="The boundary the array is kept within: ${word} over its edge or within the buffer of it are left out. Edit boundary draws it (a rectangle, ellipse, lines, walls picked or zones), or draws it again from its lines; Clear frees the array of it.">Boundary</span><span class="popv">${bound} ${it.confine ? `<button type="button" class="pbtn" data-occ-act="unconfine" data-name="${kind}:${it.id}" title="Free of its boundary: the whole array">Clear</button> ` : ''}<button type="button" class="pbtn" data-occ-act="editab" data-name="${kind}:${it.id}" title="Draw its boundary, or again from its lines: Delete takes off the line under the pointer, draw or pick more, or take zones; Enter keeps it (the array laid along it again), Esc turns to selecting lines, Esc again leaves it as it was">Edit boundary</button></span></span>`,
+    `<span class="popkv"><span class="tipped" title="The boundary the array fills: laid along its main direction, as many ${word} as fit both ways at its spacing or number, those over its edge or within the buffer of it left out. Selected, its grips change it in the view; Edit boundary draws it again from its lines (delete some, draw or pick more).">Boundary</span><span class="popv">${bound} <button type="button" class="pbtn" data-occ-act="editab" data-name="${kind}:${it.id}" title="Draw its boundary, or again from its lines: Delete takes off the line under the pointer, draw or pick more, or take zones; Enter keeps it (the array laid along it again), Esc turns to selecting lines, Esc again leaves it as it was">Edit boundary</button></span></span>`,
     ...(it.confine ? [`<span class="popkv"><span class="tipped" title="How far in from the boundary each ${furn ? 'piece (with its chairs)' : 'fitting'} must lie to be kept: drag the figure left or right, or type it.">Buffer</span><span class="popv"><input class="popnum short scrubnum" data-occ="buffer" data-id="${it.id}" data-min="0" data-max="3000" data-per="10" value="${Math.round((it.buffer || 0) * 1000)}" title="Drag left or right, or type (mm)"> mm</span></span>`] : []),
   );
+  if (furn) rows.push(...occZoneRows(it));
+  else {
+    const pr = it.priority ?? 1, n = Math.max(3, occ.lights.filter((L) => L.z === it.z).length, pr);
+    const oTip = "On order among the lights in its zone: 1 comes on first, the next order only once it is fully on. With the zone's Dimming on, an order's arrays dim together; off, their fittings switch on one by one.";
+    rows.push(`<span class="popkv"><span class="tipped" title="${esc(oTip)}">On order</span><span class="popv"><select class="popsel" data-occ="priority" data-id="${it.id}" title="${esc(oTip)}">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${i + 1 === pr ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></span></span>`);
+  }
   rows.push(
     furn ? `<span>${n} ${occWord(it, n)} · ${n * seatsOf(it).length} seat${n * seatsOf(it).length === 1 ? '' : 's'}</span>` : `<span>${n} fitting${n === 1 ? '' : 's'} · ${fmt(it.watts * n, 0)} W in all</span>`,
     ...occItemZones(it),
@@ -5800,26 +7213,36 @@ function occRows(kind, name) {
 // A zone's people and lights as drawn, in its info.
 // Each zone's measured loads: what is drawn within its floor (occupancy.js measuredOf).
 const occMeasuredNow = () => measuredOf(occ, occPlacesNow(), (z) => floorsAt(model, z));
-// A zone's people and lights: its target (its settings), what is measured from the drawing (what a
-// rerun gives EnergyPlus) and what remains to place; where nothing is drawn, the target is used and
-// that is said. Lines for a pop-up.
+// A zone's people and lights, each a figure in a box. People: its Typical and Max (its settings), the
+// people there now (Typical, Max and the schedule at the hour shown; those beyond the places drawn not
+// placed) and the places drawn (seats and crowds' places; over Max flagged): drawing places people, it
+// does not change how many EnergyPlus is given. Lights: the target, what is drawn (what a rerun gives
+// EnergyPlus; none drawn: the target) and what remains. One block per load, for a pop-up.
 function occBudget(zone, m = occMeasuredNow()[zone]) {
   const out = [], tp = occTargetPeople(zone), tl = occTargetLights(zone);
-  const tip = 'Target: the zone settings. Measured: what is drawn within the zone, which is what a rerun gives EnergyPlus; where nothing is drawn, the target.';
+  const box = (cap, fig, unit = '', sub = '', cls = '', tip = '') => `<span class="bbox${cls}"${tip ? ` title="${esc(tip)}"` : ''}><span class="bcap">${cap}</span><span class="bfig">${fig}${unit ? `<small> ${unit}</small>` : ''}</span>${sub ? `<span class="bsub">${sub}</span>` : ''}</span>`;
+  const line = (word, boxes, tip = '') => `<div class="budget"${tip ? ` title="${esc(tip)}"` : ''}><span class="bword">${word}</span>${boxes}</div>`;
   if (tp != null) {
-    if (!m?.people) out.push(`<span class="muted" title="${tip}">People: target ${fmt(tp, 1)} · none modelled, EnergyPlus uses the target</span>`);
-    else {
-      const left = tp - m.people, stand = m.people - m.seats;
-      out.push(`<span title="${tip}">People: target ${fmt(tp, 1)} · measured ${m.people} (${m.seats} seated${stand ? `, ${stand} standing` : ''}) · ${left > 0.05 ? `${fmt(left, 1)} to place` : left < -0.05 ? `<span class="warn">${fmt(-left, 1)} over</span>` : 'on target'}</span>`);
-    }
+    const places = m?.people || 0, mx = occMaxPeople(zone), eff = occEffMax(zone, places), v = occFraction(zone), now = occPeopleAt(zone, v, places) ?? 0;
+    const pr = occPresentNow().zones[zone], unplaced = pr?.unplaced || 0, stand = places - (m?.seats || 0);
+    const chosen = mx ?? tp, over = places > chosen + 1e-9, drawnMax = places > 0 && places < chosen - 1e-9;
+    out.push(line('People',
+      box('Typical', fmt(Math.min(tp, eff ?? tp), 1), '', tp > (eff ?? tp) + 1e-9 ? `<span class="warn">${fmt(tp, 1)} set: held to Max</span>` : '1.0 on the schedule', '', 'A full normal day: the zone settings (held under Max)')
+      + box('Max', fmt(eff ?? tp, 0), '', drawnMax ? `as drawn · ${fmt(chosen, 0)} chosen` : mx == null ? 'not set: Typical' : '2.0 on the schedule', mx == null && !drawnMax ? ' bmuted' : '', drawnMax ? 'The places drawn: fewer than the Max chosen, so they are the most it holds (what EnergyPlus is given)' : 'The most it may hold')
+      + box('Now', fmt(now, 1), '', unplaced ? `<span class="warn">${unplaced} not placed</span>` : `${fmt(v, 2)} on the schedule`, unplaced ? ' bwarn' : '', 'The people at the hour shown (Full: Typical): what EnergyPlus is given then. Those beyond the places drawn are not placed.')
+      + box('Places', String(places), '', places ? `${m.seats} seated${stand ? `, ${stand} standing` : ''}${over ? ` · <span class="warn">${fmt(places - chosen, 0)} over Max: never filled</span>` : ''}` : 'none drawn', over ? ' bwarn' : '', 'Seats and crowds\' places drawn in the zone: where its people sit or stand. More than Max: the last in fill priority are never filled; fewer: they are the Max')));
   }
   if (tl != null) {
-    if (!m?.lights) out.push(`<span class="muted" title="${tip}">Lights: target ${fmt(tl, 0)} W · none modelled, EnergyPlus uses the target</span>`);
-    else { const left = tl - m.lights; out.push(`<span title="${tip}">Lights: target ${fmt(tl, 0)} W · measured ${fmt(m.lights, 0)} W (${m.fittings} fittings) · ${left > 0.5 ? `${fmt(left, 0)} W to place` : left < -0.5 ? `<span class="warn">${fmt(-left, 0)} W over</span>` : 'on target'}</span>`); }
+    const r = occLightsRec(zone), drawn = m?.lights || 0, full = occLightsFull(zone, drawn), v = occLightsFraction(zone), over = drawn - tl, mine = r.asDrawn && drawn > 0;
+    const now = mine && !r.dim ? occLightsNow().zones[zone]?.on ?? full * v : full * v;
+    out.push(line('Lights',
+      box('Typical', fmt(tl, 0), 'W', '1.0 on the schedule', '', "The space use's lighting power per square metre x the floor area: the most the zone's lights may give")
+      + box('Drawn', fmt(drawn, 0), 'W', drawn ? `${m.fittings} fitting${m.fittings === 1 ? '' : 's'}${over > 0.5 ? ` · <span class="warn">${fmt(over, 0)} W over: stays off</span>` : ''}` : 'none drawn', over > 0.5 ? ' bwarn' : drawn ? '' : ' bmuted', 'The fittings drawn within the zone. Over Typical: the last in on order stay off.')
+      + box('Now', fmt(now, 0), 'W', `${fmt(v, 2)} on the schedule`, '', 'The lighting at the hour shown: what EnergyPlus is given then; the fittings drawn come on in on order')
+      + box('EnergyPlus', mine ? fmt(full, 0) : 'Typical', mine ? 'W' : '', mine ? `as drawn · ${r.dim ? 'dimming' : 'whole fittings'}` : 'As drawn off', mine ? '' : ' bmuted', 'What EnergyPlus is given as 1.0 on the schedule: Typical, or with As drawn the fittings drawn (no more than Typical)')));
   }
   return out;
 }
-function occZoneLine(zone) { return occBudget(zone).join('<br>'); }
 // The zones a light, piece or crowd stands in, with each one's budget (its pop-up).
 function occItemZones(it) {
   const zones = new Set();
@@ -5841,6 +7264,8 @@ function occSetting(e) {
     else if (key === 'seed') it.seed = Math.max(0, Math.round(v));
     else if (key === 'buffer') it.buffer = Math.max(0, v / 1000);
     else if (key === 'posture' || key === 'activity') it[key] = v;
+    else if (key === 'zone') { if (v) it.zone = v; else delete it.zone; }
+    else if (key === 'priority') it.priority = Math.max(1, Math.round(Number(v)));
     else if (key === 'preset') { const p = presetOf(occ, v); if (p) applyPreset(it, p); }
     else if (key.startsWith('p.')) {
       // the preset's own figure: everything made from it follows
@@ -5850,7 +7275,7 @@ function occSetting(e) {
     else if (/^[xy]\.(n|sp)$/.test(key)) occSetFigure(it, key[0], key.slice(2), v);
     else if (key === 'by') occSetBy(it, v); else if (/^[xy]\.just$/.test(key)) it.arr[key[0]] = { ...it.arr[key[0]], just: v };
   };
-  const what = `${{ crowd: 'people', light: 'light', furn: 'furniture' }[occKind(it)]} changed`;
+  const what = key === 'zone' ? `${{ crowd: 'people', light: 'light', furn: 'furniture' }[occKind(it)]} moved to zone ${v || 'none'}` : key === 'priority' ? `${occKind(it) === 'light' ? 'on order' : 'fill priority'} ${v}` : `${{ crowd: 'people', light: 'light', furn: 'furniture' }[occKind(it)]} changed`;
   // an array's own figures may not make it overlap another (a preset's figures change many: not held)
   const held = () => (key.startsWith('p.') || key === 'preset' ? apply() : occCapped(it, apply, /^[xy]\.n$/.test(key) ? key[0] : null));
   if (e.type === 'input' && (t.dataset.scrubbing || t.type === 'range')) { occLive ||= occClone(occ); held(); occCache.delete(it.id); occDraw(); return; }
@@ -5873,21 +7298,22 @@ for (const host of [$('info'), $('massing')]) host.addEventListener('click', (e)
 function occScheduleMount(box) {
   const el = box.querySelector('.schedinline'), zone = el?.dataset.schedZone, kind = el?.dataset.kind || 'occ';
   if (!el || !model?.zones[zone]) return;
-  const s = zoneSettings(model.epjson, zone), key = { occ: 'peopleSchedule', lights: 'lightsSchedule', equip: 'equipmentSchedule' }[kind], name = s[key];
+  const s = zoneSettings(model.epjson, zone), key = { occ: 'peopleSchedule', lights: 'lightsSchedule', equip: 'equipmentSchedule' }[kind], name = kind === 'act' ? occActRec(zone)?.schedule || (model.epjson['Schedule:Year']?.[ACT_ALLDAY] ? ACT_ALLDAY : null) : s[key];
   if (!name) return;
   // what each hour's fraction gives: people, or watts of lighting or equipment (at the target, and as drawn)
   const counts = {
-    occ: () => ({ target: occTargetPeople(zone), measured: occMeasuredNow()[zone]?.people || 0 }),
-    lights: () => ({ target: occTargetLights(zone), measured: occMeasuredNow()[zone]?.lights || 0, unit: 'W' }),
+    occ: () => ({ typical: occTargetPeople(zone), max: occEffMax(zone), people: (v) => occPeopleAt(zone, v), top: SCHED_TOP }),
+    lights: () => ({ target: occLightsFull(zone, occMeasuredNow()[zone]?.lights || 0), measured: 0, unit: 'W' }),
+    act: () => { const r = occActRec(zone), w = r ? occActWatts(r) : [0, 0, 0]; return { top: SCHED_TOP, head: 'W/person', at: (v, axis) => `${Math.round(activityAt(w, v))} W${axis ? (v === 0 ? ' min' : v === 1 ? ' typical' : v === SCHED_TOP ? ' max' : '') : ' per person'}` }; },
     equip: () => { const e = zoneSettings(model.epjson, zone).equipmentPerArea; return { target: e == null ? null : e * model.zones[zone].floorArea.value, measured: 0, unit: 'W' }; },
   }[kind];
   mountScheduleEditor(el, {
     epjson: () => model.epjson, zone, name, now: Number(el.dataset.now), day: Number(el.dataset.day),
-    label: { occ: 'occupancy', lights: 'lighting', equip: 'equipment' }[kind],
+    label: { occ: 'occupancy', lights: 'lighting', equip: 'equipment', act: 'activity' }[kind],
     counts,
     commit: (fn, what) => { if (applyEdit((tx) => fn(tx), what)) { showInfo(current()); occDraw(); } },
     freeName: (types, n) => freeEpName(model.epjson, types, n),
-    setZoneSchedule: (tx, n) => setZoneSetting(tx, zone, key, n),
+    setZoneSchedule: (tx, n) => (kind === 'act' ? void (tx.get(ACTIVITY_TYPE, zone, true).schedule = n) : setZoneSetting(tx, zone, key, n)),
   });
 }
 $('info').addEventListener('click', (e) => {
@@ -5900,19 +7326,19 @@ $('info').addEventListener('click', (e) => {
   if (b.dataset.occAct === 'reshuffle') { const c = occ.crowds.find((x) => x.id === id); if (c) occCommit('people shuffled', () => { c.seed = Math.floor(Math.random() * 1e6); }); showInfo(current()); }
   if (b.dataset.occAct === 'del') occDelete(`${b.dataset.kind}:${id}`);
   if (b.dataset.occAct === 'editab') occEditArrayBoundary(b.dataset.name);
+  if (b.dataset.occAct === 'pickzone') occZonePickStart(occZonePick?.name === b.dataset.name ? null : b.dataset.name);
   if (b.dataset.occAct === 'array') {
     // one alone made an array (three along at its spacing, held at its middle), or an array one alone again
     const it = occFind(b.dataset.name);
     if (!it) return;
     const on = !(it.box.bw || it.box.bh);
     occCommit(on ? 'made an array' : 'made one alone', () => occCapped(it, () => {
-      if (on) { it.box = { ...it.box, bw: 3 * it.arr.x.sp, bh: 0 }; it.arr = { x: { ...it.arr.x, n: 3 }, y: { ...it.arr.y, n: 1 } }; }
+      if (on) occMakeArray(it, 3);
       else { it.box = { ...it.box, bw: 0, bh: 0 }; delete it.confine; }
     }));
     showInfo(current());
   }
   if (b.dataset.occAct === 'editb') occEditBoundary(id);
-  if (b.dataset.occAct === 'unconfine') { const L = occFind(b.dataset.name); if (L) { occCommit('array unconfined', () => delete L.confine); showInfo(current()); } }
   if (b.dataset.occAct === 'dims') { occDims = occDims === b.dataset.name ? null : b.dataset.name; occDraw(); showInfo(current()); }
 });
 function occDelete(name) {
@@ -5938,4 +7364,4 @@ addEventListener('keydown', (e) => {
 }, true);
 
 // Test hooks (window.__seep), on this computer's server only: see devhooks.js
-installDevHooks({ tools, view, ws, undoStack, undo, redo, get model() { return model; }, get massing() { return massing; }, get occ() { return occ; }, selected: () => selected, selection: () => selection });
+installDevHooks({ tools, view, ws, undoStack, undo, redo, get model() { return model; }, get massing() { return massing; }, get occ() { return occ; }, occLib, openings: { types: OPEN_TYPES, typeSet, amountSet, get net() { return net; }, get open() { return airflow?.conditions?.open; } }, selected: () => selected, selection: () => selection });

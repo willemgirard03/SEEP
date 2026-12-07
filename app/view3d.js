@@ -32,7 +32,7 @@ export const TYPE_COLORS = {
   'Adiabatic Roof': '#9584AE',
   Unknown: '#E0559A',
   Glazing: '#5AA6E0',
-  Door: '#9A5B34',
+  Door: '#6E6E6E',
   Shading: '#9AA3A8',
 };
 const INSIDE_SHADE = 0x9a9a9a; // inside faces (the side a surface does not face) are drawn this much darker
@@ -418,10 +418,16 @@ export class View3D {
     el.addEventListener('pointercancel', end);
   }
 
-  // What the view orbits about (view coordinates): the selected thing's middle, a section plane
-  // being moved, or the middle of the building's ground plane (the origin).
+  // What the view orbits about (view coordinates): a section plane being moved, the middle of all that
+  // is selected (selectionPoints(), the page's: model points, people and furniture too), the selected
+  // thing's middle, or the middle of the building's ground plane (the origin).
   pivot() {
     if (this.sections?.selected) return this.sections.centre(this.sections.selected);
+    const pts = this.selectionPoints?.();
+    if (pts?.length) {
+      const b = bounds(pts);
+      return new THREE.Vector3(...[0, 1, 2].map((i) => (b.min[i] + b.max[i]) / 2 - this.origin[i]));
+    }
     if (this.selectedPolys?.length) {
       const b = bounds(this.selectedPolys.flatMap((p) => p.vertices));
       return new THREE.Vector3(...[0, 1, 2].map((i) => (b.min[i] + b.max[i]) / 2 - this.origin[i]));
@@ -479,7 +485,7 @@ export class View3D {
 
   // The parallel camera's frustum for a half height (m, before its zoom), at the view's proportions.
   fitParallel(half) {
-    const c = this.parallel, r = this.container.clientWidth / Math.max(1, this.container.clientHeight);
+    const c = this.parallel, w = this.container.clientWidth, h = this.container.clientHeight, r = w && h ? w / h : this.perspective.aspect || 1;
     Object.assign(c, { top: half, bottom: -half, left: -half * r, right: half * r });
     c.updateProjectionMatrix();
   }
@@ -542,6 +548,7 @@ export class View3D {
       this.group.remove(obj);
     }
     this.highlight = null;
+    this.othersMark = null;
   }
 
   // doors: openings the tool adds (interior-doors.js), drawn on both sides of their wall. keep: the
@@ -589,7 +596,8 @@ export class View3D {
     this.openDoorMesh.userData = { kind: 'door', items: [] };
     this.openDoorPick = new THREE.Mesh(polygonGeometry([], this.origin, null), new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }));
     this.openDoorPick.userData = { kind: 'door', items: [] };
-    this.doorNow = new Map();
+    // the doors' angles kept through a reload (an edit), so they swing only when opened or shut
+    this.doorNow = new Map([...(this.doorNow || [])].filter(([n]) => doors.some((d) => d.name === n)));
 
     this.edges = new THREE.LineSegments(this.edgesGeometry(), new THREE.LineBasicMaterial({ color: this.edgeColor, transparent: true, opacity: 0.45, clippingPlanes: this.clipping }));
 
@@ -598,6 +606,7 @@ export class View3D {
     this.shadowSkins();
     this.setFloating(this.floatZones);
     if (keep) {
+      if (this.othersNames?.length) this.markOthers(this.othersNames.filter((n) => this.find(n))); // the rest of a selection, drawn again
       if (this.sections.planes.length) this.caps.update();
       this.render();
       return;
@@ -888,6 +897,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     this.redrawWindows();
     this.setFloating(this.floatZones);
     this.caps.update();
+    if (this.othersNames?.length) this.markOthers(this.othersNames); // thick or thin, as select() draws it
   }
 
   surfaceColor(s) {
@@ -1236,6 +1246,29 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
   // Outlines and tints the named surface, window or zone; null clears the selection. With thickness,
   // the solids it is drawn as are tinted and outlined, not just its modelled plane.
   
+  // The rest of a selection of several, tinted lighter than the one outlined by select() (the one
+  // selected first): their polygons (a zone's, a surface's or window's), thinly outlined.
+  markOthers(names = []) {
+    if (this.othersMark) { this.othersMark.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); this.group.remove(this.othersMark); this.othersMark = null; }
+    this.othersNames = names;
+    const h = new THREE.Group(), tint = { color: SELECTED, side: THREE.DoubleSide, transparent: true, opacity: 0.2, depthWrite: false, clippingPlanes: this.clipping, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 };
+    for (const n of names) {
+      const found = this.find(n);
+      if (!found || (!found.polys.length && !found.tris)) continue;
+      // as select() draws it (walls drawn thick: their solids, else their faces), lighter
+      const solids = found.polys.map((p) => this.thickOf(p)), flat = found.polys.filter((p, i) => !solids[i]);
+      if (flat.length) h.add(new THREE.Mesh(polygonGeometry(flat, this.origin, null), new THREE.MeshBasicMaterial(tint)));
+      const tris = [...solids.filter(Boolean).flat(), ...(found.tris || [])];
+      if (tris.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(tris, 3)); h.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ ...tint, opacity: 0.24 }))); }
+      const edges = found.tris ? null : (found.kind === 'zone' && this.outerOutlineOf(`zone:${n}`, found.polys)) || this.outlineOf(found.polys);
+      const eg = found.tris ? new THREE.EdgesGeometry(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(found.tris, 3)), 25)
+        : edges ? new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(edges, 3)) : edgeGeometry(found.polys, this.origin);
+      h.add(new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: SELECTED, transparent: true, opacity: 0.6, clippingPlanes: this.clipping })));
+    }
+    if (h.children.length) { h.renderOrder = 1; this.othersMark = h; this.group.add(h); }
+    this.render();
+  }
+
   // quiet: only redraw the outline (a sash swinging), telling no one.
   select(name, { frame = false, quiet = false } = {}) {
     if (this.highlight) {
@@ -1292,11 +1325,37 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     return sash && w ? sashPanel(w, sash, this.windowOffset(w)) : null;
   }
 
-  // Closes in on polygons (model coordinates) from where the camera looks now; the orbit then turns
-  // about them.
+  // Closes in on polygons (model coordinates) from where the camera looks now, their box cropped to
+  // the view (a small margin), not the sphere round it; the orbit then turns about them.
   zoomTo(polys) {
-    if (!polys?.length) return;
-    this.frame(polys, this.camera.position.clone().sub(this.controls.target));
+    const pts = polys?.flatMap((p) => p.vertices) || [];
+    if (!pts.length) return;
+    const b = bounds(pts), o = this.origin, cam = this.camera;
+    const centre = new THREE.Vector3(...[0, 1, 2].map((i) => (b.min[i] + b.max[i]) / 2 - o[i]));
+    cam.updateMatrixWorld();
+    const right = new THREE.Vector3(), up = new THREE.Vector3(), back = new THREE.Vector3();
+    cam.matrixWorld.extractBasis(right, up, back);
+    const W = this.container.clientWidth, H = this.container.clientHeight, aspect = W && H ? W / H : this.perspective.aspect || 1, tv = Math.tan(THREE.MathUtils.degToRad(this.perspective.fov / 2)), th = tv * aspect, m = 1.06;
+    // each corner of the box, across (x), up (y) and toward the camera (z): the camera far enough back
+    // that every one is inside the view
+    let d = 0, hx = 0, hy = 0;
+    const c = new THREE.Vector3();
+    for (let k = 0; k < 8; k++) {
+      c.set(k & 1 ? b.max[0] : b.min[0], k & 2 ? b.max[1] : b.min[1], k & 4 ? b.max[2] : b.min[2]).sub(new THREE.Vector3(...o)).sub(centre);
+      const x = Math.abs(c.dot(right)) * m, y = Math.abs(c.dot(up)) * m, z = c.dot(back);
+      d = Math.max(d, x / th + z, y / tv + z); hx = Math.max(hx, x); hy = Math.max(hy, y);
+    }
+    const radius = Math.max(0.5, Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) / 2);
+    if (!Number.isFinite(d)) return;
+    d = Math.max(d, 0.5);
+    if (cam === this.parallel) { d = Math.max(d, radius * 3); this.fitParallel(Math.max(0.5, hy, hx / aspect)); this.parallel.zoom = 1; }
+    cam.position.copy(centre).addScaledVector(back, d);
+    cam.near = Math.max(0.05, d / 2000);
+    cam.far = d * 20 + 2000;
+    cam.updateProjectionMatrix();
+    this.controls.target.copy(centre);
+    this.controls.update();
+    this.render();
   }
 
   // What is under the pointer: { kind, item, point (view coordinates), dir (the ray's), distance (along

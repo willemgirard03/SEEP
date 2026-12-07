@@ -179,6 +179,22 @@ test('grid solver: warm air rises above a heated floor, a warm layer forms, and 
   const grid = new GridFlow(prepareRoomFlow(g, net), model);
   grid.projectTolerance = 1e-6;
   grid.setConditions(flowStreams(net, solveNetwork(net, cond), cond), cond);
+  // the zones as populated (the page's own gains) take the place of their People and Lights
+  grid.gains(4800, { Room: { people: 0, lights: 0 } });
+  const equipment = grid.sources[0].lower;
+  grid.gains(4800, { Room: { people: 345, lights: 120 } });
+  near(grid.sources[0].lower, equipment + 345, 1e-9, 'people as populated, with the equipment');
+  assert.equal(grid.sources[0].upper, 120);
+  // at their places: a person's heat in their column of cells (0.1 m up to their height), a fitting's in its cell
+  grid.gains(4800, { Room: { people: 200, lights: 60 } }, { Room: { people: [[2, 2, 0, 1.2]], lights: [[1, 1, 2.6, 40]] } });
+  const at = grid.sources[0].atPeople, lit = grid.sources[0].atLights;
+  near(at.sum, 1, 1e-9, 'the one person placed');
+  for (const c of at.cells) { const [x, y, z] = cellCentre(g, c); assert.ok(Math.abs(x - 2) < 0.25 && Math.abs(y - 2) < 0.25 && z > 0.1 && z < 1.2, `cell at ${x}, ${y}, ${z}`); }
+  assert.equal(lit.cells.length, 1); near(lit.sum, 40 / 60, 1e-9, 'the fitting lit: 40 of the 60 W, the rest spread');
+  const T0 = Float32Array.from(grid.T), col = at.cells[0], far = grid.sources[0].occupied.find((c) => !at.cells.includes(c));
+  grid.step(0.05);
+  assert.ok(grid.T[col] - T0[col] > grid.T[far] - T0[far] + 1e-4, 'warmer where the person is');
+  grid.gains(4800); grid.T.set(T0); // (as the model has them again, for the plume below)
   // 500 W into a 1 x 1 m patch of Room's floor; no other gains.
   const hot = [...grid.fluid].filter((c) => { const [x, y, z] = cellCentre(g, c); return x > 1.5 && x < 2.5 && y > 1.5 && y < 2.5 && z < 0.3; });
   grid.sources = grid.sources.map((s, i) => ({ ...s, occupied: i === 0 ? Int32Array.from(hot) : s.occupied, lower: i === 0 ? 500 : 0, upper: 0 }));

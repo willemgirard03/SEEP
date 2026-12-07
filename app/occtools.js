@@ -17,11 +17,14 @@
 //    a corner where no other wall meets: an L is followed, a T stops it), then the walls of the zone on
 //    the pointer's side, then the wall alone again.
 //  - Delete takes off the line under the pointer. Edit boundary (a crowd's pop-up) opens the tool with
-//    the crowd's own lines (crowdLine.editing: its id), and Enter makes its boundary again. There Esc
-//    turns to selecting (crowdLine.select): a click selects a line (Shift: adds or takes away), a
-//    selected line dragged is pushed or pulled square to itself (the lines meeting its ends stretch
-//    with it), clicked it takes a typed distance (out from the area positive), and Delete takes the
-//    selected lines off. Lines or Pick walls draw again; Esc again leaves the boundary as it was.
+//    the crowd's own lines (crowdLine.editing: its id), selecting them (crowdLine.select), and Enter
+//    makes its boundary again: a click selects a line (Shift: adds or takes away), a selected line
+//    dragged is pushed or pulled square to itself (the lines meeting its ends stretch with it),
+//    clicked it takes a typed distance (out from the area positive), and Delete takes the selected
+//    lines off. Lines or Pick walls draw; Esc there turns back to selecting, and Esc selecting leaves
+//    the boundary as it was. Throughout, the crowd or array is previewed as the lines would leave it.
+//    Ctrl+Z and Ctrl+Y (Ctrl+Shift+Z) undo and redo the changes to its lines while it is edited
+//    (crowdLine.hist: each state after a change; boundHist), not the model's.
 //    Selecting, no drawing shape is on and the pointer is a hand; a gumball at the boundary's middle
 //    moves the whole boundary (its arrows along the plan's right and up, its square anywhere, 50 mm
 //    steps) or turns it (its arc, 5° steps, Shift 15°); an arrow or the arc clicked takes a typed figure.
@@ -32,8 +35,8 @@
 //    align to, then a parallel line moved onto it (the lines meeting its ends stretching). Esc ends it.
 //  - Zone: a click on a zone takes it (again: lets it go); Enter makes the boundary its floor's outline
 //    (the zones taken joined, holes kept).
-//  Light and Furniture with Boundary (arrayMode()) draw a boundary the same ways, and onCrowd hands it
-//  to the page, which lays the array in it (boundaryOn()).
+//  Light and Furniture draw a boundary the same ways (boundaryOn()), and onCrowd hands it to the page,
+//  which lays the array in it; or, with One (arrayMode() 'one'), a click places one alone.
 //  Lines and picked walls go together, in any order, and Enter makes the boundary of the area they
 //  enclose (regionOf: lines across it or left hanging change nothing). Backspace takes back the last
 //  line, Esc all of them. Ends snap as Draw wall's do (snap.js): to the walls' and the lines' ends and
@@ -43,8 +46,8 @@
 //    circle through the second click). Clicks so far: crowdClick { level, pts }.
 // onCrowd({ shape, level }) in the plan's own axes (a massing's, before its turn); wallEdges(level): the
 // rooms' walls on a level as [a, b] lines in those axes.
-// Light and Furniture: click for one, or press and drag a box for an array of them (onLight({ box, level });
-// the preset placed is the library's, named by placeName(cat)).
+// Light and Furniture with One: a click places one (onLight({ box, level }), its box empty); the preset
+// placed is the library's, named by placeName(cat).
 // While a box or boundary is drawn, what it would place is drawn in it as it goes, and counted: the
 // array's members at the preset's spacing (arrayPreview: in red where it would overlap another), or the
 // people scattered (crowdPreview), so its size can be judged by what it holds.
@@ -53,7 +56,7 @@ import { label, floorGumball, handlesOn, setHandlesOn } from './handles.js';
 import { snapTo } from './snap.js';
 import { outline, regionOf, insidePoly, seatsOf } from '../src/model/occupancy.js';
 
-const COL = '#C65D3B', LCOL = '#B8860B', FCOL = '#7A6A58';
+const COL = '#C65D3B', LCOL = '#B8860B', FCOL = '#4A4A4A', PCOL = '#1FA39C', PEDGE = '#10302D'; // PCOL: people themselves
 const fillPath = (loops, P) => `<path d="${loops.map((L) => 'M' + L.map((q) => P(q).map((v) => v.toFixed(1)).join(',')).join('L') + 'Z').join('')}" fill="${COL}" fill-opacity="0.1" fill-rule="evenodd" stroke="none"/>`;
 const pl = (pts, closed, o) => `<${closed ? 'polygon' : 'polyline'} points="${pts.map((q) => q.map((v) => v.toFixed(1)).join(',')).join(' ')}" fill="${closed ? COL : 'none'}" fill-opacity="0.07" ${o}/>`;
 
@@ -205,8 +208,8 @@ export const OccTools = {
     addEventListener('pointermove', move, true); addEventListener('pointerup', up, true);
     this.preview(e);
   },
-  // Light or Furniture drawing a boundary to lay an array in, rather than its box
-  boundaryOn() { return (this.tool === 'light' || this.tool === 'furniture') && this.arrayMode?.() === 'boundary'; },
+  // Light or Furniture drawing a boundary to lay an array in (not One: one placed alone)
+  boundaryOn() { return (this.tool === 'light' || this.tool === 'furniture') && this.arrayMode?.() !== 'one'; },
   crowdPress(e) {
     const L = this.ctx?.level?.();
     if (!Number.isInteger(L)) { this.onMessage('Draw the boundary in a plan view.'); return; }
@@ -300,8 +303,27 @@ export const OccTools = {
     this.onCrowd?.({ shape: { kind: 'region', loops, segs: segs.map((s) => s.map((p) => [...p])) }, level: c.level, edit: c.editing ?? null });
     return true;
   },
+  // Edit boundary's own undo: the lines' state kept after each change (a drag's once, at its end)
+  boundState(c) { return JSON.stringify([c.segs, c.pts, c.open, c.zones || []]); },
+  boundHist() {
+    const c = this.crowdLine;
+    if (c?.editing == null || c.push || c.moving) return;
+    c.hist ||= []; c.redo ||= [];
+    const st = this.boundState(c);
+    if (c.hist.at(-1) !== st) { c.hist.push(st); c.redo = []; }
+  },
+  boundUndo(c, redo) {
+    c.hist ||= []; c.redo ||= [];
+    const put = (st) => { const [segs, pts, open, zones] = JSON.parse(st); Object.assign(c, { segs, pts, open, zones, sel: [], first: null }); };
+    if (!redo && c.hist.length > 1) { c.redo.push(c.hist.pop()); put(c.hist.at(-1)); }
+    else if (redo && c.redo.length) { const st = c.redo.pop(); c.hist.push(st); put(st); }
+    else this.onMessage(redo ? 'Nothing to redo in this boundary.' : 'Nothing to undo in this boundary (Esc leaves it as it was).');
+  },
   // Enter, Backspace and Esc while lines are being drawn; true when taken
   crowdKey(e) {
+    const k = e.key.toLowerCase();
+    // editing a boundary: Ctrl+Z / Ctrl+Y on its lines, never the model's under it
+    if (this.crowdLine?.editing != null && (e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { this.boundUndo(this.crowdLine, k === 'y' || e.shiftKey); return true; }
     if (this.crowdClick && (e.key === 'Escape' || e.key === 'Backspace')) { if (e.key === 'Backspace' && this.crowdClick.pts.length > 1) this.crowdClick.pts.pop(); else this.crowdClick = null; return true; }
     const c = this.crowdLine, mode = this.crowdMode?.() || {};
     // Pick walls: Tab offers the wall's run, then its zone's walls, then the wall alone
@@ -341,8 +363,7 @@ export const OccTools = {
   dragDone(e) {
     const s = this.sketch, sh = this.dragShape(e);
     if ((this.tool === 'light' || this.tool === 'furniture') && !this.boundaryOn()) {
-      const box = sh && sh.hw > 0.3 && sh.hh > 0.3 ? { c: sh.c, u: sh.u, bw: 2 * sh.hw, bh: 2 * sh.hh } : { c: s.raw[0], u: this.axesNow()[0], bw: 0, bh: 0 };
-      this.onLight?.({ box, level: s.level });
+      this.onLight?.({ box: { c: s.raw[0], u: this.axesNow()[0], bw: 0, bh: 0 }, level: s.level });
       return;
     }
     if (sh && sh.hw > 0.3 && sh.hh > 0.3) this.onCrowd?.({ shape: sh, level: s.level });
@@ -351,21 +372,27 @@ export const OccTools = {
   },
 
   // What a box or boundary being drawn would hold, drawn faint, and a word for it: the array's members
-  // (Light, Furniture) or the people (People). level: the plan's.
+  // (Light, Furniture) or the people (People), with the parent zone they would belong to lit (they are
+  // kept within it). level: the plan's.
   fillOf(spec, level) {
     if (!spec || !Number.isInteger(level)) return { g: '', word: '' };
     if (this.tool === 'crowd') {
       const r = this.crowdPreview?.(spec.shape, level);
       if (!r) return { g: '', word: '' };
-      const g = r.pts.map((q) => { const s = this.P(q); return `<circle cx="${s[0].toFixed(1)}" cy="${s[1].toFixed(1)}" r="3.2" fill="${COL}" fill-opacity="0.55"/>`; }).join('');
-      return { g, word: r.pts.length < r.count ? `${r.pts.length} of ${r.count} people fit` : `${r.count} people` };
+      const g = this.parentLit(r.zoneLoops) + r.pts.map((q) => { const s = this.P(q); return `<rect x="${(s[0] - 4).toFixed(1)}" y="${(s[1] - 2).toFixed(1)}" width="8" height="4" rx="2" fill="${PCOL}" fill-opacity="0.5" stroke="${PEDGE}" stroke-width="0.8"/><circle cx="${s[0].toFixed(1)}" cy="${s[1].toFixed(1)}" r="2" fill="${PCOL}" stroke="${PEDGE}" stroke-width="0.8"/>`; }).join('');
+      return { g, word: `${r.pts.length < r.count ? `${r.pts.length} of ${r.count} people fit` : `${r.count} people`}${r.zone ? ` in ${r.zone}` : ''}` };
     }
     const furn = this.tool === 'furniture', r = this.arrayPreview?.(furn ? 'furniture' : 'light', spec, level);
     if (!r) return { g: '', word: '' };
     const col = r.overlaps ? COL : furn ? FCOL : LCOL, shown = r.pts.slice(0, 800);
-    const g = `<g opacity="0.6">${shown.map((q) => this.pieceAt(q, r.spec, col, r.u)).join('')}</g>`;
+    const g = this.parentLit(r.zoneLoops) + `<g opacity="0.6">${shown.map((q) => this.pieceAt(q, r.spec, col, r.u)).join('')}</g>`;
     const name = (r.spec?.name || (furn ? 'piece' : 'light')).toLowerCase(), n = r.pts.length;
-    return { g, word: `${n} ${n === 1 ? name : name.endsWith('s') ? name : `${name}s`}${r.overlaps ? ': overlaps another array' : ''}` };
+    return { g, word: `${n} ${n === 1 ? name : name.endsWith('s') ? name : `${name}s`}${r.zone ? ` in ${r.zone}` : ''}${r.overlaps ? ': overlaps another array' : ''}` };
+  },
+  // a parent zone's floor outline (the tools' axes), lit while what belongs to it is drawn
+  parentLit(loops) {
+    if (!loops?.length) return '';
+    return `<path d="${loops.map((L) => `M${L.map((q) => this.P(q).map((v) => v.toFixed(1)).join(',')).join('L')}Z`).join('')}" fill="${COL}" fill-opacity="0.07" fill-rule="evenodd" stroke="${COL}" stroke-width="2" stroke-opacity="0.7" stroke-dasharray="8 4"/>`;
   },
   // ----- Edit boundary: the gumball moving or turning the whole boundary -----
   // its middle (the lines' extent along the plan's right and up), axes, and grips on the sheet
@@ -472,14 +499,15 @@ export const OccTools = {
   },
   boundOpAt(e) {
     const c = this.crowdLine, h = this.boundLineAt(e, !c.first && c.op !== 'corner');
-    const mark = (s, o) => pl(s.map((p) => this.P(p)), false, o);
-    let g = c.segs.map((s) => mark(s, `stroke="${COL}" stroke-width="2"`)).join('');
+    const mark = (s, o) => pl(s.map((p) => this.P(p)), false, o), r = this.boundOpResult(c, h);
+    // what it holds as the lines are, or as this click would leave them
+    const segs = r?.segs || c.segs, loops = segs.length >= 3 ? regionOf(segs) : null, f = loops ? this.fillOf({ shape: { kind: 'region', loops } }, c.level) : { g: '', word: '' };
+    let g = (loops ? fillPath(loops, (p) => this.P(p)) + f.g : '') + c.segs.map((s) => mark(s, `stroke="${COL}" stroke-width="2"`)).join('');
     if (c.first) g += mark(c.first.s, 'stroke="var(--sun)" stroke-width="4" stroke-opacity="0.7"');
     if (h) g += mark(h.s, 'stroke="var(--glass)" stroke-width="6" stroke-opacity="0.35" stroke-linecap="round"');
-    const r = this.boundOpResult(c, h);
     if (r?.segs) r.segs.forEach((s, k) => { if (s.some((p, i) => Math.hypot(p[0] - c.segs[k][i][0], p[1] - c.segs[k][i][1]) > 1e-6)) g += mark(s, 'stroke="var(--glass)" stroke-width="1.6" stroke-dasharray="5 3"'); });
     const word = { corner: c.first ? 'the second line' : 'the first line (the part clicked is kept)', extend: c.first ? 'the boundary line to extend or trim to it' : 'the line or wall to reach', align: c.first ? 'the parallel boundary line to move onto it' : 'the line or wall to align to' }[c.op];
-    return { what: '', mutate: null, draw: () => g + this.noteAt(e, `${r?.why || `pick ${word}`}; Esc to select lines`) };
+    return { what: '', mutate: null, draw: () => g + this.noteAt(e, `${r?.why || `pick ${word}`}${f.word ? ` (${f.word})` : ''}; Esc to select lines`) };
   },
   boundOpPress(e) {
     const c = this.crowdLine, h = this.boundLineAt(e, !c.first && c.op !== 'corner');
@@ -497,6 +525,7 @@ export const OccTools = {
 
   // what the People tool shows under the pointer
   crowdAt(e) {
+    this.boundHist(); // a change to an edited boundary's lines kept for its undo (every change is previewed)
     const mode = this.crowdMode?.() || { shape: 'rect', chain: true }, note = (t) => (e ? this.noteAt(e, t) : '');
     // selecting an edited boundary's lines: a hand, not the cross hairs of drawing
     const cl = this.crowdLine, onLevel = cl && this.ctx && cl.level === this.ctx.level?.();
@@ -526,8 +555,8 @@ export const OccTools = {
       // Edit boundary, selecting: the lines, the selected ones heavier, the one under the pointer lit
       const c = this.crowdLine, under = this.lineAt(e, c), sel = new Set(c.sel || []);
       return { what: '', mutate: null, draw: () => {
-        const loops = c.segs.length >= 3 ? regionOf(c.segs) : null;
-        let g = loops ? fillPath(loops, (p) => this.P(p)) : '';
+        const loops = c.segs.length >= 3 ? regionOf(c.segs) : null, f = loops ? this.fillOf({ shape: { kind: 'region', loops } }, c.level) : { g: '', word: '' };
+        let g = loops ? fillPath(loops, (p) => this.P(p)) + f.g : '';
         c.segs.forEach((s, i) => { g += pl(s.map((p) => this.P(p)), false, sel.has(i) ? `stroke="var(--glass)" stroke-width="3.2"` : `stroke="${COL}" stroke-width="2"`); });
         if (under >= 0 && !sel.has(under)) g += pl(c.segs[under].map((p) => this.P(p)), false, `stroke="var(--glass)" stroke-width="6" stroke-opacity="0.35" stroke-linecap="round"`);
         if (c.push) { const s = c.segs[c.push.k], m = this.P([(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2]); g += label(m[0], m[1] - 8, `${c.push.t >= 0 ? '+' : ''}${Math.round(c.push.t * 1000)} mm`, { size: 10, fill: 'var(--glass)', bg: 0.94 }); }
@@ -535,7 +564,7 @@ export const OccTools = {
         if (gum) g += gum.g;
         if (c.moving) { const m = this.P(c.moving.at); g += label(m[0], m[1] - 10, c.moving.text, { size: 10, fill: 'var(--glass)', bg: 0.94 }); }
         const lead = c.moving ? 'let go to keep it' : c.push ? 'let go to keep it' : under >= 0 ? (sel.has(under) ? 'drag to push or pull, click to type a distance' : 'click to select (Shift: add)') : sel.size ? 'Delete takes the selected lines off' : 'click a line to select it; the gumball moves the whole boundary';
-        return g + note(`${lead}; Lines or Pick walls to draw; Enter makes the boundary; Esc leaves it as it was`);
+        return g + note(`${lead}; Lines or Pick walls to draw; Enter makes the boundary${f.word ? ` (${f.word})` : ''}; Esc leaves it as it was`);
       } };
     }
     if (mode.shape === 'zone' && this.ctx && e) {
@@ -581,20 +610,14 @@ export const OccTools = {
     const whom = this.boundaryOn() ? 'the array' : 'people';
     return { what: '', mutate: null, draw: () => note({ rect: `press and drag a box for ${whom} (Shift: square)`, ellipse: 'press and drag an ellipse (Shift: circle)' }[mode.shape] || `press and drag a box for ${whom}`) };
   },
-  // what the Light tool shows: the fitting at the pointer, or the array box being dragged
+  // what the Light tool shows: drawing a boundary, as People's; with One, the fitting at the pointer
   lightToolAt(e) {
     if (this.boundaryOn()) return this.crowdAt(e);
-    const furn = this.tool === 'furniture', col = furn ? FCOL : LCOL, word = furn ? ((n) => (n.endsWith('s') ? n : `${n}s`))((this.placeName?.('furniture') || 'furniture').toLowerCase()) : 'lights';
-    if (this.sketch) {
-      const sh = this.dragShape(e);
-      if (!sh) return { what: '', mutate: null, draw: () => '' };
-      const P = outline(sh).map((q) => this.P(q)), f = sh.hw > 0.3 && sh.hh > 0.3 ? this.fillOf(this.fillSpec(sh), this.sketch.level) : { g: '', word: '' };
-      return { what: '', mutate: null, draw: () => f.g + `<polygon points="${P.map((q) => q.map((v) => v.toFixed(1)).join(',')).join(' ')}" fill="${col}" fill-opacity="0.06" stroke="${col}" stroke-width="1.4" stroke-dasharray="6 4"/>` + this.noteAt(e, f.word ? `${(2 * sh.hw).toFixed(1)} × ${(2 * sh.hh).toFixed(1)} m · ${f.word}: let go to place them` : `let go: an array of ${word} in this box`) };
-    }
+    const furn = this.tool === 'furniture', col = furn ? FCOL : LCOL, word = furn ? (this.placeName?.('furniture') || 'piece').toLowerCase() : 'light';
     const q = e && this.ctx?.pointAt(e);
     if (!q) return { what: '', mutate: null, draw: () => '' };
-    const mark = this.pieceAt(q, this.placeSpec?.(furn ? 'furniture' : 'light'), col);
-    return { what: '', mutate: null, draw: () => mark + this.noteAt(e, `click for one, or drag a box for an array of ${word}`) };
+    const mark = this.pieceAt(q, this.placeSpec?.(furn ? 'furniture' : 'light'), col), par = furn ? this.parentAt?.(this.ctx.level?.(), q) : null;
+    return { what: '', mutate: null, draw: () => this.parentLit(par?.loops) + mark + this.noteAt(e, `click to place one ${word}${par ? ` (in ${par.zone})` : ''}`) };
   },
   // A light or piece of furniture as it would be placed at q: at its own size and the plan's right and up,
   // drawn as in the plan (a ceiling panel crossed, a suspended one dashed, a floor lamp a crossed circle;
@@ -616,7 +639,7 @@ export const OccTools = {
       if (p.kind === 'ceiling') g += ln(B[0], B[2]) + ln(B[1], B[3]);
       return g;
     }
-    if (p.kind === 'table') g += poly(box(0, 0, p.w, p.d), `fill="${col}" fill-opacity="0.12" stroke="${col}" stroke-width="1.4"`);
+    if (p.kind === 'table') g += poly(box(0, 0, p.w, p.d), `fill="none" stroke="${col}" stroke-width="1.2"`);
     for (const s of seatsOf(p)) {
       const h = (p.kind === 'chair' ? p.w : 0.45) / 2, f = [Math.cos(s.a), Math.sin(s.a)], n = [-f[1], f[0]], B = (t, m) => at(s.x - f[0] * t + n[0] * m, s.y - f[1] * t + n[1] * m);
       g += poly([[-h, -h], [-h, h], [h, h], [h, -h]].map(([t, m]) => B(t, m)), `fill="none" stroke="${col}" stroke-width="1"`) + ln(B(h, -h), B(h, h), 'stroke-width="2"');

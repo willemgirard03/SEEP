@@ -99,7 +99,7 @@ test('people are held in by the buffer, not taken away while they fit', async ()
 test('filling by the schedule: the same people as it rises, the lowest ranks first', async () => {
   const { presentOf } = await import('../src/model/occupancy.js');
   const places = Array.from({ length: 10 }, (_, i) => ({ key: `p${i}`, zone: i < 8 ? 'A' : 'B', rank: (i * 7) % 10 / 10 }));
-  const half = presentOf(places, (z) => (z === 'A' ? 0.5 : 0)).keys, most = presentOf(places, (z) => (z === 'A' ? 0.75 : 1)).keys;
+  const half = presentOf(places, (z) => (z === 'A' ? 4 : 0)).keys, most = presentOf(places, (z) => (z === 'A' ? 6 : 2)).keys;
   assert.equal(half.size, 4); assert.equal(most.size, 8);
   for (const k of half) assert.ok(most.has(k)); // nobody left as more arrive
   assert.ok(!half.has('p8') && most.has('p8') && most.has('p9'));
@@ -139,16 +139,16 @@ test('an array laid in a drawn boundary: its axes found, its members kept within
 
 test('present by the target: seats first, a table whole before the next, then standing places', async () => {
   const { presentOf } = await import('../src/model/occupancy.js');
-  const seat = (u, j, ur) => ({ key: `f${u}.${j}`, zone: 'A', seat: true, unitRank: ur, rank: j });
-  const stand = (i, r) => ({ key: `c${i}`, zone: 'A', seat: false, unitRank: r, rank: r });
+  const seat = (u, j, ur) => ({ key: `f${u}.${j}`, name: 'furn:1', zone: 'A', seat: true, unitRank: ur, rank: j });
+  const stand = (i, r) => ({ key: `c${i}`, name: 'crowd:1', zone: 'A', seat: false, unitRank: r, rank: r });
   // a table of 4 (ranked second), a table of 4 (ranked first), and 3 standing places
   const places = [0, 1, 2, 3].map((j) => seat(1, j, 0.8)).concat([0, 1, 2, 3].map((j) => seat(2, j, 0.2)), [stand(1, 0.1), stand(2, 0.5), stand(3, 0.9)]);
-  let r = presentOf(places, () => 0.5, () => 10); // 5 present
+  let r = presentOf(places, () => 5); // 5 present
   assert.equal(r.zones.A.present, 5);
   assert.ok(['f2.0', 'f2.1', 'f2.2', 'f2.3', 'f1.0'].every((k) => r.keys.has(k))); // the first table whole, then the next
-  r = presentOf(places, () => 1, () => 14); // more than the 11 places: 3 unplaced
+  r = presentOf(places, () => 14); // more than the 11 places: 3 unplaced
   assert.equal(r.keys.size, 11); assert.equal(r.zones.A.unplaced, 3);
-  r = presentOf(places, () => 1, () => 6); // fewer: spare places
+  r = presentOf(places, () => 6); // fewer: spare places
   assert.ok(!r.keys.has('c1')); // standing places only once the seats are taken
 });
 
@@ -220,4 +220,39 @@ test('Edit boundary: Corner, Extend and Align on its lines', async () => {
   r = T.boundOpResult(a, { k: 0, t: 0.5, s: a.segs[0] });
   assert.deepEqual(r.segs, [[[0, 3], [4, 3]], [[4, 3], [4, 0]]]);
   assert.equal(T.boundOpResult(a, { k: 1, t: 0.5, s: a.segs[1] }).segs, null, 'not parallel');
+});
+
+test('filling by priority: a tier full before the next, its arrays equally full', async () => {
+  const { presentOf } = await import('../src/model/occupancy.js');
+  // desks A (12 places) and B (8) at priority 1, a crowd (30) at 2, all in zone Z
+  const arr = (name, n, prio, seat) => Array.from({ length: n }, (_, i) => ({ key: `${name}${i}`, name, zone: 'Z', seat, prio, unitRank: i / n, rank: 0 }));
+  const places = [...arr('A', 12, 1, true), ...arr('B', 8, 1, true), ...arr('C', 30, 2, false)];
+  const count = (r, name) => [...r.keys].filter((k) => k.startsWith(name)).length;
+  let r = presentOf(places, () => 19); // a normal day: the desks, 95% full each
+  assert.deepEqual([count(r, 'A'), count(r, 'B'), count(r, 'C')], [11, 8, 0]);
+  r = presentOf(places, () => 30); // an event: the desks full, the rest stand
+  assert.deepEqual([count(r, 'A'), count(r, 'B'), count(r, 'C')], [12, 8, 10]);
+  r = presentOf(places, () => 10); // half full each: 6 and 4
+  assert.deepEqual([count(r, 'A'), count(r, 'B')], [6, 4]);
+  // all three at one priority: each the same share
+  const one = places.map((p) => ({ ...p, prio: 1 }));
+  r = presentOf(one, () => 25);
+  assert.deepEqual([count(r, 'A'), count(r, 'B'), count(r, 'C')], [6, 4, 15]);
+});
+
+test('a parent zone: a crowd scattered and an array kept only within it', async () => {
+  const { scatter, fittings, setFloorsOf } = await import('../src/model/occupancy.js');
+  const box = (x0, s) => [[x0, 0], [x0 + s, 0], [x0 + s, s], [x0, s]];
+  const floors = [{ zone: 'A', poly: box(0, 10) }, { zone: 'B', poly: box(10, 10) }];
+  const shape = { kind: 'poly', pts: [[2, 2], [18, 2], [18, 8], [2, 8]] };
+  const both = scatter({ shape, count: 60, seed: 3, posture: 'standing' }, floors), inA = scatter({ shape, count: 60, seed: 3, posture: 'standing', zone: 'A' }, floors);
+  assert.ok(both.people.some((p) => p.zone === 'B'));
+  assert.ok(inA.people.length > 0 && inA.people.every((p) => p.zone === 'A'));
+  setFloorsOf((z, zone) => floors.filter((f) => !zone || f.zone === zone).map((f) => f.poly));
+  const ax = { by: 'spacing', n: 1, sp: 2, just: 'centre' };
+  const it = { z: 0, box: { c: [9, 5], u: [1, 0], bw: 16, bh: 0 }, arr: { x: ax, y: ax }, w: 0.6, d: 0.6 };
+  assert.equal(fittings(it).length, 8); // x = 2 to 16; the one at 10 straddles the two zones
+  assert.ok(fittings({ ...it, zone: 'A' }).every((p) => p[0] < 10) && fittings({ ...it, zone: 'A' }).length === 4);
+  assert.equal(fittings({ ...it, zone: 'C' }).length, 0); // a zone not on its level: none
+  setFloorsOf(null);
 });

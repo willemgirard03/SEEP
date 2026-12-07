@@ -1,8 +1,12 @@
-// People and lights in the 3D view (src/model/occupancy.js): low-poly figures, seated on a simple chair
-// or standing, with small idle movements so a held hour is not frozen (weight shifting, the head
-// turning, a slow sway, each at its own pace); and light fittings - a ceiling panel, a suspended
-// fitting on its cables, a floor lamp - glowing; and furniture: a table's top on four legs, a chair at
-// each of its seats.
+// People and lights in the 3D view (src/model/occupancy.js): each person a floating torso (a rounded
+// box) and a head (a sphere), white, at a seated or standing height (on a simple chair where a crowd
+// sits), with small idle movements so a held hour is not frozen (a slow sway, leaning, weight shifting,
+// each at its own pace); light fittings - a ceiling panel, a suspended fitting on its cables, a floor
+// lamp - glowing; and furniture, white: a table's top on four legs, a chair at each of its seats.
+//
+// Outlined as drawings are: a part's edges (where its faces meet at 40 degrees or more) drawn as dark
+// lines; the rounded torso and the head, which have none, a dark silhouette (a shell a little larger,
+// seen from inside).
 //
 // Over the cuts: a clipping plane does not cut them. Each person or fitting shows whole until all of it
 // lies beyond a plane (within the plane's bounds), and then goes. They are drawn over the air on the
@@ -10,24 +14,21 @@
 // the stencil where it is seen), then again after the cuts' fills, without the depth test, only where
 // it was marked - so a fill in front of a person does not hide them, a wall still does.
 //
-// new OccupancyView(view) ; .update(state, peopleOf(crowd), selected, ghost) ; .dispose()
+// new OccupancyView(view) ; .update(state, peopleOf(crowd), selected, ghost, lit) ; .dispose()
 
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { fittings, LIGHT_TYPES, seatsOf } from '../src/model/occupancy.js';
 import { removes } from './sections.js';
 
-const SKIN = '#E7DDD2', CLOTH = '#5E6F73', CHAIR = '#9A8F84', LIT = '#FFF4C8', METAL = '#6E6A66', WOOD = '#C9B79C';
-const SEL = '#2F6F68', GHOST = '#8FB3AE';
+const WHITE = '#FFFFFF', LIT = '#FFF4C8', METAL = '#6E6A66', UNLIT = '#D8D6D0';
+const LEVELS = 4; // a fitting's lit level drawn in quarters
+const SEL = '#2F6F68', GHOST = '#8FB3AE', EDGE = '#2B2B2B';
 
-// shared low-poly parts (m): a body is a few boxes and a faceted head
+// shared parts (m): a person is a torso (shoulders across x, facing +y) and a head
 const G = {
-  head: new THREE.IcosahedronGeometry(0.11, 0),
-  torso: new THREE.BoxGeometry(0.36, 0.22, 0.55),
-  pelvis: new THREE.BoxGeometry(0.32, 0.2, 0.16),
-  limbV: new THREE.BoxGeometry(0.12, 0.12, 0.84), // a standing leg
-  arm: new THREE.BoxGeometry(0.085, 0.085, 0.58),
-  thigh: new THREE.BoxGeometry(0.13, 0.44, 0.13),
-  shin: new THREE.BoxGeometry(0.12, 0.12, 0.46),
+  head: new THREE.SphereGeometry(0.1, 16, 12),
+  torso: new RoundedBoxGeometry(0.44, 0.24, 0.55, 4, 0.1),
   seat: new THREE.BoxGeometry(0.44, 0.44, 0.05),
   back: new THREE.BoxGeometry(0.44, 0.05, 0.42),
   chairLeg: new THREE.BoxGeometry(0.035, 0.035, 0.42),
@@ -35,6 +36,10 @@ const G = {
   base: new THREE.CylinderGeometry(0.15, 0.15, 0.03, 10),
 };
 const shared = new Set(Object.values(G));
+// the parts outlined by a silhouette, each with its shell's scale (about 12 mm out all round)
+const SHELL = new Map([G.head, G.torso].map((g) => { g.computeBoundingBox(); const s = g.boundingBox.getSize(new THREE.Vector3()); return [g, new THREE.Vector3(1 + 0.024 / s.x, 1 + 0.024 / s.y, 1 + 0.024 / s.z)]; }));
+// the edges of the shared parts, made once
+const edgesOf = new Map();
 
 // the first drawing: as usual, marking the stencil where it is seen
 const firstPass = (m) => Object.assign(m, { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
@@ -50,13 +55,21 @@ export class OccupancyView {
     this.group = new THREE.Group();
     this.group.userData.noPick = true;
     view.scene.add(this.group);
-    const lam = (color, o = {}) => firstPass(new THREE.MeshLambertMaterial({ color, flatShading: true, ...o }));
+    // pushed back a little in depth, so their edges draw over their faces
+    const lam = (color, o = {}) => firstPass(new THREE.MeshLambertMaterial({ color, flatShading: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, ...o }));
     this.mat = {
-      skin: lam(SKIN), cloth: lam(CLOTH), chair: lam(CHAIR), metal: lam(METAL), wood: lam(WOOD), sel: lam(SEL), ghost: lam(GHOST, { transparent: true, opacity: 0.55 }),
-      lit: firstPass(new THREE.MeshBasicMaterial({ color: LIT })), shade: firstPass(new THREE.MeshBasicMaterial({ color: LIT, side: THREE.DoubleSide })),
+      white: lam(WHITE, { flatShading: false }), metal: lam(METAL), sel: lam(SEL, { flatShading: false }), ghost: lam(GHOST, { transparent: true, opacity: 0.55, flatShading: false }),
+      lit: firstPass(new THREE.MeshBasicMaterial({ color: LIT, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 })), shade: firstPass(new THREE.MeshBasicMaterial({ color: LIT, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 })),
+      // a fitting dimmed or off: between unlit and lit, in quarters
+      ...Object.fromEntries(Array.from({ length: LEVELS + 1 }, (_, i) => [`lv${i}`, firstPass(new THREE.MeshBasicMaterial({ color: new THREE.Color(UNLIT).lerp(new THREE.Color(LIT), i / LEVELS), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }))])),
       cable: firstPass(new THREE.LineBasicMaterial({ color: METAL })),
+      edge: firstPass(new THREE.LineBasicMaterial({ color: EDGE })),
+      shell: firstPass(new THREE.MeshBasicMaterial({ color: EDGE, side: THREE.BackSide })),
     };
     this.twin = new Map(Object.values(this.mat).map((m) => [m, secondPass(m)]));
+    // the edges' second drawing keeps the depth test (drawn after the faces' second, which would cover
+    // them, it shows only the edges in front: none from behind the part)
+    Object.assign(this.twin.get(this.mat.edge), { depthTest: true });
     this.objects = []; // { g, box (view coordinates, unmoved), figure? }
     this.timer = 0;
   }
@@ -70,46 +83,46 @@ export class OccupancyView {
     const t = new THREE.Mesh(geo, this.twin.get(mat));
     t.renderOrder = 4;
     o.add(t);
+    // its outline: a silhouette shell for a rounded part, else its edges (drawn twice, as the part)
+    const sh = SHELL.get(geo);
+    if (sh) { const h = new THREE.Mesh(geo, this.mat.shell); h.scale.copy(sh); h.renderOrder = 1; o.add(h); }
+    else {
+      let eg = edgesOf.get(geo);
+      if (!eg) { eg = new THREE.EdgesGeometry(geo, 40); if (shared.has(geo)) { edgesOf.set(geo, eg); shared.add(eg); } }
+      const l = new THREE.LineSegments(eg, this.mat.edge), l2 = new THREE.LineSegments(eg, this.twin.get(this.mat.edge));
+      l.renderOrder = 1; l2.renderOrder = 5; l.add(l2); o.add(l);
+    }
     parent.add(o);
     return o;
   }
 
-  // A figure: a group whose parts the idle movement turns. Seated on a chair facing +y, or standing.
+  // A figure: a group whose upper part the idle movement turns: a torso floating from 0.95 m standing
+  // (0.5 m seated, on a chair facing +y where it brings its own) and a head just above it.
   figure(seated, look, withChair = true) {
-    const m = this.mat, cloth = look === 'sel' ? m.sel : look === 'ghost' ? m.ghost : m.cloth, skin = look === 'ghost' ? m.ghost : m.skin, chair = look === 'ghost' ? m.ghost : m.chair;
+    const m = this.mat, body = look === 'sel' ? m.sel : look === 'ghost' ? m.ghost : m.white, chair = look === 'ghost' ? m.ghost : m.white;
     const g = new THREE.Group(), upper = new THREE.Group(), add = (geo, mat, x, y, z, parent = g) => this.part(geo, mat, x, y, z, parent);
     g.add(upper);
-    if (seated) {
-      if (withChair) {
-        add(G.seat, chair, 0, 0, 0.43); add(G.back, chair, 0, -0.2, 0.67);
-        for (const [x, y] of [[-0.19, -0.19], [0.19, -0.19], [-0.19, 0.19], [0.19, 0.19]]) add(G.chairLeg, chair, x, y, 0.21);
-      }
-      add(G.pelvis, cloth, 0, -0.04, 0.53);
-      for (const s of [-1, 1]) { add(G.thigh, cloth, s * 0.09, 0.17, 0.53); add(G.shin, cloth, s * 0.09, 0.38, 0.24); }
-      upper.position.set(0, -0.06, 0.6);
-      add(G.torso, cloth, 0, 0, 0.27, upper);
-      for (const s of [-1, 1]) add(G.arm, cloth, s * 0.23, 0.12, 0.2, upper).rotation.x = -0.9;
-      return { g, upper, head: add(G.head, skin, 0, 0, 0.66, upper), seated };
+    if (seated && withChair) {
+      add(G.seat, chair, 0, 0, 0.43); add(G.back, chair, 0, -0.2, 0.67);
+      for (const [x, y] of [[-0.19, -0.19], [0.19, -0.19], [-0.19, 0.19], [0.19, 0.19]]) add(G.chairLeg, chair, x, y, 0.21);
     }
-    add(G.pelvis, cloth, 0, 0, 0.92);
-    for (const s of [-1, 1]) add(G.limbV, cloth, s * 0.09, 0, 0.43);
-    upper.position.set(0, 0, 0.98);
-    add(G.torso, cloth, 0, 0, 0.28, upper);
-    for (const s of [-1, 1]) add(G.arm, cloth, s * 0.24, 0, 0.22, upper);
-    return { g, upper, head: add(G.head, skin, 0, 0, 0.68, upper), seated };
+    upper.position.set(0, seated ? -0.04 : 0, seated ? 0.5 : 0.95);
+    add(G.torso, body, 0, 0, 0.275, upper);
+    return { g, upper, head: add(G.head, body, 0, 0.02, 0.69, upper), seated };
   }
 
   // Fittings: a ceiling panel just under the ceiling; a suspended one hung on two cables; a floor lamp.
-  fitting(L, x, y, look) {
+  fitting(L, x, y, look, level = null) {
     const o = this.view.origin || [0, 0, 0], g = new THREE.Group(), t = LIGHT_TYPES[L.type] || LIGHT_TYPES.ceiling;
     g.position.set(x - o[0], y - o[1], L.z - o[2]);
     g.rotation.z = Math.atan2(L.box.u[1], L.box.u[0]);
-    const glow = look === 'sel' ? this.mat.sel : look === 'ghost' ? this.mat.ghost : this.mat.lit;
+    const dim = level == null ? null : this.mat[`lv${Math.round(Math.max(0, Math.min(1, level)) * LEVELS)}`];
+    const glow = look === 'sel' ? this.mat.sel : look === 'ghost' ? this.mat.ghost : dim || this.mat.lit;
     if (L.type === 'floor') {
       const h = L.height ?? t.height, pole = this.part(G.pole, this.mat.metal, 0, 0, h / 2, g);
       pole.rotation.x = Math.PI / 2; pole.scale.y = h;
       this.part(G.base, this.mat.metal, 0, 0, 0.015, g).rotation.x = Math.PI / 2;
-      this.part(new THREE.CylinderGeometry(0.12, Math.max(0.15, L.w / 2), 0.25, 10, 1, true), look ? glow : this.mat.shade, 0, 0, h, g).rotation.x = Math.PI / 2;
+      this.part(new THREE.CylinderGeometry(0.12, Math.max(0.15, L.w / 2), 0.25, 10, 1, true), look || dim ? glow : this.mat.shade, 0, 0, h, g).rotation.x = Math.PI / 2;
       return g;
     }
     const zc = L.ceiling - L.z, drop = L.type === 'suspended' ? L.drop ?? t.drop : 0.03;
@@ -129,7 +142,7 @@ export class OccupancyView {
     const o = this.view.origin || [0, 0, 0], g = new THREE.Group();
     g.position.set(x - o[0], y - o[1], F.z - o[2]);
     g.rotation.z = Math.atan2(F.box.u[1], F.box.u[0]);
-    const wood = look === 'sel' ? this.mat.sel : look === 'ghost' ? this.mat.ghost : this.mat.wood, chair = look === 'sel' ? this.mat.sel : look === 'ghost' ? this.mat.ghost : this.mat.chair;
+    const wood = look === 'sel' ? this.mat.sel : look === 'ghost' ? this.mat.ghost : this.mat.white, chair = wood;
     if (F.kind === 'table') {
       const h = F.h || 0.74;
       this.part(new THREE.BoxGeometry(F.w, F.d, 0.03), wood, 0, 0, h - 0.015, g);
@@ -149,7 +162,8 @@ export class OccupancyView {
 
   // state: what is drawn; figures(state): the people present ({ x, y, z, yaw, seated, chair, phase,
   // name }); ghost: { crowds, lights } shown pale (a paste being placed), or null
-  update(state, figures, selected = null, ghost = null) {
+  // lit: how lit each fitting is (occupancy.js lightsAt: 'l<id>.<k>' -> 0..1), or null: all lit
+  update(state, figures, selected = null, ghost = null, lit = null) {
     for (const c of [...this.group.children]) { this.group.remove(c); c.traverse((x) => { if (x.geometry && !shared.has(x.geometry)) x.geometry.dispose(); }); }
     this.objects = [];
     const o = this.view.origin || [0, 0, 0];
@@ -162,7 +176,7 @@ export class OccupancyView {
         f.yaw = p.yaw; f.phase = p.phase;
         put(f.g, f);
       }
-      for (const L of st.lights) { const look = lookOf(`light:${L.id}`); for (const [x, y] of fittings(L)) put(this.fitting(L, x, y, look)); }
+      for (const L of st.lights) { const look = lookOf(`light:${L.id}`); fittings(L).forEach(([x, y], k) => put(this.fitting(L, x, y, look, st === state ? lit?.get(`l${L.id}.${k}`) ?? null : null))); }
       for (const F of st.furniture || []) { const look = lookOf(`furn:${F.id}`); for (const [x, y] of fittings(F)) put(this.piece(F, x, y, look)); }
     };
     draw(state, (n) => (n === selected ? 'sel' : null));
@@ -205,7 +219,6 @@ export class OccupancyView {
       for (const { figure: f } of this.objects) {
         if (!f) continue;
         const p = f.phase;
-        f.head.rotation.z = 0.35 * Math.sin(t * 0.37 + p) * Math.sin(t * 0.11 + 2 * p); // looking about
         f.upper.rotation.y = 0.04 * Math.sin(t * 0.8 + p); // a slow sway
         if (f.seated) f.upper.rotation.x = 0.06 * Math.sin(t * 0.23 + p); // leaning in and back
         else { f.upper.position.x = 0.02 * Math.sin(t * 0.3 + p); f.g.rotation.z = f.yaw + 0.08 * Math.sin(t * 0.07 + p); } // weight shifting

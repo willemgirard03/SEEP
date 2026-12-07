@@ -30,8 +30,11 @@ was built when) and METHODS.md (every method and its source) only for the part y
   ```
 
   Also `key('Escape')`, `cursor()`, `notes()`, `zones()`, `surfaces({ zone, type })`,
-  `wallMid(name)`, `screen(p)`, and `__seep.app` (tools, view, model, massing, occ). Hidden tabs get
-  their animation frames on a timer there, so no workaround is needed. Clicks land on whatever is
+  `wallMid(name)`, `screen(p)`, and `__seep.app` (tools, view, model, massing, occ). Hidden tabs, and
+  the pane's background tabs (which say they are visible but get no frames), get their animation
+  frames on a timer there, so no workaround is needed. Don't emulate a viewport size in a background
+  tab: the hooks hung there. Pointer events sent to `window` itself (not an element) throw in the
+  page's own pointermove listener; send them to an element, as the hooks do. Clicks land on whatever is
   drawn at the point; one covered by a pop-up or the library throws, naming it.
 - **Servers:** `.claude/launch.json` one folder up has `natvent` (port 8000) and `natvent-2` (8010),
   both `tools/serve.mjs`; the app is `/app/import.html`. Examples are on the landing page.
@@ -81,11 +84,13 @@ drawing people, furniture and lights; arrays move as they are inside their bound
 edge cut off); Edit boundary with its own gumball and Corner / Extend / Align; the Populate library as
 a persistent sidebar (Library button; Esc only stops drawing); on imported models, walls drawn with
 their thickness and snapped along the plan's north, and Align, Merge zones, Merge surfaces and Remove
-seam; the test hooks.
+seam; the test hooks; Typical and Max people (schedules 0–2), fill priority in tiers and a parent zone for
+each array (PLAN.md, Typical and Max).
 
 Open:
 - Split wall on imported models (needs new side walls: Push/pull moves a zone's whole wall plane).
-- The imported-model merges have unit tests but no EnergyPlus run yet.
+- The imported-model merges, and the per-zone schedule copies written for Max, have unit tests but no
+  EnergyPlus run yet.
 - Asked, not answered: keep the source days (e.g. "(Weekdays)") as a hint in the profile list?
 - Not built: the project file and autosave, design options, snapshots.
 - Next for the user: analysis features, then presenting the tool.

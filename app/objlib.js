@@ -1,14 +1,30 @@
 // The Populate sidebar (PLAN.md, Library sidebar): at the left of the views, opened from the ribbon's
 // Populate group and open until it is closed (its ×) - a draw command ending (Esc) leaves it open. One
-// scrolling library in sections, People, Furniture and Lights (each folds), their presets as tiles drawn
-// as in a plan with their key figures. A click on a tile starts drawing it (or switches to it); on the
+// scrolling library in three tabs: Populate, in sections People, Furniture and Lights; Openings, in
+// Windows and Doors; Assemblies, in Walls, Roofs, Floors and Glazing (each section folds), their presets
+// as tiles drawn as in a plan (a window as in an elevation, an assembly in section) with their key
+// figures. An assembly's tile and its settings (its layers) come from the page (lib() items with pic,
+// fig and uses; asmPane(id): the settings' HTML, its fields handled by the page). A click on a tile starts drawing it (or switches to it); on the
 // tile being drawn, stops. The preset being drawn (else the one the selection is made from, else the
-// last clicked) opens under its section to be renamed, changed (every light or piece made from it
-// follows: presets are linked), duplicated, or deleted when it is one made here and nothing uses it.
+// last clicked) opens in the pane under the tiles (its height dragged by the divider above it) to be
+// renamed, changed (every light or piece made from it follows: presets are linked), duplicated, or
+// deleted when it is one made here and nothing uses it. People (Seated, Standing) being drawn or last
+// clicked open their settings for the people drawn next (peopleSet(id), onPeopleSet(id, key, value):
+// activity, buffer (m), density (people per m2, null: the zone's)); those drawn keep their own.
 //
 // new ObjLibrary(el, { lib(), people(), uses(id), state() -> { drawing: { cat, id } | null, selected:
-//   { cat, id } | null }, onPick(cat, id), onSet(id, key, value), onDuplicate(id), onDelete(id),
-//   onClose(), onFold(folded) })  .show() ; .hide() ; .refresh()   (cat: 'people' | 'furniture' | 'light')
+//   { cat, id } | null, many?: { n, byCat: { cat: { n, ids } }, same: { cat, id } | null } },
+//   onPick(cat, id), onSet(id, key, value), onDuplicate(id), onSave(id), onDelete(id),
+//   onFold(folded), onTab(tab), asmPane(id), tabFoot(tab) })  .show() ; .hide() ; .refresh() ;
+//   .setTab(tab) ; .setFolded(folded)   (cat: 'people' | 'furniture' | 'light' | 'window' | 'door' | 'asm-facade' | 'asm-partition' |
+//   'asm-roof' | 'asm-intfloor' | 'asm-extfloor' | 'asm-ground' | 'asm-glazing' (an assembly's section: its
+//   type); tab: 'populate' | 'openings' | 'assemblies')
+// With one placed selected (state().selected), a tile of its kind clicked changes it (the page's onPick),
+// and Duplicate is Save as new: a copy with the selection's own spacing or size, given to it.
+// A window or door type: name, w, h (m), a window's sill (m) and sash, and maxFactor (0 to 1). Each
+// kind ends in New (lib() item with isNew): settings from the selected ones without a type (or from
+// scratch), saved as a type (onSave). Many selected: each one's type lit, their number and types over
+// the settings, and a tile clicked gives it to all of its kind.
 // Its header's chevron folds it to a narrow strip at the left (the chevron and its name, turned) and
 // opens it again; folded or not, and each section's folding, are remembered in this browser.
 // key: name, w, d, h (m), watts, seats, sides, drop, height (m). An array's spacing is its own (its
@@ -18,12 +34,30 @@ import { seatsOf } from '../src/model/occupancy.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const mm = (m) => Math.round(m * 1000);
-const COL = { light: '#B8860B', furniture: '#7A6A58', people: '#C65D3B' };
-const SECTIONS = [['people', 'People'], ['furniture', 'Furniture'], ['light', 'Lights']];
+const COL = { light: '#B8860B', furniture: '#4A4A4A', people: '#1FA39C', window: '#2F6F68', door: '#3A3A3A' };
+const TABS = { populate: [['people', 'People'], ['furniture', 'Furniture'], ['light', 'Lights']], openings: [['window', 'Windows'], ['door', 'Doors']], assemblies: [['asm-facade', 'Exterior walls'], ['asm-partition', 'Interior walls'], ['asm-roof', 'Roofs'], ['asm-intfloor', 'Interior floors'], ['asm-extfloor', 'Exposed floors'], ['asm-ground', 'Ground floors'], ['asm-glazing', 'Glazing']] };
+export const tabOf = (cat) => Object.keys(TABS).find((t) => TABS[t].some(([c]) => c === cat)) || 'populate';
+const isAsm = (cat) => String(cat).startsWith('asm-');
+// its width: no narrower than two tiles, no wider than half the window
+const MIN_W = 190, maxW = () => Math.max(MIN_W, Math.min(640, Math.round(innerWidth / 2)));
+const SASHES = [['casement', 'Casement'], ['awning', 'Awning'], ['hopper', 'Hopper']];
+// a window type as in an elevation (its sash's opening marked, the point at its hinge, as drawings
+// show it) over its sill; a door type in plan, its leaf (two for a wide one) swung open and its arc
+function openingIcon(p) {
+  const W = 64, H = 44, c = COL[p.cat], f = (n) => n.toFixed(1);
+  if (p.cat === 'window') {
+    const k = Math.min((W - 10) / p.w, (H - 8) / (p.h + 0.25)), w = p.w * k, h = p.h * k, x = (W - w) / 2, y = (H - h - 0.25 * k) / 2;
+    const m = { casement: [[x + w, y], [x, y + h / 2], [x + w, y + h]], awning: [[x, y + h], [x + w / 2, y], [x + w, y + h]], hopper: [[x, y], [x + w / 2, y + h], [x + w, y]] }[p.sash] || [];
+    return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" fill="${c}" fill-opacity="0.1" stroke="${c}" stroke-width="1.4"/><polyline points="${m.map((q) => q.map(f).join(',')).join(' ')}" fill="none" stroke="${c}" stroke-dasharray="3 2"/><line x1="${f(x - 3)}" y1="${f(y + h + 0.25 * k)}" x2="${f(x + w + 3)}" y2="${f(y + h + 0.25 * k)}" stroke="var(--ink3)"/></svg>`;
+  }
+  const two = p.w > 1.3, k = Math.min((W - 14) / p.w, (H - 8) / (two ? p.w / 2 : p.w)), w = p.w * k, x = (W - w) / 2, y = H - 6, r = two ? w / 2 : w;
+  const leaf = (hx, s) => `<line x1="${f(hx)}" y1="${f(y)}" x2="${f(hx)}" y2="${f(y - r)}" stroke="${c}" stroke-width="2"/><path d="M${f(hx)},${f(y - r)} A${f(r)},${f(r)} 0 0 ${s} ${f(hx + (s ? r : -r))},${f(y)}" fill="none" stroke="var(--ink3)" stroke-width="0.8" stroke-dasharray="3 2"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><line x1="2" y1="${y}" x2="${f(x)}" y2="${y}" stroke="var(--ink2)" stroke-width="3"/><line x1="${f(x + w)}" y1="${y}" x2="${W - 2}" y2="${y}" stroke="var(--ink2)" stroke-width="3"/>${leaf(x, 1)}${two ? leaf(x + w, 0) : ''}</svg>`;
+}
 // people drawn as a few of them, seated (with a chair behind) or standing
 function peopleIcon(p) {
   const c = COL.people, at = [[16, 14], [32, 22], [48, 13], [22, 32], [42, 32]];
-  return `<svg viewBox="0 0 64 44" width="64" height="44" aria-hidden="true">${at.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4" fill="${c}" fill-opacity="0.75"/>${p.id === 'seated' ? `<rect x="${x - 5}" y="${y + 5}" width="10" height="3" fill="none" stroke="${c}" stroke-width="1"/>` : ''}`).join('')}</svg>`;
+  return `<svg viewBox="0 0 64 44" width="64" height="44" aria-hidden="true">${at.map(([x, y]) => `<rect x="${x - 6}" y="${y - 2.5}" width="12" height="5" rx="2.5" fill="${c}" fill-opacity="${p.id === 'seated' ? 0.45 : 0.7}" stroke="#10302D" stroke-width="0.8"/><circle cx="${x}" cy="${y}" r="2.6" fill="${c}" stroke="#10302D" stroke-width="0.8"/>${p.id === 'seated' ? `<rect x="${x - 5}" y="${y + 5}" width="10" height="3" fill="none" stroke="${c}" stroke-width="1"/>` : ''}`).join('')}</svg>`;
 }
 
 // a preset drawn as in a plan, fitted to a 64 x 44 box
@@ -42,7 +76,7 @@ function icon(p) {
     g += rect(0, 0, p.w, p.d, `fill="${c}" fill-opacity="0.12" stroke="${c}" stroke-width="1.4"${p.kind === 'suspended' ? ' stroke-dasharray="4 2"' : ''}`);
     if (p.kind === 'ceiling') g += `<line x1="${X(-p.w / 2)}" y1="${Y(-p.d / 2)}" x2="${X(p.w / 2)}" y2="${Y(p.d / 2)}" stroke="${c}"/><line x1="${X(p.w / 2)}" y1="${Y(-p.d / 2)}" x2="${X(-p.w / 2)}" y2="${Y(p.d / 2)}" stroke="${c}"/>`;
   } else {
-    if (p.kind === 'table') g += rect(0, 0, p.w, p.d, `fill="${c}" fill-opacity="0.12" stroke="${c}" stroke-width="1.4"`);
+    if (p.kind === 'table') g += rect(0, 0, p.w, p.d, `fill="none" stroke="${c}" stroke-width="1.2"`);
     for (const s of seats) g += chair(s, p.kind === 'chair' ? p.w : 0.45, X, Y, k, c);
   }
   return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true">${g}</svg>`;
@@ -55,6 +89,8 @@ export function chair(s, size, X, Y, k, c) {
 }
 // its key figures, short
 function figures(p) {
+  if (isAsm(p.cat)) return p.fig || '';
+  if (p.cat === 'window' || p.cat === 'door') return `${mm(p.w)} × ${mm(p.h)} · max ${p.maxFactor.toFixed(2)}`;
   if (p.cat === 'light') return `${mm(p.w)} × ${mm(p.d)} · ${p.watts} W`;
   if (p.kind === 'chair') return `${mm(p.w)} × ${mm(p.d)}`;
   return `${mm(p.w)} × ${mm(p.d)} · ${p.seats} seat${p.seats === 1 ? '' : 's'}`;
@@ -63,36 +99,108 @@ function figures(p) {
 export class ObjLibrary {
   constructor(el, api) {
     this.el = el; this.api = api; this.focus = null; // the tile last clicked: { cat, id }
+    const keep = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
+    this.keep = keep;
     const load = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
     this.folded = load('nvv.objlib.folded', '0') === '1';
+    this.tab = TABS[load('nvv.objlib.tab', 'populate')] ? load('nvv.objlib.tab', 'populate') : 'populate';
     try { this.shut = new Set(JSON.parse(load('nvv.objlib.shut', '[]'))); } catch { this.shut = new Set(); }
-    const keep = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
+    // the settings' pane under the tiles: its height (the divider above it dragged), kept in this browser
+    this.botH = Number(load('nvv.objlib.split', '300')) || 300;
+    // its width (its right edge dragged), kept in this browser; the views beside it follow (--libw)
+    this.width = Math.max(MIN_W, Number(load('nvv.objlib.w', '236')) || 236);
+    this.applyWidth();
+    el.addEventListener('pointerdown', (e) => {
+      const edge = e.target.closest('.olgrip');
+      if (edge && e.button === 0) {
+        e.preventDefault();
+        const x0 = e.clientX, w0 = this.width;
+        try { edge.setPointerCapture(e.pointerId); } catch { /* not a live pointer */ }
+        el.classList.add('sizing');
+        const move = (ev) => { this.width = Math.round(Math.max(MIN_W, Math.min(maxW(), w0 + ev.clientX - x0))); this.applyWidth(); };
+        const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); el.classList.remove('sizing'); keep('nvv.objlib.w', String(this.width)); };
+        addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+        return;
+      }
+      // a tile dragged starts its command (a click only opens it, or gives it to the selection): over a
+      // view its preview follows the pointer, over a thing it would replace that is lit; let go, it is
+      // placed there (the command's first click) or replaces the thing
+      const tile = e.target.closest('[data-ol-pick]');
+      if (tile && e.button === 0 && this.api.onDrop) {
+        const x0 = e.clientX, y0 = e.clientY, cat = tile.dataset.olCat, id = tile.dataset.olPick;
+        let ghost = null;
+        const move = (ev) => {
+          if (!ghost && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+          if (!ghost) { ghost = tile.cloneNode(true); ghost.className = 'oltile olghost'; ghost.removeAttribute('title'); ghost.style.width = `${tile.offsetWidth}px`; document.body.appendChild(ghost); this.api.dragStart?.(cat, id); }
+          ghost.style.left = `${ev.clientX + 10}px`; ghost.style.top = `${ev.clientY + 10}px`;
+          const at = this.api.dropAt?.(ev.clientX, ev.clientY, cat, id);
+          ghost.classList.toggle('olok', !!at); ghost.classList.toggle('olonto', at === 'onto');
+        };
+        const up = (ev) => {
+          removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+          if (!ghost) return;
+          ghost.remove();
+          this.dragged = true; setTimeout(() => { this.dragged = false; }, 0); // no click after a drag
+          if (ev.type === 'pointerup' && this.api.dropAt?.(ev.clientX, ev.clientY, cat, id)) { this.focus = { cat, id }; this.api.onDrop(cat, id, ev.clientX, ev.clientY); }
+          else this.api.dropEnd?.(); // let go elsewhere: what the drag started stops
+        };
+        addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+        return;
+      }
+      const bar = e.target.closest('.olsplit'), bot = el.querySelector('.olbot');
+      if (!bar || !bot || e.button !== 0) return;
+      e.preventDefault();
+      const y0 = e.clientY, h0 = bot.offsetHeight;
+      try { bar.setPointerCapture(e.pointerId); } catch { /* not a live pointer */ }
+      const move = (ev) => {
+        this.botH = Math.round(Math.max(80, Math.min(el.clientHeight - 90, h0 - (ev.clientY - y0))));
+        bot.style.height = `${this.botH}px`;
+      };
+      const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); keep('nvv.objlib.split', String(this.botH)); };
+      addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+    });
     el.addEventListener('click', (e) => {
       const t = e.target.closest('[data-ol-pick]');
+      if (t && this.dragged) return;
       if (t) { this.focus = { cat: t.dataset.olCat, id: t.dataset.olPick }; this.api.onPick(t.dataset.olCat, t.dataset.olPick); return; }
+      const tb = e.target.closest('[data-ol-tab]');
+      if (tb) { this.setTab(tb.dataset.olTab); return; }
       const sec = e.target.closest('[data-ol-sec]');
       if (sec) { const k = sec.dataset.olSec; if (this.shut.has(k)) this.shut.delete(k); else this.shut.add(k); keep('nvv.objlib.shut', JSON.stringify([...this.shut])); this.refresh(); return; }
       const b = e.target.closest('[data-ol-act]');
       if (!b) return;
       const p = this.edited();
       if (b.dataset.olAct === 'dup' && p) this.api.onDuplicate(p.id);
+      if (b.dataset.olAct === 'save' && p) this.api.onSave?.(p.id);
       if (b.dataset.olAct === 'del' && p) this.api.onDelete(p.id);
-      if (b.dataset.olAct === 'close') this.api.onClose?.();
-      if (b.dataset.olAct === 'fold') {
-        this.folded = !this.folded;
-        keep('nvv.objlib.folded', this.folded ? '1' : '0');
-        this.refresh();
-        this.api.onFold?.(this.folded);
-      }
+      if (b.dataset.olAct === 'fold') this.setFolded(!this.folded);
     });
+    // Esc in one of its fields leaves the field (what was typed kept), and does nothing else
+    addEventListener('keydown', (e) => {
+      const a = document.activeElement;
+      if (e.key !== 'Escape' || !a || !el.contains(a) || !/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      a.blur();
+    }, true);
     el.addEventListener('change', (e) => {
       const t = e.target, key = t.dataset.ol, p = this.edited();
       if (!key || !p) return;
       let v = t.value;
+      if (p.cat === 'people') {
+        // the people drawn next: buffer in mm, density per 100 m2 (blank: the zone's)
+        const n = Number(String(v).replace(',', '.').trim());
+        if (key === 'buffer') { if (!Number.isFinite(n)) { this.refresh(); return; } v = Math.max(0, n / 1000); }
+        if (key === 'density') { if (String(v).trim() === '') v = null; else if (Number.isFinite(n) && n >= 0) v = n / 100; else { this.refresh(); return; } }
+        this.api.onPeopleSet?.(p.id, key, v);
+        return;
+      }
+      if (key === 'sash' || key === 'asm') { this.api.onSet(p.id, key, v); return; }
       if (key !== 'name') {
         v = Number(String(v).replace(',', '.'));
         if (!Number.isFinite(v)) { this.refresh(); return; }
         if (['w', 'd', 'h', 'spacing', 'spX', 'spY', 'drop', 'height'].includes(key)) v = Math.max(0.05, v / 1000);
+        if (key === 'sill') v = Math.max(0, v / 1000);
+        if (key === 'maxFactor') v = Math.max(0, Math.min(1, v));
         if (key === 'seats') v = Math.max(0, Math.min(40, Math.round(v)));
         if (key === 'watts') v = Math.max(0, v);
       } else if (!v.trim()) { this.refresh(); return; }
@@ -100,25 +208,93 @@ export class ObjLibrary {
     });
   }
   show() { this.el.hidden = false; this.refresh(); }
+  setTab(tab) { this.tab = TABS[tab] ? tab : 'populate'; this.keep('nvv.objlib.tab', this.tab); this.refresh(); this.api.onTab?.(this.tab); }
   hide() { this.el.hidden = true; }
+  setFolded(folded) {
+    if (this.folded === !!folded) return;
+    this.folded = !!folded;
+    this.keep('nvv.objlib.folded', this.folded ? '1' : '0');
+    this.refresh();
+    this.api.onFold?.(this.folded);
+  }
+  applyWidth() { document.documentElement.style.setProperty('--libw', `${this.width}px`); }
   // the preset open for changing: the one being drawn, else the selection's, else the last clicked
+  // (people: the settings for the next drawn, not a selected crowd's: that has its own pop-up)
   edited() {
     const st = this.api.state(), lib = this.api.lib();
-    for (const w of [st.drawing, st.selected, this.focus]) { const p = w && w.cat !== 'people' && lib.find((q) => q.id === w.id && q.cat === w.cat); if (p) return p; }
+    const many = !st.drawing && st.many;
+    for (const w of [st.drawing, st.selected, many ? many.same : null, many ? null : this.focus]) {
+      if (!w) continue;
+      if (!TABS[this.tab].some(([c]) => c === w.cat)) continue; // only the tab's own
+      if (w.cat === 'people') { if (w !== st.selected) { const q = this.api.peopleSet?.(w.id); if (q) return q; } continue; }
+      const p = lib.find((q) => q.id === w.id && q.cat === w.cat);
+      if (p) return p;
+    }
     return null;
   }
   refresh() {
     if (this.el.hidden) return;
     this.el.classList.toggle('folded', this.folded);
     const fold = `<button type="button" class="olfold" data-ol-act="fold" aria-expanded="${!this.folded}" title="${this.folded ? 'Open the library' : 'Fold the library to the side'}">${this.folded ? '›' : '‹'}</button>`;
-    if (this.folded) { this.el.innerHTML = `${fold}<span class="olside">Populate</span>`; return; }
-    const st = this.api.state(), drawing = st.drawing, p = this.edited();
+    if (this.folded) { this.el.innerHTML = `${fold}<span class="olside">Library</span>`; return; }
+    const st = this.api.state(), drawing = st.drawing, p = this.edited(), many = !drawing && st.many ? st.many : null;
+    // something newly selected in a view that is in the library: its section opened, scrolled to (below)
+    // (only on its own tab: on another, it waits for its tab)
+    const selKey = st.selected && TABS[this.tab].some(([c]) => c === st.selected.cat) ? `${st.selected.cat}|${st.selected.id}` : null, selNew = selKey && selKey !== this.selShown;
+    if (selNew) this.shut.delete(st.selected.cat);
+    if (selKey || !st.selected) this.selShown = selKey;
     const tile = (cat, q, pic, fig) => {
-      const on = drawing?.cat === cat && drawing.id === q.id, sel = !on && st.selected?.cat === cat && st.selected.id === q.id;
-      return `<button type="button" class="oltile${sel ? ' olsel' : ''}" data-ol-cat="${cat}" data-ol-pick="${esc(q.id)}" aria-pressed="${on}" title="${esc(q.name)}${fig ? `: ${esc(fig)}` : ''}. ${on ? 'Being drawn: click to stop' : 'Click to draw it: in a plan, click for one or drag a box for an array (people: draw the boundary they fill)'}${q.own ? ' (made here)' : ''}">${pic}<span class="olname">${esc(q.name)}</span>${fig ? `<span class="olfig">${esc(fig)}</span>` : ''}</button>`;
+      // outlined: the selection's, the selected's, or the one open below (with nothing selected too)
+      const on = drawing?.cat === cat && drawing.id === q.id, sel = !on && ((st.selected?.cat === cat && st.selected.id === q.id) || !!many?.byCat[cat]?.ids.includes(q.id) || (p?.cat === cat && p.id === q.id));
+      const n = many?.byCat[cat]?.n || 0;
+      if (q.isNew) {
+        const tip = q.from ? `New: a ${cat} type from the selected ${cat}${n > 1 ? 's' : ''}, which ${n > 1 ? 'have' : 'has'} none yet (its size, ${cat === 'window' ? 'sill, sash and ' : ''}maximum opening factor): set below, and saved, ${n > 1 ? 'they take' : 'it takes'} it` : `New: a ${cat} type from scratch, set below and saved`;
+        return `<button type="button" class="oltile olnew${sel ? ' olsel' : ''}" data-ol-cat="${cat}" data-ol-pick="${esc(q.id)}" aria-pressed="false" title="${esc(tip)}">${pic}<span class="olname">New</span>${q.from ? `<span class="olfig">${esc(fig)}</span>` : ''}</button>`;
+      }
+      return `<button type="button" class="oltile${sel ? ' olsel' : ''}" data-ol-cat="${cat}" data-ol-pick="${esc(q.id)}" aria-pressed="${on}" title="${esc(q.name)}${fig ? `: ${esc(fig)}` : ''}. ${on ? 'Being drawn: click another to draw that instead (Esc stops)' : n ? `Click to give it to the ${n} selected` : st.selected?.cat === cat && !drawing ? 'Click to give it to the selection' : isAsm(cat) ? (cat === 'asm-glazing' ? 'Click to open it below; with a window selected, click to give it this glazing' : `Click to open it below; with a wall, roof or floor selected, click to give it this assembly; while drawing walls, click to draw them of it${cat === 'asm-facade' || cat === 'asm-partition' ? '; drag it into a view to draw walls of it' : ''}`) : cat === 'window' || cat === 'door' ? 'Click to open it below. Drag it into a view to place it: then point at a wall and click (Esc stops)' : cat === 'people' ? 'Click to open it below. Drag it into a plan to draw it: then draw the boundary they fill (Esc stops)' : 'Click to open it below. Drag it into a plan to draw it: then draw the boundary an array fills, or One for one alone (Esc stops)'}${q.own ? ' (made here)' : ''}">${pic}<span class="olname">${esc(q.name)}</span>${fig ? `<span class="olfig">${esc(fig)}</span>` : ''}</button>`;
     };
+    // the one being changed is the selection's own (its Duplicate is Save as new)
+    const mine = (q) => !drawing && st.selected?.cat === q.cat && st.selected.id === q.id;
     const num = (key, v, unit, tip, step = 50) => `<label class="olrow"><span class="tipped" title="${esc(tip)}">${esc(tip.split(':')[0])}</span><span><input class="popnum short" type="number" data-ol="${key}" value="${v}" step="${step}" min="0"> ${unit}</span></label>`;
+    // the people drawn next: what they do, how far in from the boundary, how many to the area
+    const peopleOf = (q) => {
+      // (their activity is their zone's: its pop-up)
+      const rows = [];
+      rows.push(num('buffer', mm(q.buffer || 0), 'mm', 'Buffer: how far in from the boundary they are kept (beyond the 600 mm they keep from walls)', 50));
+      rows.push(`<label class="olrow"><span class="tipped" title="Density: people per 100 m² of the boundary drawn. Blank: the zone's own (its People density, or 5 without one)">Density</span><span><input class="popnum short" type="number" data-ol="density" value="${q.density == null ? '' : +(q.density * 100).toFixed(2)}" step="1" min="0" placeholder="zone's"> /100 m²</span></label>`);
+      rows.push('<span class="muted tipped" title="People already drawn keep their own settings: change them in their pop-up">For the people drawn next</span>');
+      return `<div class="oledit"><b class="oleditname">${esc(q.name)} people</b>${rows.join('')}</div>`;
+    };
+    // a window or door type: its size (a window's sill and sash) and its maximum opening factor
+    const openingOf = (q) => {
+      const uses = q.isNew ? 0 : this.api.uses(q.id), rows = [`<label class="olrow"><span>Name</span><input class="popname" data-ol="name" value="${esc(q.name)}"></label>`];
+      rows.push(num('w', mm(q.w), 'mm', 'Width: of the opening'), num('h', mm(q.h), 'mm', 'Height: of the opening'));
+      if (q.cat === 'window') {
+        rows.push(num('sill', mm(q.sill), 'mm', 'Sill: the opening above the floor'));
+        rows.push(`<label class="olrow"><span class="tipped" title="Sash: how it opens. Casement: hinged at one side, out; awning: at the top, out; hopper: at the bottom, in">Sash</span><select class="popsel" data-ol="sash">${SASHES.map(([v, l]) => `<option value="${v}"${v === q.sash ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`);
+      }
+      const asm = this.api.openAsm?.(q);
+      if (asm) rows.push(`<label class="olrow"><span class="tipped" title="${q.cat === 'window' ? 'Glazing: the glazing assembly every window of this type takes (a tested one: bring others in from the library, Assemblies). As each is: each keeps its own' : 'Assembly: what every door of this type is made of (any opaque assembly; a door between rooms takes it on both sides). As each is: each keeps its own'}">${q.cat === 'window' ? 'Glazing' : 'Assembly'}</span>${asm}</label>`);
+      rows.push(`<label class="olrow"><span class="tipped" title="Maximum opening factor: the share of the opening that is open when it is fully open (EnergyPlus's Window/Door Opening Factor). Each one's Opening slider is a share of it, 0 to 1.${q.cat === 'window' ? ' A sash cannot give more than it frees at its hinge&#39;s limit.' : ''}">Max opening</span><span><input class="popnum short" type="number" data-ol="maxFactor" value="${q.maxFactor}" step="0.05" min="0" max="1"></span></label>`);
+      if (q.isNew) {
+        const n = many?.byCat[q.cat]?.n || (q.from ? 1 : 0);
+        rows.push(`<div class="poprow"><button type="button" class="pbtn" data-ol-act="save" title="${n ? `A type of these settings, given to the ${n === 1 ? `selected ${q.cat}` : `${n} selected`} (made its size)` : 'A type of these settings, picked to place next'}">Save</button></div>`);
+        return `<div class="oledit"><b class="oleditname tipped" title="${q.from ? `From ${esc(q.from)}${n > 1 ? ` (the first of ${n})` : ''}, which has no type yet` : 'From scratch'}">New ${q.cat} type</b>${rows.join('')}</div>`;
+      }
+      rows.push(`<span class="muted">${uses ? `${uses} placed: ${uses === 1 ? 'it follows' : 'they follow'} a change here` : 'None placed yet'}</span>`);
+      rows.push(`<div class="poprow">${mine(q) ? `<button type="button" class="pbtn" data-ol-act="dup" title="A copy of this type with the selected one's own size, given to it alone (the type stays as it is)">Save as new</button>` : '<button type="button" class="pbtn" data-ol-act="dup" title="A copy of this type to change on its own, picked to place next">Duplicate</button>'}${q.own ? `<button type="button" class="pbtn danger" data-ol-act="del" ${uses ? 'disabled title="In use: give those another type first"' : 'title="Take this type out of the library"'}>Delete</button>` : ''}</div>`);
+      return `<div class="oledit"><b class="oleditname">${esc(q.name)}</b>${rows.join('')}</div>`;
+    };
+    // an assembly: its name, its layers (the page's), Duplicate and, unused, Delete
+    const asmOf = (q) => {
+      const rows = [`<label class="olrow"><span>Name</span><input class="popname" data-ol="name" value="${esc(q.name)}"></label>`, `<div data-c="${esc(q.id)}">${this.api.asmPane?.(q.id) || ''}</div>`];
+      rows.push(`<div class="poprow"><button type="button" class="pbtn" data-ol-act="dup" title="${mine(q) ? "A copy of this assembly, with materials of its own, given to the selection alone (others keep this one)" : 'A copy of this assembly, with materials of its own'}">Duplicate</button>${q.uses ? '' : '<button type="button" class="pbtn danger" data-ol-act="del" title="Take this assembly out of the model (nothing uses it)">Delete</button>'}</div>`);
+      return `<div class="oledit"><b class="oleditname">${esc(q.name)}</b>${rows.join('')}</div>`;
+    };
     const editOf = (q) => {
+      if (isAsm(q.cat)) return asmOf(q);
+      if (q.cat === 'people') return peopleOf(q);
+      if (q.cat === 'window' || q.cat === 'door') return openingOf(q);
       const uses = this.api.uses(q.id), rows = [`<label class="olrow"><span>Name</span><input class="popname" data-ol="name" value="${esc(q.name)}"></label>`];
       rows.push(num('w', mm(q.w), 'mm', q.cat === 'furniture' && q.kind === 'table' ? 'Length: along its seats (the table grows as seats are added, until a length is typed here)' : 'Width: along the array'), num('d', mm(q.d), 'mm', 'Depth: across the array'));
       if (q.cat === 'light') {
@@ -136,15 +312,32 @@ export class ObjLibrary {
         rows.push(num('spY', mm(q.spY ?? q.d), 'mm', 'Spacing across: centre to centre across it, in an array drawn from this preset', 100));
       }
       rows.push(`<span class="muted">${uses ? `${uses} placed: a change here changes ${uses === 1 ? 'it' : 'them all'}` : 'None placed yet'}</span>`);
-      rows.push(`<div class="poprow"><button type="button" class="pbtn" data-ol-act="dup" title="A copy of this preset to change on its own, picked to draw next">Duplicate</button>${q.own ? `<button type="button" class="pbtn danger" data-ol-act="del" ${uses ? 'disabled title="In use: delete what is made from it first"' : 'title="Take this preset out of the library"'}>Delete</button>` : ''}</div>`);
+      rows.push(`<div class="poprow">${mine(q) ? `<button type="button" class="pbtn" data-ol-act="dup" title="A copy of this preset with the selected array's own spacing, given to it alone (the preset stays as it is)">Save as new</button>` : '<button type="button" class="pbtn" data-ol-act="dup" title="A copy of this preset to change on its own, picked to draw next">Duplicate</button>'}${q.own ? `<button type="button" class="pbtn danger" data-ol-act="del" ${uses ? 'disabled title="In use: delete what is made from it first"' : 'title="Take this preset out of the library"'}>Delete</button>` : ''}</div>`);
       return `<div class="oledit"><b class="oleditname">${esc(q.name)}</b>${rows.join('')}</div>`;
     };
     const lib = this.api.lib();
-    const secs = SECTIONS.map(([cat, word]) => {
+    const secs = TABS[this.tab].map(([cat, word]) => {
       const items = cat === 'people' ? this.api.people() : lib.filter((q) => q.cat === cat), shut = this.shut.has(cat);
-      const tiles = items.map((q) => (cat === 'people' ? tile(cat, q, peopleIcon(q), q.note) : tile(cat, q, icon(q), figures(q)))).join('');
-      return `<section class="olsec"><button type="button" class="olsechd" data-ol-sec="${cat}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} the ${word.toLowerCase()}">${shut ? '▸' : '▾'} ${word}</button>${shut ? '' : `<div class="oltiles">${tiles}</div>${p && p.cat === cat ? editOf(p) : ''}`}</section>`;
+      const tiles = items.map((q) => (cat === 'people' ? tile(cat, q, peopleIcon(q), q.note) : tile(cat, q, isAsm(cat) ? q.pic : cat === 'window' || cat === 'door' ? openingIcon(q) : icon(q), figures(q)))).join('');
+      if (!items.length && isAsm(cat)) return '';
+      return `<section class="olsec"><button type="button" class="olsechd" data-ol-sec="${cat}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} the ${word.toLowerCase()}">${shut ? '▸' : '▾'} ${word}</button>${shut ? '' : `<div class="oltiles">${tiles}</div>`}</section>`;
     }).join('');
-    this.el.innerHTML = `<div class="olhd"><b class="tipped" title="What to place in the plans: click a tile to draw it (Esc stops drawing, the library stays open). The preset being drawn, or the selection's, opens under its section to change; everything made from it follows.">Populate</b>${fold}<button type="button" class="olfold olx" data-ol-act="close" title="Close the library (Populate in the ribbon opens it again)">×</button></div>${secs}`;
+    // each pane keeps its scroll across the redraw (the settings' only while the same preset is open)
+    const top0 = this.el.querySelector('.oltop')?.scrollTop || 0, bot0 = p && p.id === this.botId ? this.el.querySelector('.olbot')?.scrollTop || 0 : 0;
+    this.botId = p?.id ?? null;
+    const tabBtn = (t, word, tip) => `<button type="button" class="oltab" data-ol-tab="${t}" aria-pressed="${this.tab === t}" title="${tip}">${word}</button>`;
+    const head = `<div class="olhd"><span class="oltabs">${tabBtn('populate', 'Populate', 'People, furniture and lights to draw in the plans: click a tile to draw it (Esc stops drawing, the library stays open). The preset being drawn, or the selection&#39;s, opens below the tiles to change; everything made from it follows.')}${tabBtn('openings', 'Openings', 'Window and door types to place in walls: click a tile, then a wall. The type being placed, or the selection&#39;s, opens below the tiles to change.')}${tabBtn('assemblies', 'Assemblies', 'The model&#39;s assemblies: walls, roofs, floors and glazing. Click one to open it below with its layers; with a surface selected, click one to give it to it; while drawing walls, click one to draw them of it.')}</span>${fold}</div>`;
+    // many selected: their number and, for this tab's kinds, how many of each type
+    let manyOf = '';
+    if (many) {
+      const nameOf = (cat, id) => (String(id).startsWith('new-') ? 'New' : cat === 'people' ? this.api.people().find((q) => q.id === id)?.name : lib.find((q) => q.cat === cat && q.id === id)?.name) || id;
+      const parts = TABS[this.tab].filter(([c]) => many.byCat[c]).map(([c, word]) => { const b = many.byCat[c]; return `${b.n} ${b.n === 1 ? word.toLowerCase().replace(/s$/, '') : word.toLowerCase()}: ${b.ids.map((id) => esc(nameOf(c, id))).join(', ')}`; });
+      manyOf = `<div class="olmany"><b class="oleditname tipped" title="Several things are selected. A tile clicked gives its type to all the selected of its kind; ${many.same ? 'they are all one type: it opens below' : 'their types differ: each is lit'}.">${many.n} selected</b>${parts.map((t) => `<div class="muted">${t}</div>`).join('')}</div>`;
+    }
+    const bot = p || manyOf ? `<div class="olsplit" title="Drag to give the settings more or less room"></div><div class="olbot" style="height:${this.botH}px">${manyOf}${p ? editOf(p) : ''}</div>` : '';
+    this.el.innerHTML = `<div class="oltop">${head}${secs}${this.api.tabFoot?.(this.tab) || ''}</div>${bot}<div class="olgrip" title="Drag to make the library wider or narrower"></div>`;
+    this.el.querySelector('.oltop').scrollTop = top0;
+    if (p) this.el.querySelector('.olbot').scrollTop = bot0;
+    if (selNew) this.el.querySelector('.oltop .oltile.olsel')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 }

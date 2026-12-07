@@ -13,7 +13,7 @@
 // inflows, any mechanical outdoor air dilutes the whole room, and each zone's mean is held near its known
 // level, so the field shows where in a room the air is stale or fresh.
 
-import { DIRS, neighbour, cellCentre, boundaryFluxes } from './roomflow.js';
+import { DIRS, neighbour, cellCentre, cellAt, boundaryFluxes } from './roomflow.js';
 import { hourlyValues } from '../model/schedules.js';
 import { buildHierarchy, vcycle } from './multigrid.js';
 
@@ -122,7 +122,7 @@ export class GridFlow {
     }
     if (copy) { this.inflowGhosts(); return; }
     this.connect();
-    this.gains(hour);
+    this.gains(hour, conditions.gains, conditions.places);
     // Surfaces give the air beside them heat, through their faces: EnergyPlus's own convection from each
     // (conditions.surfaceHeat, W into the air, by surface or window name, any case), spread over the
     // cells beside it in proportion to the faces it covers; or, where that is not given, at a fixed
@@ -343,7 +343,11 @@ export class GridFlow {
     this.sources.forEach((s, zi) => {
       if (!s.cells.length) return;
       const gen = co2.generation[zi];
-      if (gen > 0 && s.occupied.length) { const add = (gen * 1e6 * dt) / (cell * s.occupied.length); for (const c of s.occupied) this.C[c] += add; }
+      if (gen > 0 && s.atPeople) {
+        const k = (gen * 1e6 * dt) / cell, at = s.atPeople, rest = 1 - at.sum;
+        for (let i = 0; i < at.cells.length; i++) this.C[at.cells[i]] += k * at.share[i];
+        if (rest > 1e-9 && s.occupied.length) for (const c of s.occupied) this.C[c] += (k * rest) / s.occupied.length;
+      } else if (gen > 0 && s.occupied.length) { const add = (gen * 1e6 * dt) / (cell * s.occupied.length); for (const c of s.occupied) this.C[c] += add; }
       const volume = cell * s.cells.length, k = 1 - Math.exp(-(co2.supply[zi] / RHO) * dt / volume);
       let mean = 0;
       for (const c of s.cells) { if (k > 0) this.C[c] += (co2.outdoor - this.C[c]) * k; mean += this.C[c]; }
@@ -354,22 +358,60 @@ export class GridFlow {
 
   // Heat from people, equipment and lights at an hour, by zone: people and equipment spread through the
   // occupied height (0.1 to 1.8 m above the floor), lights in the top layer of cells. Taken as all
-  // sensible and convective, an upper bound on the plumes they drive.
-  gains(hour) {
+  // sensible and convective, an upper bound on the plumes they drive. own: { zone: { people, lights } }
+  // (W), the zone as populated (the page's: Typical, Max, the places and fittings drawn, its activity),
+  // in place of its model's People and Lights. places: { zone: { people: [[x, y, floor z, height]],
+  // lights: [[x, y, z, W lit]] } }, where the people present sit or stand and the fittings lit hang: the
+  // zone's people (heat and CO2) shared equally among its people there, each in the cells of their
+  // column from 0.1 m to their height; its lights' heat by each fitting's watts lit, in the cell it is in;
+  // what finds no cell of the zone (and lights beyond those drawn) spread as before. The zone's totals
+  // are kept: only where in the room they go changes. **own**
+  gains(hour, own = null, places = null) {
     const { g, model } = this;
     const sched = (name) => (name ? hourlyValues(model.epjson, name)?.[hour] ?? 1 : 1);
     this.sources = g.zones.map((zName, zi) => {
-      const z = model.zones[zName], area = z.floorArea.value;
-      const people = z.people ? z.people.density.value * area * (z.people.activityLevel?.value ?? 120) * sched(z.people.schedule) : 0;
+      const z = model.zones[zName], area = z.floorArea.value, o = own?.[zName];
+      const people = o?.people ?? (z.people ? z.people.density.value * area * (z.people.activityLevel?.value ?? 120) * sched(z.people.schedule) : 0);
       const equipment = z.equipment?.powerDensity ? z.equipment.powerDensity.value * area * sched(z.equipment.schedule) : 0;
-      const lights = z.lights?.powerDensity ? z.lights.powerDensity.value * area * sched(z.lights.schedule) : 0;
+      const lights = o?.lights ?? (z.lights?.powerDensity ? z.lights.powerDensity.value * area * sched(z.lights.schedule) : 0);
       const cells = [...this.fluid].filter((c) => g.zone[c] === zi);
       const heightOf = (c) => cellCentre(g, c)[2] - this.zoneBottom[zi];
       const top = Math.max(...cells.map(heightOf));
       const occupied = cells.filter((c) => heightOf(c) >= 0.1 && heightOf(c) <= 1.8);
       const ceiling = cells.filter((c) => heightOf(c) > top - g.h / 2);
-      return { occupied: Int32Array.from(occupied.length ? occupied : cells), ceiling: Int32Array.from(ceiling), lower: people + equipment, upper: lights, cells: Int32Array.from(cells) };
+      const at = places?.[zName];
+      return {
+        occupied: Int32Array.from(occupied.length ? occupied : cells), ceiling: Int32Array.from(ceiling), lower: people + equipment, upper: lights, cells: Int32Array.from(cells),
+        peopleW: people, equipW: equipment,
+        atPeople: at?.people?.length ? this.peopleCells(zi, at.people) : null,
+        atLights: at?.lights?.length && lights > 0 ? this.lightCells(zi, at.lights, lights) : null,
+      };
     });
+  }
+  // Each person's column of cells in zone zi (0.1 m above their floor to their height), each person an
+  // equal share split over their cells: { cells, share, sum (the share placed) }
+  peopleCells(zi, pts) {
+    const { g } = this, cells = [], share = [], per = 1 / pts.length;
+    for (const [x, y, z, top] of pts) {
+      const col = [];
+      for (let k = z + 0.1 + g.h / 2; k <= z + top + 1e-9; k += g.h) { const c = cellAt(g, [x, y, k]); if (c >= 0 && g.zone[c] === zi && !col.includes(c)) col.push(c); }
+      if (!col.length) { const c = cellAt(g, [x, y, z + 0.1 + g.h / 2]); if (c >= 0 && g.zone[c] === zi) col.push(c); }
+      for (const c of col) { cells.push(c); share.push(per / col.length); }
+    }
+    return { cells: Int32Array.from(cells), share: Float64Array.from(share), sum: share.reduce((a, b) => a + b, 0) };
+  }
+  // Each fitting lit in the cell it hangs in (or the first of the zone's below it), by its watts lit
+  // over the zone's lights: { cells, share, sum }
+  lightCells(zi, pts, total) {
+    const { g } = this, cells = [], share = [];
+    let all = 0;
+    for (const [x, y, z, w] of pts) {
+      let c = -1;
+      for (let k = 0; k < 4 && !(c >= 0 && g.zone[c] === zi); k++) c = cellAt(g, [x, y, z - 0.05 - k * g.h]);
+      if (c >= 0 && g.zone[c] === zi && w > 0) { cells.push(c); share.push(w); all += w; }
+    }
+    const f = Math.max(total, all); // (the fittings lit hold no more than the zone's lights)
+    return { cells: Int32Array.from(cells), share: Float64Array.from(share, (w) => w / f), sum: all / f };
   }
 
   // Velocity (m/s, along the axis) through face d of fluid cell c.
@@ -523,8 +565,9 @@ export class GridFlow {
     // 2. Heat from people, equipment and lights.
     this.sources.forEach((s) => {
       const add = (cells, watts) => { if (cells.length && watts) { const dT = (watts * dt) / (RHO * CP * h ** 3 * cells.length); for (const c of cells) this.T[c] += dT; } };
-      add(s.occupied, s.lower);
-      add(s.ceiling, s.upper);
+      const addAt = (at, watts) => { if (!watts) return; const k = (watts * dt) / (RHO * CP * h ** 3); for (let i = 0; i < at.cells.length; i++) this.T[at.cells[i]] += k * at.share[i]; };
+      if (s.atPeople) { addAt(s.atPeople, s.peopleW); add(s.occupied, s.equipW + s.peopleW * (1 - s.atPeople.sum)); } else add(s.occupied, s.lower);
+      if (s.atLights) { addAt(s.atLights, s.upper); add(s.ceiling, s.upper * (1 - s.atLights.sum)); } else add(s.ceiling, s.upper);
     });
     // Heat to or from surfaces with known temperatures, through the faces they cover.
     const k = 1 - Math.exp(-(SURFACE_COEFFICIENT * dt) / (RHO * CP * h));

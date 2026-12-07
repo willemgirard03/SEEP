@@ -378,7 +378,7 @@ export function massingGeometry(m) {
         const u0 = w.u0 + len / 2, u1 = w.u1 + len / 2, v0 = zone.z0 + w.v0, v1 = zone.z0 + w.v1;
         const host = walls.find((p) => p.other === null && u0 >= p.u0 - 1e-9 && u1 <= p.u1 + 1e-9 && v0 >= p.z0 - 1e-9 && v1 <= p.z1 + 1e-9);
         if (!host) return;
-        zone.windows.push({ name: `${host.name}:w${n}`, wall: host.name, face: k, index: w.index, width: w.u1 - w.u0, height: w.v1 - w.v0, azimuth: az, vertices: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)].map(turn) });
+        zone.windows.push({ name: `${host.name}:w${n}`, wall: host.name, face: k, index: w.index, glazing: z.faces?.[k]?.glazing, width: w.u1 - w.u0, height: w.v1 - w.v0, azimuth: az, vertices: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)].map(turn) });
       });
       // windows put one by one (the Window tool), on the outside piece that holds each whole
       for (const o of allOpenings) {
@@ -387,7 +387,7 @@ export function massingGeometry(m) {
         const v0 = zone.z0 + o.sill, v1 = Math.min(v0 + o.h, zone.z1 - (z.slab || 0) - WINDOW_EDGE);
         const host = walls.find((p) => p.other === null && at2.u0 >= p.u0 + WINDOW_EDGE - 1e-9 && at2.u1 <= p.u1 - WINDOW_EDGE + 1e-9 && v0 >= p.z0 + WINDOW_EDGE - 1e-9 && v1 <= p.z1 + 1e-9);
         if (!host || v1 - v0 < 0.2) continue;
-        zone.windows.push({ name: `${host.name}:x${o.id}`, wall: host.name, face: k, opening: o.id, width: at2.u1 - at2.u0, height: v1 - v0, azimuth: az, vertices: [at(at2.u0, v0), at(at2.u1, v0), at(at2.u1, v1), at(at2.u0, v1)].map(turn) });
+        zone.windows.push({ name: `${host.name}:x${o.id}`, wall: host.name, face: k, opening: o.id, glazing: o.glazing, width: at2.u1 - at2.u0, height: v1 - v0, azimuth: az, vertices: [at(at2.u0, v0), at(at2.u1, v0), at(at2.u1, v1), at(at2.u0, v1)].map(turn) });
       }
       // the doors standing on this zone's floor along this face, each on the piece that holds it whole
       for (const d of allDoors) {
@@ -396,7 +396,7 @@ export function massingGeometry(m) {
         const v0 = zone.z0 + DOOR_SILL, v1 = Math.min(v0 + d.h, zone.z1 - (z.slab || 0) - WINDOW_EDGE);
         const host = walls.find((p) => at2.u0 >= p.u0 + WINDOW_EDGE - 1e-9 && at2.u1 <= p.u1 - WINDOW_EDGE + 1e-9 && v0 >= p.z0 - 1e-9 && v1 <= p.z1 + 1e-9);
         if (!host || v1 - v0 < 0.5) continue;
-        zone.doors.push({ name: `${host.name}:d${d.id}`, id: d.id, wall: host.name, other: host.other, face: k, width: at2.u1 - at2.u0, height: v1 - v0, vertices: [at(at2.u0, v0), at(at2.u1, v0), at(at2.u1, v1), at(at2.u0, v1)].map(turn) });
+        zone.doors.push({ name: `${host.name}:d${d.id}`, id: d.id, asm: d.asm, wall: host.name, other: host.other, face: k, width: at2.u1 - at2.u0, height: v1 - v0, vertices: [at(at2.u0, v0), at(at2.u1, v0), at(at2.u1, v1), at(at2.u0, v1)].map(turn) });
       }
     });
     // the ceiling: under the zones above where they overlap, a roof elsewhere
@@ -583,6 +583,9 @@ export function massingEpJSON(m, { weather = null, runPeriod = null, ep: from = 
   for (const [name, layers] of [...Object.values(MASSING_ASSEMBLIES), ...Object.values(GENERIC_ASSEMBLIES)]) construction(name, layers);
   // drawn walls' own assemblies, where they name one the model has (from ep, carried over)
   for (const w of m.walls || []) if (w.asm && !ep.Construction[w.asm] && from?.Construction?.[w.asm]) ep.Construction[w.asm] = structuredClone(from.Construction[w.asm]);
+  // and the windows' glazing and the doors' assemblies (a window array's side, a window, a door)
+  const fen = [...m.zones.flatMap((z) => (z.faces || []).map((g) => g?.glazing)), ...(m.openings || []).map((o) => o.glazing), ...(m.doors || []).map((d) => d.asm)];
+  for (const n of new Set(fen)) if (n && !ep.Construction[n] && from?.Construction?.[n]) ep.Construction[n] = structuredClone(from.Construction[n]);
   ep['WindowMaterial:SimpleGlazingSystem'][MASSING_GLAZING[0]] = { ...MASSING_GLAZING[1] };
   if (zones.some((z) => z.doors.length)) {
     ep.Material['Massing Door Wood'] = { roughness: 'MediumSmooth', thickness: 0.04, conductivity: 0.15, density: 600, specific_heat: 1600, thermal_absorptance: 0.9, solar_absorptance: 0.7, visible_absorptance: 0.7 };
@@ -611,7 +614,7 @@ export function massingEpJSON(m, { weather = null, runPeriod = null, ep: from = 
     }
     let operable = 0, heights = 0;
     zone.windows.forEach((w, k) => {
-      const o = { surface_type: 'Window', construction_name: MASSING_GLAZING[0], building_surface_name: w.wall, view_factor_to_ground: 'Autocalculate', multiplier: 1, number_of_vertices: 4 };
+      const o = { surface_type: 'Window', construction_name: w.glazing && ep.Construction[w.glazing] ? w.glazing : MASSING_GLAZING[0], building_surface_name: w.wall, view_factor_to_ground: 'Autocalculate', multiplier: 1, number_of_vertices: 4 };
       w.vertices.forEach(([x, y, z], j) => Object.assign(o, { [`vertex_${j + 1}_x_coordinate`]: +x.toFixed(6), [`vertex_${j + 1}_y_coordinate`]: +y.toFixed(6), [`vertex_${j + 1}_z_coordinate`]: +z.toFixed(6) }));
       ep['FenestrationSurface:Detailed'][w.name] = o;
       const a = polygonArea(w.vertices) * set.operableFraction;
@@ -619,7 +622,7 @@ export function massingEpJSON(m, { weather = null, runPeriod = null, ep: from = 
       ep['ZoneVentilation:WindandStackOpenArea'][`${Z}NatVent_Wind${k}`] = ventilation(Z, set, { opening_area: a, effective_angle: Math.round(w.azimuth), height_difference: 0, discharge_coefficient_for_opening: 0, opening_effectiveness: 'Autocalculate' });
     });
     for (const d of zone.doors) {
-      const o = { surface_type: 'Door', construction_name: MASSING_DOOR, building_surface_name: d.wall, ...(d.partner ? { outside_boundary_condition_object: d.partner } : {}), multiplier: 1, number_of_vertices: 4 };
+      const o = { surface_type: 'Door', construction_name: d.asm && ep.Construction[d.asm] ? d.asm : MASSING_DOOR, building_surface_name: d.wall, ...(d.partner ? { outside_boundary_condition_object: d.partner } : {}), multiplier: 1, number_of_vertices: 4 };
       d.vertices.forEach(([x, y, z], j) => Object.assign(o, { [`vertex_${j + 1}_x_coordinate`]: +x.toFixed(6), [`vertex_${j + 1}_y_coordinate`]: +y.toFixed(6), [`vertex_${j + 1}_z_coordinate`]: +z.toFixed(6) }));
       ep['FenestrationSurface:Detailed'][d.name] = o;
     }
@@ -771,7 +774,9 @@ export function applyMassing(tx, m, opts = {}) {
     for (const n of Object.keys(ep[type] || {})) if (!fresh[type]?.[n]) tx.remove(type, n);
     for (const [n, o] of Object.entries(fresh[type] || {})) {
       const old = ep[type]?.[n], next = structuredClone(o);
-      if (old && (type === 'BuildingSurface:Detailed' ? old.surface_type === o.surface_type && old.outside_boundary_condition === o.outside_boundary_condition : type === 'FenestrationSurface:Detailed')) next.construction_name = old.construction_name;
+      // a window or door keeps the one it had, unless the massing gives it one (its type's glazing or assembly)
+      const given = type === 'FenestrationSurface:Detailed' && o.construction_name !== MASSING_GLAZING[0] && o.construction_name !== MASSING_DOOR;
+      if (old && !given && (type === 'BuildingSurface:Detailed' ? old.surface_type === o.surface_type && old.outside_boundary_condition === o.outside_boundary_condition : type === 'FenestrationSurface:Detailed')) next.construction_name = old.construction_name;
       else if (!old && type === 'BuildingSurface:Detailed' && copies[o.zone_name]) next.construction_name = assemblyFrom(copies[o.zone_name], o) ?? next.construction_name;
       if (type === 'ZoneVentilation:WindandStackOpenArea' && vent[o.zone_or_space_name]) {
         const v = vent[o.zone_or_space_name], f = m.settings?.operableFraction ?? MASSING_SETTINGS0().operableFraction;
@@ -807,6 +812,17 @@ function windowArea(w) {
 
 // Which window of which array a window of the written model is: its zone, face and place in the array
 // (as massingGeometry numbers them), and the zone's floor level. null for a window the massing did not make.
+// A window's glazing or a door's assembly (a construction's name) kept with what makes it: a window
+// array's side (all its windows), a window put on its own, a door; by the name the model gives it.
+export function setOpeningAsm(m, name, construction) {
+  const at = massingWindow(m, name);
+  if (at) { m.zones[at.zone].faces[at.face].glazing = construction; return true; }
+  const x = /:x(\d+)$/.exec(name), o = x && (m.openings || []).find((q) => String(q.id) === x[1]);
+  if (o) { o.glazing = construction; return true; }
+  const d = /:d(\d+)$/.exec(name), door = d && (m.doors || []).find((q) => String(q.id) === d[1]);
+  if (door) { door.asm = construction; return true; }
+  return false;
+}
 export function massingWindow(m, name) {
   for (const zone of massingGeometry(m)) {
     const w = zone.windows.find((x) => x.name === name && x.opening === undefined);

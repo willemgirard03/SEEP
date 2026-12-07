@@ -19,14 +19,16 @@ function scheduleAt(epjson, name, hour) {
   return cache.get(name)?.[hour];
 }
 
-// CO2 generated in each zone at an hour index (m3/s), in the network's zone order.
-export function co2Generation(model, zones, hour) {
+// CO2 generated in each zone at an hour index (m3/s), in the network's zone order. loads(zone, hour), if
+// given: { people, watts (W/person) } as the zone is populated (each null: the model's own People).
+export function co2Generation(model, zones, hour, loads = null) {
   const sched = (name) => (name ? scheduleAt(model.epjson, name, hour) ?? 1 : 1);
   return zones.map((z) => {
     const p = model.zones[z].people;
     if (!p) return 0;
-    const people = p.density.value * model.zones[z].floorArea.value * sched(p.schedule);
-    const activity = p.activityLevel ? scheduleAt(model.epjson, p.activityLevel.from.name, hour) ?? p.activityLevel.value : 120;
+    const own = loads?.(z, hour);
+    const people = own?.people ?? p.density.value * model.zones[z].floorArea.value * sched(p.schedule);
+    const activity = own?.watts ?? (p.activityLevel ? scheduleAt(model.epjson, p.activityLevel.from.name, hour) ?? p.activityLevel.value : 120);
     return people * activity * p.co2GenerationRate.value;
   });
 }

@@ -7,6 +7,10 @@ import { outward } from '../src/model/read3dm.js';
 import { importEpJSON } from '../src/model/import-epjson.js';
 import { enclosedVolume } from '../src/model/geometry.js';
 import { openZones } from '../src/model/editgeo.js';
+import { edit, freeName } from '../src/model/edit.js';
+import { applyZoneSet, applySpaceUse, zoneSetState, spaceUseState } from '../src/model/zonetemplates.js';
+import { CS_SPACE_USES } from '../src/model/libtemplates.js';
+import { freshAirTargets, toAirflowNetwork } from '../src/model/airflow-network.js';
 
 const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `${a} is not within ${tol} of ${b}`);
 // a box's faces, every other one turned inward, as a file may give them: outward() puts them right
@@ -55,4 +59,20 @@ test('loose surfaces in outside walls are windows, in walls between rooms doors;
   const vents = Object.values(epjson['ZoneVentilation:WindandStackOpenArea']);
   assert.equal(vents.filter((v) => v.zone_or_space_name === 'Room A').length, 3 + 1);
   assert.ok(Object.values(m.windows).every((w) => w.surfaceType === 'Door' || m.surfaces[w.parent].csType === 'Facade'));
+});
+
+test('a Rhino model given a library assembly set and space use: its run takes them (outdoor air included)', () => {
+  const { epjson } = buildFromRooms(pancake());
+  let m = importEpJSON(epjson);
+  const zones = Object.keys(m.zones), use = CS_SPACE_USES.find((u) => u[0] === 'NECB-2020 Office - WholeBuilding');
+  edit(epjson, (tx) => applyZoneSet(tx, m, zones, 'cs|90.1-2019 Nonresidential CZ 5'));
+  m = importEpJSON(epjson);
+  edit(epjson, (tx) => applySpaceUse(tx, zones, `cs|${use[0]}`, (t, n) => freeName(epjson, t, n)));
+  m = importEpJSON(epjson);
+  for (const z of zones) { assert.ok(zoneSetState(epjson, m, z).matches, z); assert.ok(spaceUseState(epjson, z).matches, z); }
+  // the windows' CO2 control: the template's outdoor air, read through the zone's ideal loads unit
+  for (const t of Object.values(freshAirTargets(m))) { assert.ok(t.fromModel); near(t.rp, use[2].oaPerson, 1e-9); }
+  const run = toAirflowNetwork(m, { runPeriod: [7, 9, 7, 15], skipSizing: true, systemLess: true });
+  assert.ok(!Object.keys(run).some((k) => k.startsWith('NVV:')));
+  assert.ok(Object.values(run['BuildingSurface:Detailed']).some((s) => s.construction_name === '90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)'));
 });

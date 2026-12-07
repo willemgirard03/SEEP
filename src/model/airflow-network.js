@@ -15,6 +15,7 @@
 
 import { area, fromBuilding } from './geometry.js';
 import { interiorDoors } from './interior-doors.js';
+import { outdoorAirSpec } from './edit.js';
 
 export const NETWORK_DEFAULTS = {
   dischargeCoefficient: 0.6,
@@ -47,7 +48,8 @@ export const FRESH_AIR = { co2Band: 200, areaBand: 0.3, exhaust: 0.025, rp: 2.5,
 export const isToilet = (name) => /toilet|\bwc\b|washroom|restroom|lavator|bath|shower/i.test(name);
 
 // Each zone's fresh-air targets: ASHRAE 62.1 rates from the model's DesignSpecification:OutdoorAir
-// (through Sizing:Zone, as ClimateStudio writes them), else office space's; the design head count from
+// (its ideal loads unit's, else its Sizing:Zone's, as ClimateStudio writes them, and as a space use
+// template sets them: edit.js outdoorAirSpec), else office space's; the design head count from
 // its People; each person's CO2 (m3/s, EnergyPlus's 3.82e-8 m3/s per W of activity); and the CO2 rise
 // at which the room receives exactly Rp x people + Ra x area in steady state: dC = people x G / that
 // flow (a mass balance). schedule: when the room counts as occupied (its People schedule, else the
@@ -55,7 +57,7 @@ export const isToilet = (name) => /toilet|\bwc\b|washroom|restroom|lavator|bath|
 export function freshAirTargets(model) {
   const ep = model.epjson, specs = ep['DesignSpecification:OutdoorAir'] || {};
   const specOf = {};
-  for (const sz of Object.values(ep['Sizing:Zone'] || {})) if (specs[sz.design_specification_outdoor_air_object_name]) specOf[sz.zone_or_zonelist_name] = specs[sz.design_specification_outdoor_air_object_name];
+  for (const z of Object.keys(model.zones)) { const n = outdoorAirSpec(ep, z); if (n) specOf[z] = specs[n]; }
   const out = {};
   let main = null;
   for (const z of Object.values(model.zones)) {

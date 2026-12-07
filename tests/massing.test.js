@@ -647,3 +647,35 @@ test('a zone\'s peak people typed as a number, per m2 or m2 per person: EnergyPl
   const p = Object.values(ep.People).find((o) => o.zone_or_zonelist_or_space_or_spacelist_name === zone);
   assert.deepEqual([p.number_of_people_calculation_method, p.people_per_floor_area, p.number_of_people, p.floor_area_per_person], ['People/Area', 0.05, undefined, undefined]);
 });
+
+test("a window's glazing and a door's assembly kept with what makes them, written for EnergyPlus", async () => {
+  const M = await import('../src/model/massing.js');
+  const m = M.massingBlank();
+  for (const [a, b] of [[[0, 0], [10, 0]], [[10, 0], [10, 6]], [[10, 6], [0, 6]], [[0, 6], [0, 0]], [[5, 0], [5, 6]]]) M.addWall(m, { a, b, base: 0, top: 1 });
+  const face = (i, f) => m.zones[i].plate.findIndex((p, k) => f(p, m.zones[i].plate[(k + 1) % m.zones[i].plate.length]));
+  const inner = M.addDoor(m, 0, face(0, (p, q) => p[0] === 5 && q[0] === 5), 3), south = face(0, (p, q) => p[1] === 0 && q[1] === 0);
+  const win = M.addOpening(m, 0, south, 2.5, { w: 1, h: 1.2, sill: 0.9 });
+  const ep = massingEpJSON(m);
+  ep.Material.Tested = { thickness: 0.006 }; // stand-ins: only their names matter here
+  ep.Construction['Low-e double'] = { outside_layer: 'Tested' };
+  ep.Construction['Solid core'] = { outside_layer: 'Tested' };
+  const geo = () => M.massingGeometry(m), doorName = geo().flatMap((z) => z.doors).find((d) => d.id === inner.id).name;
+  const winName = geo().flatMap((z) => z.windows).find((w) => w.opening === win.id).name;
+  assert.ok(M.setOpeningAsm(m, doorName, 'Solid core'));
+  assert.ok(M.setOpeningAsm(m, winName, 'Low-e double'));
+  edit(ep, (tx) => applyMassing(tx, m, {}));
+  const F = Object.values(ep['FenestrationSurface:Detailed']);
+  const doors = F.filter((o) => o.surface_type === 'Door'), wins = F.filter((o) => o.surface_type === 'Window');
+  assert.equal(doors.length, 2, 'the door, back to back');
+  assert.ok(doors.every((o) => o.construction_name === 'Solid core'), 'both sides of the door');
+  assert.deepEqual(wins.map((o) => o.construction_name), ['Low-e double']);
+  // one the model does not have: each keeps what it had
+  m.doors[0].asm = 'Gone';
+  edit(ep, (tx) => applyMassing(tx, m, {}));
+  assert.ok(Object.values(ep['FenestrationSurface:Detailed']).filter((o) => o.surface_type === 'Door').every((o) => o.construction_name === 'Solid core'));
+  // a new massing's door without one: the massing's own
+  const m2 = M.massingBlank();
+  for (const [a, b] of [[[0, 0], [4, 0]], [[4, 0], [4, 4]], [[4, 4], [0, 4]], [[0, 4], [0, 0]]]) M.addWall(m2, { a, b, base: 0, top: 1 });
+  M.addDoor(m2, 0, 0, 2);
+  assert.ok(Object.values(massingEpJSON(m2)['FenestrationSurface:Detailed']).every((o) => o.construction_name === M.MASSING_DOOR));
+});

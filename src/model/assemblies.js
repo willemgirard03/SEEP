@@ -70,6 +70,30 @@ export const ASSEMBLY_SETS = {
     groundwall: ['Foundation - Concrete 203, Insulated', ['Rigid insulation 50mm', 'Concrete 203mm']],
   },
 };
+// Each set's glazing, for its windows: a simple glazing system (U W/m²·K, SHGC, visible transmittance)
+// with the US DOE commercial reference buildings' figures for climate 4C (as the sets' opaque layers;
+// their windows as a ClimateStudio library export gives them, not read at the source): the residential
+// operable window for the wood frame set, the nonresidential fixed one for the others.
+export const TYPICAL_GLAZING = {
+  'Glazing - Residential (DOE 4C)': [3.80426, 0.39, 0.898],
+  'Glazing - Nonresidential (DOE 4C)': [3.23646, 0.39, 0.898],
+};
+export const SET_GLAZING = {
+  'Residential, wood frame': 'Glazing - Residential (DOE 4C)',
+  'Commercial, steel stud and brick': 'Glazing - Nonresidential (DOE 4C)',
+  'Commercial, concrete': 'Glazing - Nonresidential (DOE 4C)',
+};
+// A typical glazing put into the model (its simple glazing system and its construction), unless it is there.
+export function addTypicalGlazing(tx, name) {
+  const g = TYPICAL_GLAZING[name];
+  if (!g) throw new Error(`No typical glazing ${name}.`);
+  const ep = tx.epjson;
+  if (ep.Construction?.[name]) return name;
+  if (!ep['WindowMaterial:SimpleGlazingSystem']?.[name]) Object.assign(tx.get('WindowMaterial:SimpleGlazingSystem', name, true), { u_factor: g[0], solar_heat_gain_coefficient: g[1], visible_transmittance: g[2] });
+  tx.get('Construction', name, true).outside_layer = name;
+  return name;
+}
+
 // the surface classes (as import-epjson's classifySurface names them) and the set's key for each
 export const CLASS_KEY = { Facade: 'facade', Roof: 'roof', Slab: 'slab', 'Ground Slab': 'ground', 'External Floor': 'exposed', Partition: 'partition', 'Ground Wall': 'groundwall' };
 
