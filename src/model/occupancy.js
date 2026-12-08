@@ -17,7 +17,158 @@
 // A shape, in model coordinates: { kind: 'rect' | 'ellipse', c, u, hw, hh } (a centre, the direction of
 // its first half-width hw, hh square to it) or { kind: 'poly', pts }.
 
-export const newOccupancy = () => ({ crowds: [], lights: [], furniture: [], lib: PRESETS.map((p) => ({ ...p })), next: 1 });
+// People, furniture and lights drawn, kept with a model ({ Populate: { crowds, lights, furniture, next } }):
+// read into the drawing on opening (tools/populated-example.mjs writes one); EnergyPlus never sees it.
+export const POPULATE_TYPE = 'NVV:Populate';
+export const newOccupancy = () => ({ crowds: [], lights: [], furniture: [], lib: PRESETS.map((p) => ({ ...p })), next: 1, configs: [], zoneCfg: {}, keys: [] });
+
+// ----- Zone configurations (PLAN.md, Zone configurations) -----
+// A zone's people, furniture and lights kept under a name: { id, name, zone, items: { crowds, furniture,
+// lights } }, in state.configs; state.zoneCfg[zone] the one the zone was last saved as or opened from.
+// zoneOf(it): the zone an item belongs to (its parent zone; a light array's is the page's to say).
+const CFG_KINDS = ['crowds', 'furniture', 'lights'];
+const cfgClone = (x) => JSON.parse(JSON.stringify(x));
+export function zoneItems(state, zone, zoneOf = (it) => it.zone) {
+  const out = {};
+  for (const k of CFG_KINDS) out[k] = (state[k] || []).filter((it) => zoneOf(it) === zone).map(cfgClone);
+  return out;
+}
+// what a zone holds, as a key: the items without their ids (opened again, they take new ones)
+const canonical = (v) => (Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v);
+export const itemsKey = (items) => JSON.stringify(CFG_KINDS.map((k) => (items[k] || []).map(({ id, ...rest }) => canonical(rest))));
+// The zone's items saved as a new configuration (named, else "Configuration n" by the zone's count); its id.
+export function saveConfig(state, zone, name = '', zoneOf) {
+  state.configs ||= []; state.zoneCfg ||= {};
+  const n = state.configs.filter((c) => c.zone === zone).length + 1;
+  const cfg = { id: state.next++, name: name || `Configuration ${n}`, zone, items: zoneItems(state, zone, zoneOf) };
+  state.configs.push(cfg);
+  state.zoneCfg[zone] = cfg.id;
+  return cfg.id;
+}
+// A configuration made what its zone holds now (Save).
+export function overwriteConfig(state, id, zoneOf) {
+  const cfg = state.configs?.find((c) => c.id === id);
+  if (!cfg) return false;
+  cfg.items = zoneItems(state, cfg.zone, zoneOf);
+  (state.zoneCfg ||= {})[cfg.zone] = id;
+  return true;
+}
+// A configuration opened in its zone: the zone's items now taken out, copies of its own put in (new ids).
+export function openConfig(state, id, zoneOf = (it) => it.zone) {
+  const cfg = state.configs?.find((c) => c.id === id);
+  if (!cfg) return false;
+  openItems(state, cfg.zone, cfg.items, zoneOf);
+  (state.zoneCfg ||= {})[cfg.zone] = id;
+  return true;
+}
+// A zone given items (a configuration's, or a keyframe's own): its items now taken out, copies put in (new ids).
+export function openItems(state, zone, items, zoneOf = (it) => it.zone) {
+  for (const k of CFG_KINDS) {
+    state[k] = (state[k] || []).filter((it) => zoneOf(it) !== zone);
+    for (const it of items?.[k] || []) state[k].push({ ...cfgClone(it), id: state.next++ });
+  }
+}
+export function deleteConfig(state, id) {
+  const cfg = state.configs?.find((c) => c.id === id);
+  if (!cfg) return false;
+  state.configs = state.configs.filter((c) => c !== cfg);
+  if (state.zoneCfg?.[cfg.zone] === id) delete state.zoneCfg[cfg.zone];
+  for (const k of state.keys || []) if (k.cfg === id) { k.items = cfgClone(cfg.items); k.cfg = null; } // (its keyframes keep what it held)
+  return true;
+}
+// ----- keyframes: each zone's own track of configurations through the year -----
+// state.keys: [{ id, zone, h, cfg, items }], h the hour of the year (0-8759, hour 0 of day 1 the first):
+// a configuration (cfg), or what the zone held when it was keyframed, not saved (items, cfg null). From
+// a keyframe's hour the zone holds it until the zone's next keyframe; before its first, its last (the
+// year round). **own**
+export const keysOf = (state, zone) => (state.keys || []).filter((k) => k.zone === zone).sort((a, b) => a.h - b.h);
+export function keyAt(state, zone, h) {
+  const ks = keysOf(state, zone);
+  if (!ks.length) return null;
+  for (let i = ks.length - 1; i >= 0; i--) if (ks[i].h <= h) return ks[i];
+  return ks[ks.length - 1];
+}
+// A zone keyframed at hour h to a configuration, or to items of its own (one there already given it); its id.
+export function setKey(state, zone, h, cfg, items = null) {
+  state.keys ||= [];
+  let k = state.keys.find((x) => x.zone === zone && x.h === h);
+  if (!k) { k = { id: state.next++, zone, h }; state.keys.push(k); }
+  k.cfg = items ? null : cfg;
+  if (items) k.items = cfgClone(items); else delete k.items;
+  return k.id;
+}
+// what a keyframe puts its zone to
+export const keyItems = (state, k) => k.items ?? state.configs?.find((c) => c.id === k.cfg)?.items ?? null;
+// Keyframes moved, or copied (copy), dh hours (kept within the year); any other of a zone's where one
+// lands taken out. Returns the ids moved or made.
+export function shiftKeys(state, ids, dh, copy = false) {
+  const mv = (state.keys || []).filter((k) => ids.includes(k.id));
+  if (!mv.length || (copy && !dh)) return [];
+  const to = mv.map((k) => ({ k, h: Math.max(0, Math.min(8759, Math.round(k.h + dh))) }));
+  const taken = new Set(to.map((t) => `${t.k.zone}|${t.h}`));
+  state.keys = state.keys.filter((x) => (!copy && mv.includes(x)) || !taken.has(`${x.zone}|${x.h}`));
+  return to.map((t) => {
+    if (!copy) { t.k.h = t.h; delete t.k.tie; return t.k.id; } // (moved by hand: no longer tied to an event)
+    const n = { ...cfgClone(t.k), id: state.next++, h: t.h };
+    delete n.tie;
+    state.keys.push(n);
+    return n.id;
+  });
+}
+// A keyframe moved to hour h (one of its zone's there already taken out).
+export function moveKey(state, id, h) {
+  const k = state.keys?.find((x) => x.id === id);
+  if (!k) return false;
+  h = Math.max(0, Math.min(8759, Math.round(h)));
+  state.keys = state.keys.filter((x) => x === k || x.zone !== k.zone || x.h !== h);
+  k.h = h;
+  delete k.tie;
+  return true;
+}
+// ----- keyframes tied to a schedule's event (PLAN.md, Zone configurations and keyframes) -----
+// A zone keyframed over an event's runs of days (runs: [[a, b], ...], days of the year 0-based, as
+// schedrules.js keeps an event's dates): at the start of each run (hour 0 of day a) to cfg or items, and
+// at its end (hour 0 of day b + 1, unless that is past the year) back to back ({ cfg } or { items }).
+// Each keyframe is tied: tie { s: the schedule, r: the event's id, i: the run, end }. Returns their ids.
+export function keyOverEvent(state, zone, s, r, runs, to, back) {
+  const ids = [];
+  runs.forEach(([a, b], i) => {
+    const id0 = setKey(state, zone, a * 24, to.cfg ?? null, to.items ?? null), k0 = state.keys.find((x) => x.id === id0);
+    k0.tie = { s, r, i, end: false };
+    ids.push(k0.id);
+    if ((b + 1) * 24 > 8759 || !back) return;
+    const id1 = setKey(state, zone, (b + 1) * 24, back.cfg ?? null, back.items ?? null), k1 = state.keys.find((x) => x.id === id1);
+    k1.tie = { s, r, i, end: true };
+    ids.push(k1.id);
+  });
+  return ids;
+}
+// Tied keyframes moved to their events' dates now (runsOf(tie) -> the event's runs, or null when it is
+// gone: the keyframe left where it is, untied). True when any changed.
+export function followTies(state, runsOf) {
+  let changed = false;
+  for (const k of state.keys || []) {
+    if (!k.tie) continue;
+    const run = runsOf(k.tie)?.[k.tie.i];
+    if (!run) { delete k.tie; changed = true; continue; }
+    const h = k.tie.end ? (run[1] + 1) * 24 : run[0] * 24;
+    if (h > 8759) { delete k.tie; changed = true; continue; }
+    if (k.h !== h) { k.h = h; changed = true; }
+  }
+  return changed;
+}
+export function deleteKey(state, id) {
+  const n = state.keys?.length || 0;
+  state.keys = (state.keys || []).filter((k) => k.id !== id);
+  return state.keys.length < n;
+}
+// A zone's configuration now: the one it was saved as or opened from (null: none), and whether what it
+// holds has changed since.
+export function configStatus(state, zone, zoneOf) {
+  const id = state.zoneCfg?.[zone] ?? null, cfg = id == null ? null : state.configs?.find((c) => c.id === id);
+  if (!cfg) return { id: null, changed: false };
+  return { id, changed: itemsKey(zoneItems(state, zone, zoneOf)) !== itemsKey(cfg.items) };
+}
 
 // Metabolic rates for typical tasks, ASHRAE 55-2010 Addendum g, Table 5.2.1.2 (from the ASHRAE
 // Handbook - Fundamentals); 1 met = 58.2 W/m2, an adult 1.8 m2 of skin. By the table's groups; a task the
@@ -255,33 +406,162 @@ export function floorsAt(model, z) {
   return out;
 }
 
-// People scattered within a crowd's boundary: inside a room's floor, CLEAR from its walls, never closer
-// than SPACING to each other (dart throwing, a Poisson-disk sample), each turned at random and seated or
-// standing by its posture, and at least buffer (m) in from the boundary (it holds them in, it does not
-// take any away: as many as fit). A room's walls are its floor's outer edges: where a zone's floor is in
-// pieces, the seams between them are not walls. A crowd with a parent zone (crowd.zone) is kept within
-// that zone's floor (its edges with other zones are walls to it). Returns { people: [{ x, y, yaw, seated, zone, phase }], fitted }.
+// A crowd's least spacing (m between people's centres): its own, else its posture's (Mixed: seated's).
+export const spacingOf = (c) => (c.spacing > 0 ? c.spacing : SPACING[c.posture === 'standing' ? 'standing' : 'seated']);
+
+// People spread within a crowd's boundary: inside a room's floor, CLEAR from its walls, at least buffer
+// (m) in from the boundary, and never closer to each other than the crowd's spacing (spacingOf). As many
+// as fit at that spacing (the most a triangular lattice of it holds, tried at 25 offsets), and those
+// there spread as evenly as the room allows: a centroidal Voronoi layout (Lloyd's relaxation over points
+// sampled every few cm of the room left, from a farthest-point start set by the seed), each person at
+// the middle of the floor nearest them. Where the room holds few more than are asked (so the even layout
+// would bring them under the spacing), they take places on the lattice instead, chosen farthest apart.
+// A room's walls are its floor's outer edges: where a zone's floor is in pieces, the seams between them
+// are not walls. A crowd with a parent zone (crowd.zone) is kept within that zone's floor (its edges
+// with other zones are walls to it). Each turned at random and seated or standing by its posture.
+// Returns { people: [{ x, y, yaw, seated, zone, phase }], fitted, fit (the most that fit) }. **own**
 export function scatter(crowd, floorsAll) {
   const floors = crowd.zone ? floorsAll.filter((f) => f.zone === crowd.zone) : floorsAll;
-  const r = rng(crowd.seed), P = loopsOf(crowd.shape).flat(), buf = Math.max(0, crowd.buffer || 0);
+  const r = rng(crowd.seed), P = loopsOf(crowd.shape).flat(), buf = Math.max(0, crowd.buffer || 0), sp = Math.max(0.3, spacingOf(crowd));
+  if (!P.length) return { people: [], fitted: 0, fit: 0 };
   const x0 = Math.min(...P.map((p) => p[0])), x1 = Math.max(...P.map((p) => p[0])), y0 = Math.min(...P.map((p) => p[1])), y1 = Math.max(...P.map((p) => p[1]));
   const bounds = loopsOf(crowd.shape).flatMap((L) => L.map((a, i) => [a, L[(i + 1) % L.length]]));
   const walls = wallsOf(floors);
-  const people = [];
-  for (let tries = 0; people.length < crowd.count && tries < crowd.count * 150; tries++) {
-    const p = [x0 + r() * (x1 - x0), y0 + r() * (y1 - y0)];
-    const seated = crowd.posture === 'seated' || (crowd.posture === 'mixed' && r() < 0.5);
-    if (!insideShape(crowd.shape, p)) continue;
-    if (buf > 0 && bounds.some(([a, b]) => segDist(p, a, b) < buf)) continue;
+  // the zone a point may hold a person in, or null
+  const roomAt = (p) => {
+    if (!insideShape(crowd.shape, p)) return null;
+    if (buf > 0 && bounds.some(([a, b]) => segDist(p, a, b) < buf)) return null;
     const room = floors.find((f) => insidePoly(f.poly, p));
-    if (!room) continue;
-    let ok = !walls.get(room.zone)?.some(([a, b]) => segDist(p, a, b) < CLEAR);
-    const gap = SPACING[seated ? 'seated' : 'standing'];
-    for (const q of people) if (ok && Math.hypot(q.x - p[0], q.y - p[1]) < Math.max(gap, SPACING[q.seated ? 'seated' : 'standing'])) ok = false;
-    if (!ok) continue;
-    people.push({ x: p[0], y: p[1], yaw: r() * Math.PI * 2, seated, zone: room.zone, phase: r() * Math.PI * 2 });
+    if (!room || walls.get(room.zone)?.some(([a, b]) => segDist(p, a, b) < CLEAR)) return null;
+    return room.zone;
+  };
+  // the most that fit: a triangular lattice at the spacing, along the boundary's own axis
+  const u = crowd.shape.u ? [crowd.shape.u[0], crowd.shape.u[1]] : [1, 0], v = [-u[1], u[0]], c0 = [(x0 + x1) / 2, (y0 + y1) / 2];
+  const R = Math.hypot(x1 - x0, y1 - y0) / 2 + sp, rowH = (sp * Math.sqrt(3)) / 2, nj = Math.ceil(R / sp) + 2, nk = Math.ceil(R / rowH) + 2;
+  let lattice = [];
+  for (let i = 0; i < 25; i++) {
+    const ou = ((i % 5) / 5) * sp, ov = (Math.floor(i / 5) / 5) * 2 * rowH, pts = [];
+    for (let k = -nk; k <= nk; k++) {
+      const b = k * rowH + ov, shift = (k & 1 ? sp / 2 : 0) + ou;
+      for (let j = -nj; j <= nj; j++) {
+        const a = j * sp + shift, p = [c0[0] + a * u[0] + b * v[0], c0[1] + a * u[1] + b * v[1]];
+        if (p[0] < x0 || p[0] > x1 || p[1] < y0 || p[1] > y1) continue;
+        const zone = roomAt(p);
+        if (zone) pts.push({ p, zone });
+      }
+    }
+    if (pts.length > lattice.length) lattice = pts;
   }
-  return { people, fitted: people.length };
+  const fit = lattice.length, n = Math.min(Math.max(0, Math.round(crowd.count) || 0), fit);
+  let sites = n === fit ? lattice : evenly(n);
+  if (!sites) sites = farthest(lattice.map((q) => q.p), n).map((i) => lattice[i]);
+  const people = sites.map(({ p, zone }) => ({ x: p[0], y: p[1], yaw: r() * Math.PI * 2, seated: crowd.posture === 'seated' || (crowd.posture === 'mixed' && r() < 0.5), zone, phase: r() * Math.PI * 2 }));
+  return { people, fitted: people.length, fit };
+
+  // k points chosen farthest apart among pts (the first at random): their indices
+  function farthest(pts, k) {
+    if (!pts.length || !k) return [];
+    const d = new Float64Array(pts.length).fill(Infinity), out = [Math.floor(r() * pts.length)];
+    while (out.length < k) {
+      const q = pts[out[out.length - 1]];
+      let best = -1, bd = -1;
+      for (let i = 0; i < pts.length; i++) {
+        const e = (pts[i][0] - q[0]) ** 2 + (pts[i][1] - q[1]) ** 2;
+        if (e < d[i]) d[i] = e;
+        if (d[i] > bd) { bd = d[i]; best = i; }
+      }
+      if (bd <= 0) break;
+      out.push(best);
+    }
+    return out;
+  }
+  // k people spread evenly over the room left (Lloyd's relaxation over samples of it); null where they
+  // would come closer than the spacing
+  function evenly(k) {
+    if (!k) return [];
+    const h = Math.max(sp / 3, Math.sqrt(((x1 - x0) * (y1 - y0)) / 8000)), C = [], Z = [];
+    for (let y = y0 + h / 2; y < y1; y += h) for (let x = x0 + h / 2; x < x1; x += h) { const zone = roomAt([x, y]); if (zone) { C.push([x, y]); Z.push(zone); } }
+    const m = C.length;
+    if (m < k * 2) return null;
+    const start = farthest(C, k);
+    if (start.length < k) return null;
+    const S = start.map((ci) => [...C[ci]]), SZ = start.map((ci) => Z[ci]); // the people, anywhere in the room left
+    const CX = Float64Array.from(C, (q) => q[0]), CY = Float64Array.from(C, (q) => q[1]), SX = Float64Array.from(S, (q) => q[0]), SY = Float64Array.from(S, (q) => q[1]);
+    const g = Math.max(sp, Math.sqrt((m * h * h) / k)), nx = Math.ceil((x1 - x0) / g) + 1, ny = Math.ceil((y1 - y0) / g) + 1;
+    const head = new Int32Array(nx * ny), link = new Int32Array(k), owner = new Int32Array(m), cell = new Int32Array(m);
+    const cx = (x) => Math.max(0, Math.min(nx - 1, Math.floor((x - x0) / g))), cy = (y) => Math.max(0, Math.min(ny - 1, Math.floor((y - y0) / g)));
+    for (let i = 0; i < m; i++) cell[i] = cy(CY[i]) * nx + cx(CX[i]);
+    const sx = new Float64Array(k), sy = new Float64Array(k), sn = new Int32Array(k);
+    for (let it = 0; it < 40; it++) {
+      // each sample to the person nearest it (by buckets g across)
+      head.fill(-1);
+      for (let s = 0; s < k; s++) { const c = cy(SY[s]) * nx + cx(SX[s]); link[s] = head[c]; head[c] = s; }
+      for (let i = 0; i < m; i++) {
+        const px = CX[i], py = CY[i], ix = cell[i] % nx, iy = (cell[i] - ix) / nx;
+        let best = -1, bd = Infinity;
+        for (let ring = 0; ring < nx + ny; ring++) {
+          for (let dy = -ring; dy <= ring; dy++) {
+            const by = iy + dy;
+            if (by < 0 || by >= ny) continue;
+            const edge = dy === -ring || dy === ring;
+            for (let dx = -ring; dx <= ring; dx += edge || !ring ? 1 : 2 * ring) {
+              const bx = ix + dx;
+              if (bx < 0 || bx >= nx) continue;
+              for (let s = head[by * nx + bx]; s >= 0; s = link[s]) { const ex = SX[s] - px, ey = SY[s] - py, e = ex * ex + ey * ey; if (e < bd) { bd = e; best = s; } }
+            }
+          }
+          if (best >= 0 && ring * g * ring * g >= bd) break;
+        }
+        owner[i] = best;
+      }
+      // each person to the middle of the floor nearest them (beyond it, a little: Lloyd over-relaxed),
+      // or the nearest sample of theirs where that is not in the room left
+      sx.fill(0); sy.fill(0); sn.fill(0);
+      for (let i = 0; i < m; i++) { const s = owner[i]; sx[s] += CX[i]; sy[s] += CY[i]; sn[s]++; }
+      let moved = 0;
+      for (let s = 0; s < k; s++) {
+        if (!sn[s]) continue;
+        const mx = sx[s] / sn[s], my = sy[s] / sn[s];
+        let to = [SX[s] + 1.6 * (mx - SX[s]), SY[s] + 1.6 * (my - SY[s])], zone = roomAt(to);
+        if (!zone) { to = [mx, my]; zone = roomAt(to); }
+        if (!zone) {
+          let bd = Infinity;
+          for (let i = 0; i < m; i++) if (owner[i] === s) { const e = (CX[i] - mx) ** 2 + (CY[i] - my) ** 2; if (e < bd) { bd = e; to = C[i]; zone = Z[i]; } }
+        }
+        moved = Math.max(moved, Math.hypot(to[0] - SX[s], to[1] - SY[s]));
+        SX[s] = to[0]; SY[s] = to[1]; SZ[s] = zone;
+      }
+      if (moved < sp / 100) break;
+    }
+    for (let s = 0; s < k; s++) S[s] = [SX[s], SY[s]];
+    // where the layout still brings any two closer than the spacing (its few irregular spots), those
+    // pushed apart, each half the way, so long as they stay in the room left
+    const want = sp * 1.01;
+    for (let pass = 0; pass < 60; pass++) {
+      const bucket = new Map(), key = (x, y) => `${Math.floor((x - x0) / want)},${Math.floor((y - y0) / want)}`;
+      S.forEach((q, s) => { const kk = key(q[0], q[1]); if (!bucket.has(kk)) bucket.set(kk, []); bucket.get(kk).push(s); });
+      const dx = new Float64Array(k), dy = new Float64Array(k);
+      let close = 0;
+      S.forEach((q, a) => {
+        const cx = Math.floor((q[0] - x0) / want), cy = Math.floor((q[1] - y0) / want);
+        for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const b of bucket.get(`${cx + i},${cy + j}`) || []) {
+          if (b <= a) continue;
+          const ex = S[b][0] - q[0], ey = S[b][1] - q[1], d = Math.hypot(ex, ey);
+          if (d >= sp) continue;
+          close++;
+          const f = (want - d) / 2 / (d || 1), ux = d ? ex * f : want / 2, uy = d ? ey * f : 0;
+          dx[a] -= ux; dy[a] -= uy; dx[b] += ux; dy[b] += uy;
+        }
+      });
+      if (!close) return S.map((p, s) => ({ p, zone: SZ[s] }));
+      for (let s = 0; s < k; s++) {
+        if (!dx[s] && !dy[s]) continue;
+        const to = [S[s][0] + dx[s], S[s][1] + dy[s]], zone = roomAt(to);
+        if (zone) { S[s] = to; SZ[s] = zone; }
+      }
+    }
+    return null;
+  }
 }
 
 // Floor pieces made to meet exactly where they meet nearly (before they are joined: a union of pieces
@@ -330,10 +610,11 @@ export function placesOf(state, peopleOf, floorsAt) {
   for (const c of state.crowds) peopleOf(c).people.forEach((p, i) => { const rank = rng(c.seed * 7919 + i * 31 + 1)(); out.push({ ...p, z: c.z, chair: true, seat: false, unitRank: rank, rank, prio: c.priority ?? 2, name: `crowd:${c.id}`, key: `c${c.id}.${i}` }); });
   for (const F of state.furniture || []) {
     const u = F.box.u, v = [-u[1], u[0]], turn = Math.atan2(u[1], u[0]), seats = seatsOf(F);
-    fittings(F).forEach((q, k) => { const unitRank = rng(F.id * 7907 + k * 17 + 3)(); seats.forEach((s, j) => {
+    const sd = F.seed ?? F.id; // (its own seed: copies of it, as a configuration opened again, fill as it does)
+    fittings(F).forEach((q, k) => { const unitRank = rng(sd * 7907 + k * 17 + 3)(); seats.forEach((s, j) => {
       const x = q[0] + s.x * u[0] + s.y * v[0], y = q[1] + s.x * u[1] + s.y * v[1];
       // a seated figure faces its +y: turned so that is the seat's way
-      out.push({ x, y, z: F.z, yaw: turn + s.a - Math.PI / 2, seated: true, chair: false, seat: true, unitRank, rank: j, prio: F.priority ?? 1, zone: F.zone ?? fl(F.z).find((f) => insidePoly(f.poly, [x, y]))?.zone ?? null, phase: (F.id * 7 + k * 3 + j) * 0.61, name: `furn:${F.id}`, key: `f${F.id}.${k}.${j}` });
+      out.push({ x, y, z: F.z, yaw: turn + s.a - Math.PI / 2, seated: true, chair: false, seat: true, desk: F.kind === 'table' ? F.h || 0.74 : null, unitRank, rank: j, prio: F.priority ?? 1, zone: F.zone ?? fl(F.z).find((f) => insidePoly(f.poly, [x, y]))?.zone ?? null, phase: (sd * 7 + k * 3 + j) * 0.61, name: `furn:${F.id}`, key: `f${F.id}.${k}.${j}` });
     }); });
   }
   return out;
@@ -374,10 +655,10 @@ export function presentOf(places, count = () => null) {
   return { keys, zones };
 }
 // Each zone's measured loads, from what is drawn within its floor: its places (seats and crowds'
-// people) and its lights' fittings and watts. { zone: { people, seats, lights (W), fittings } }
+// people) and its lights' fittings and watts. { zone: { people, seats (those seated), lights (W), fittings } }
 export function measuredOf(state, places, floorsAt) {
   const out = {}, at = (z) => (out[z] ||= { people: 0, seats: 0, lights: 0, fittings: 0 }), floors = new Map(), fl = (z) => floors.get(z) || floors.set(z, floorsAt(z)).get(z);
-  for (const p of places) if (p.zone) { const m = at(p.zone); m.people++; if (p.seat) m.seats++; }
+  for (const p of places) if (p.zone) { const m = at(p.zone); m.people++; if (p.seat || p.seated) m.seats++; } // (seats: those seated, at furniture or in a crowd)
   for (const L of state.lights) for (const q of fittings(L)) { const z = fl(L.z).find((f) => insidePoly(f.poly, q))?.zone; if (z) { const m = at(z); m.lights += L.watts; m.fittings++; } }
   return out;
 }
@@ -556,6 +837,14 @@ export function convexOverlap(A, B) {
     if (Math.max(...pa) <= Math.min(...pb) + eps || Math.max(...pb) <= Math.min(...pa) + eps) return false;
   }
   return true;
+}
+// How many of an array's members overlap one of its own: none unless its spacing one way, with more than
+// one member that way, is under a member's footprint that way (its rows then run into each other).
+export function ownOverlap(item) {
+  if (!item.box || !item.arr) return 0;
+  const f = footprintOf(item), X = layoutAxis(item.box.bw, item.arr.x), Y = layoutAxis(item.box.bh, item.arr.y);
+  const tight = (A, w) => A.n > 1 && A.pitch < w - 1e-6;
+  return tight(X, f.x1 - f.x0) || tight(Y, f.y1 - f.y0) ? fittings(item).length : 0;
 }
 // How many of a's members overlap one of b's.
 export function overlapCount(a, b) {

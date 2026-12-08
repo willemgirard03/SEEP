@@ -46,13 +46,10 @@ const fmt = (x, d = 2) => String(+Number(x).toFixed(d));
 //   views()            the named plan and section views ([] when none)
 //   levels()           the building's levels [{ name, z }] (model z), or null
 //   planeOf(id)        the clipping plane linked to a named view, if it still stands
-//   onCut3d(id, on)    Cut in 3D ticked (a plane made for the named view, or the linked one switched
-//                      on) or not (the linked plane switched off: the 3D view not cut)
 //   setCut(id, cut)    a plan's cut height above its level typed (m)
 //   onTake(record)     a view taken off the page: keep the record so Undo can put it back
 //   editorFor(drawing) a plan's editor (planedit.js), or null; toolsHTML: the modelling tools' buttons
 //   hasTools()         whether the tools apply (a massing is open)
-//   onAirSettings(id)  a view's Air button: the clipping plane linked to it (made if need be), picked
 //   slices             the planes' air (slices.js): a view shows its linked plane's cut (viewair.js)
 //   busy()             whether a tool or a placing is at work (the air's probe waits)
 //   norths()           { true, building }: each north's angle (degrees, anticlockwise from the model's
@@ -60,8 +57,13 @@ const fmt = (x, d = 2) => String(+Number(x).toFixed(d));
 //   defaultNorth()     the north up a plan that has not chosen one ('true' or 'building')
 //   wind()             the wind now: { speed (m/s), dir (degrees from true north, where it comes from) }
 //   zoneNote(name)     a line under a zone's name in plans (its peak occupancy), or ''
+//   airKey(plane, view) a view's legend: the keys of the plane linked to it (its fill and particles), and
+//                      a plan's own comfort key, as HTML
+//   planComfort        a plan's own comfort settings in its Display settings: { rows(view) HTML, on(view, event) changed? }
+//   planAir            a plan's or section's Display settings ▸ Data plane, its linked clipping plane's:
+//                      { rows(view) HTML, on(view, event) to fill it again? }
 const EMPTY_CAM = { cx: 0, cy: 0, s: 30 };
-export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {}, view, views, levels, planeOf, onCut3d, setCut = () => {}, onTake, editorFor = () => null, toolsHTML = '', hasTools = () => false, onAirSettings = () => {}, slices = null, busy = () => false, norths = () => null, defaultNorth = () => 'true', wind = () => null, zoneNote = () => '' }) {
+export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {}, view, views, levels, planeOf, setCut = () => {}, onTake, editorFor = () => null, toolsHTML = '', hasTools = () => false, slices = null, busy = () => false, norths = () => null, defaultNorth = () => 'true', wind = () => null, zoneNote = () => '', airKey = () => '', planComfort = null, planAir = null }) {
   const turn = (a, b, r) => [a * Math.cos(r) - b * Math.sin(r), a * Math.sin(r) + b * Math.cos(r)];
   const kinds = { ...KIND_LABEL };
   if (!detailsEl) delete kinds.details;
@@ -148,6 +150,9 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     for (const r of rows) r.style.height = `${r.dataset.h ? +r.dataset.h : rows.length === 1 ? Math.max(300, H - 14) : Math.max(300, Math.round(H * 0.62))}px`;
   }
   addEventListener('resize', sizeRows);
+  // (and as the space itself changes: the settings bar folded or opened, the page around it)
+  let hostH = 0;
+  new ResizeObserver(() => { if (host.clientHeight !== hostH) { hostH = host.clientHeight; sizeRows(); } }).observe(host);
   function changed() {
     if (host.contains(view3dEl)) delete kinds['3d']; else { kinds['3d'] = KIND_LABEL['3d']; park.appendChild(view3dEl); }
     if (detailsView) { if (host.contains(detailsView)) delete kinds.details; else { kinds.details = KIND_LABEL.details; park.appendChild(detailsView); } }
@@ -182,13 +187,14 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
   class Drawing {
     constructor(type, pin) {
       const shell = viewShell(type, { [type]: KIND_LABEL[type] }, {
-        controls: '<details class="dd vlayers" data-plan-layers><summary title="What the plan shows over its drawing, and which north is up">Layers</summary><div class="ddmenu">'
+        controls: '<details class="dd vlayers" data-plan-layers><summary title="What the view shows over its drawing: for a plan, its compass, wind, zone names and which north is up, and the people\'s comfort; and the air on its cut (Data plane)">Display settings</summary><div class="ddmenu"><div data-plan-only>'
           + '<label class="chk" title="A compass in the corner: true north (N) and the building\'s own north (B); click it to put the other up"><input type="checkbox" data-pl="compass"> Compass</label>'
           + '<label class="chk" title="The wind now (at the time picked): an arrow at the compass blowing the way it blows, its speed beside it"><input type="checkbox" data-pl="wind"> Wind</label>'
           + '<div class="layrow"><label class="chk" title="The names of the zones, at the middle of each zone the plan cuts"><input type="checkbox" data-pl="names"> Zone names</label><span class="lop" data-plop="namesOp" title="Opacity: drag left or right; click to type">100%</span></div>'
           + '<div class="layrow"><span>Up</span><span class="seg mini"><button type="button" data-pl-north="true" title="True north up the view">True north</button><button type="button" data-pl-north="building" title="The building\'s own north up the view: its walls square to the view">Building</button></span></div>'
+          + '<div data-plan-cf></div></div>'
+          + '<div data-plan-air></div>'
           + '</div></details>'
-          + '<button type="button" class="minibtn" data-airset title="The air on this cut: fill it with the air\'s temperature, speed or CO2, and show particles moving with the air in it, as a clipping plane shows them">Air</button><label class="chk" data-cut3dl><input type="checkbox" data-cut3d> Cut in 3D</label>'
           + `<button type="button" class="minibtn vb iconbtn" data-fit title="Fit the drawing in the view">${RECENTRE}</button>`,
         info: type === 'plan'
           ? ['Plan', '<p>The building cut across at a height above a level, looking down. What the cut passes through is hatched; floors and walls below it, down to the level, are dotted.</p><p>Point at a room, a wall or a window and click to select it, as in 3D. A wall pressed and dragged moves, for every zone sharing it; a wall standing free moves whole. A selected zone has a grip on each wall: dragged, the wall moves for this zone alone (a wall it shares becomes two). A selected window shows its array: drag its ends, slide or type its number and spacing, or drag the window along the wall. The modelling tools work here too; walls drawn here stand on the level of this plan.</p><p>Wheel: zoom; right drag (or middle): pan; double click on nothing: fit.</p>']
@@ -202,10 +208,13 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       // over the drawing: the editor's layer (hover, selection, grips) and the tools' previews
       this.host.insertAdjacentHTML('beforeend', '<svg class="planov" xmlns="http://www.w3.org/2000/svg"></svg><svg class="planov" xmlns="http://www.w3.org/2000/svg"></svg>');
       [this.ov, this.tv] = this.host.querySelectorAll('svg.planov');
+      // its legend, over its title block: the linked plane's keys (keys())
+      this.lgd = document.createElement('div');
+      this.lgd.className = 'legend tblock vlegend';
+      this.foot.before(this.lgd);
       this.sel = this.el.querySelector('.vtype');
       this.sel.title = 'Show another plan or section here';
       this.sel.addEventListener('change', () => { const v = this.sel.value; if (v === '3d') showIn(this.el, '3d'); else if (v.startsWith('rcp:')) showIn(this.el, Number(v.slice(4)), true); else showIn(this.el, Number(v)); this.options(); });
-      this.el.querySelector('[data-cut3d]').addEventListener('change', (e) => { if (this.pin !== null) onCut3d(this.pin, e.target.checked); this.bar3d(); });
       // the cut height, typed over in the foot line
       this.foot.addEventListener('click', (e) => {
         const f = e.target.closest('[data-cutfig]'), v = this.item;
@@ -217,6 +226,22 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const lay = this.el.querySelector('[data-plan-layers]');
       lay.addEventListener('change', (e) => { const k = e.target.dataset.pl, v = this.item; if (!k || !v) return; v.layers = { ...this.layers(), [k]: e.target.checked }; this.paint(); });
       lay.addEventListener('click', (e) => { const b = e.target.closest('[data-pl-north]'), v = this.item; if (!b || !v) return; this.setNorth(b.dataset.plNorth); });
+      // its own comfort settings (the people's colours), filled as the menu opens and after each change
+      const cfBox = lay.querySelector('[data-plan-cf]');
+      this.fillCf = () => { if (planComfort && this.item && this.type === 'plan') cfBox.innerHTML = planComfort.rows(this.item); };
+      // the data plane: its linked clipping plane's settings, as its pop-up has them in 3D
+      const airBox = lay.querySelector('[data-plan-air]');
+      this.fillAir = () => { if (planAir && this.item) airBox.innerHTML = planAir.rows(this.item); };
+      lay.addEventListener('toggle', () => { if (lay.open) { this.fillCf(); this.fillAir(); } });
+      // (its rows filled as it opens, after the page has sized it: sized again, to scroll within the window)
+      const fit = () => { const m = lay.querySelector(':scope > .ddmenu'); if (!lay.open || !m) return; m.style.maxHeight = `${Math.max(160, innerHeight - m.getBoundingClientRect().top - 12)}px`; m.style.overflowY = 'auto'; };
+      for (const k of ['fillCf', 'fillAir']) { const f = this[k]; this[k] = () => { f(); fit(); }; }
+      const airOn = (e) => { if (planAir && this.item && planAir.on(this.item, e)) { this.fillAir(); this.keys(); } };
+      for (const k of ['change', 'input', 'click', 'pointerdown']) airBox.addEventListener(k, airOn);
+      airBox.addEventListener('keydown', (e) => { if (e.target.matches('input') && e.key === 'Enter') e.target.blur(); if (e.target.matches('input, select')) e.stopPropagation(); });
+      const cfOn = (e) => { if (planComfort && this.item && planComfort.on(this.item, e)) { this.fillCf(); this.keys(); } };
+      cfBox.addEventListener('change', cfOn);
+      cfBox.addEventListener('click', (e) => { if (e.target.closest('[data-pcf-ramp], [data-pcf-flip], [data-pcf-sync]')) cfOn(e); });
       // a layer's opacity: its figure dragged left or right (1% a pixel), or clicked and typed
       lay.addEventListener('pointerdown', (e) => {
         const f = e.target.closest('[data-plop]'), v = this.item;
@@ -236,7 +261,6 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       this.lay.setAttribute('class', 'planlayers');
       this.host.appendChild(this.lay);
       this.lay.addEventListener('click', (e) => { const n = e.target.closest('[data-north]'); if (n) this.setNorth(n.dataset.north); else if (e.target.closest('[data-compass]')) this.setNorth(this.northUp() === 'true' ? 'building' : 'true'); });
-      this.el.querySelector('[data-airset]').addEventListener('click', (e) => { if (this.pin !== null) onAirSettings(this.pin, e.currentTarget, this.host); this.bar3d(); });
       this.airLayer = new ViewAir(this, { slices, plane: () => (this.item ? planeOf(this.item.id) : null), origin: () => view.origin || [0, 0, 0], busy: () => busy() || !!this.editor?.drag || !!this.editor?.box });
       this.el.querySelector('[data-vfull]').addEventListener('click', () => setFull(this.el, !this.el.classList.contains('full')));
       this.host.classList.add('draw2d');
@@ -305,16 +329,8 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const vt = this.el.querySelector('.vtools'); if (vt) vt.hidden = !(this.type === 'plan' && hasTools());
       this.bar3d();
     }
-    bar3d() {
-      const b = this.el.querySelector('[data-cut3d]'), v = this.item, p = v && planeOf(v.id);
-      b.closest('label').hidden = !v;
-      const ab = this.el.querySelector('[data-airset]');
-      ab.hidden = !v;
-      ab.setAttribute('aria-pressed', String(!!(p && !p.off && (p.air?.field || p.air?.particles))));
-      ab.title = p ? `The air on this cut is ${p.name}'s, as in 3D: click for its settings (shared with 3D)` : 'Show the air on this cut: a clipping plane is made here, linked to this view, and its settings open (they are the same in 3D and here)';
-      b.checked = !!p && !p.off;
-      b.closest('label').title = p ? `Linked to ${p.name}: moving either moves the other. Ticked, it cuts the 3D view; not ticked, the 3D view is whole (the plane and its air settings kept).` : 'Cut the 3D view here: a clipping plane is added at this cut, linked to it, so moving either moves the other';
-    }
+    // the plane's settings changed (or the view shown): its Display settings filled again where open
+    bar3d() { if (this.el.querySelector('[data-plan-layers]')?.open) { this.fillCf?.(); this.fillAir?.(); } }
     // the cut, as a frame in view coordinates, with how deep to draw beyond it
     frame() {
       const v = this.item, o3 = view.origin || [0, 0, 0];
@@ -353,6 +369,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
         this.ov.innerHTML = ''; this.tv.innerHTML = '';
         this.empty(none ? (this.type === 'plan' ? 'No plan views yet: make one with Create plan on the View tab.' : 'No section views yet: add a clipping plane, then make one with Create section on the View tab.') : 'Pick a view from the name in the bar.');
         this.foot.innerHTML = '';
+        this.keys();
         return;
       }
       this.empty(null);
@@ -401,7 +418,13 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const where = v.kind === 'plan'
         ? (Number.isInteger(v.level) && lv?.[v.level] ? `<span class="m" title="How high above ${esc(lv[v.level].name)} the plan is cut: click the figure to type another">Cut height <b class="editable" data-cutfig>${fmt(v.cut)}</b> m</span>` : `<span class="m">cut at <b>${fmt(v.elev)} m</b></span>`)
         : '<span class="m">section</span>';
+      this.keys();
       this.foot.innerHTML = `<h3>${esc(this.rcp ? rcpName(v.name) : v.name)}</h3>${where}${p ? `<span class="m">linked to <b>${esc(p.name)}</b></span>` : ''}${scaleBar(this.cam.s)}`;
+    }
+    // the legend, drawn again only when it changes (a bar pointed at stays under the pointer)
+    keys() {
+      const html = this.item ? airKey(planeOf(this.item.id), this.item) : '';
+      if (html !== this.lgdHTML) { this.lgdHTML = html; this.lgd.innerHTML = html; }
     }
     // The plan's layers over its drawing: the compass in a corner (true north and the building's north;
     // a click puts the other up) and the wind now, blowing past it.
@@ -409,7 +432,8 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       const w = this.host.clientWidth, h = this.host.clientHeight, L = this.layers(), plan = this.type === 'plan' && this.item;
       this.lay.setAttribute('width', w); this.lay.setAttribute('height', h);
       const lay = this.el.querySelector('[data-plan-layers]');
-      lay.hidden = !plan;
+      lay.hidden = !this.item;
+      lay.querySelector('[data-plan-only]').hidden = !plan; // (a section: its data plane alone)
       for (const cb of lay.querySelectorAll('[data-pl]')) cb.checked = !!L[cb.dataset.pl];
       for (const f of lay.querySelectorAll('[data-plop]')) f.textContent = `${Math.round(100 * (L[f.dataset.plop] ?? 1))}%`;
       for (const b of lay.querySelectorAll('[data-pl-north]')) b.setAttribute('aria-pressed', String(b.dataset.plNorth === this.northUp()));
@@ -479,7 +503,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       h.addEventListener('pointermove', (e) => { if (!h.classList.contains('panning')) this.editor?.move(e); });
       h.addEventListener('pointerup', (e) => { if (e.button === 0) this.editor?.up(e); });
       h.addEventListener('pointerleave', () => this.editor?.leave());
-      h.addEventListener('dblclick', (e) => { if (!this.editor?.pickAt(e) && !tools()?.tool) { this.cam = null; this.paint(); } });
+      h.addEventListener('dblclick', (e) => { if (!this.editor?.pickAt(e) && !this.editor?.sectionAt(e) && !tools()?.tool) { this.cam = null; this.paint(); } });
     }
   }
 
@@ -671,27 +695,62 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     // a new model: the 3D view alone again
     reset() { levelsRef?.select(null); layout.build(true); changed(); view.resize(); },
     swapIn(id) {
-      // a view full screen gives the area back first, so the one shown is seen
-      for (const el of host.querySelectorAll('.view.full')) setFull(el, false);
-      if (host.contains(view3dEl)) showIn(view3dEl, id); else this.open(id);
+      // shown in the active view's place (else the 3D view's); a view full screen other than that one
+      // gives the area back first, so the one shown is seen
+      const el = active && host.contains(active) ? active : host.contains(view3dEl) ? view3dEl : null;
+      if (!el) { this.open(id); return; }
+      const full = el.classList.contains('full');
+      for (const o of host.querySelectorAll('.view.full')) if (o !== el) setFull(o, false);
+      showIn(el, id);
+      if (full && active && !active.classList.contains('full')) setFull(active, true);
+    },
+    // the planes' data now shown (values on a cut just made): the open data planes filled again
+    dataShown() { for (const d of drawings) if (d.el.isConnected) d.bar3d(); },
+    // A named view shown, its Display settings open at its data plane.
+    openData(id) {
+      this.open(id);
+      const d = [...drawings].find((x) => x.pin === id && x.el.isConnected), lay = d?.el.querySelector('[data-plan-layers]');
+      if (!lay) return;
+      lay.open = true; d.fillCf?.(); d.fillAir?.();
+      lay.querySelector('[data-plan-air]')?.scrollIntoView({ block: 'nearest' });
+    },
+    // The 3D view brought forward (full screen in another's place, where one is), as its tab would.
+    // Where a plan or section had taken its place, it is shown again beside the active view (or in a
+    // row of its own under it, where that row is full).
+    show3d() {
+      if (!host.contains(view3dEl)) {
+        const by = active && host.contains(active) ? active : host.querySelector('.view'), row = by?.closest('.vrow');
+        view3dEl.style.flexGrow = '';
+        if (row && row.querySelectorAll(':scope > .view').length < 2) row.appendChild(view3dEl);
+        else { const r = document.createElement('div'); r.className = 'vrow'; host.insertBefore(r, row?.nextSibling || null); r.appendChild(view3dEl); }
+        layout.margins(); changed(); repaint(); view.resize();
+      }
+      const full = host.querySelector('.view.full');
+      if (full && full !== view3dEl) setFull(view3dEl, true); else setActive(view3dEl);
+      return true;
     },
     // A named view shown: brought forward where it already is, else put beside the 3D view (or in a
     // row of its own under it, where its row is full).
     open(id) {
       const v = views().find((x) => x.id === id);
       if (!v) return;
+      // (another view full screen: this one shown full screen in its place, as its tab would)
+      const front = (el) => { const full = host.querySelector('.view.full'); if (full && full !== el) setFull(el, true); else setActive(el); };
       const at = [...drawings].find((d) => d.pin === id && d.el.isConnected);
-      if (at) { at.el.classList.remove('flash'); void at.el.offsetWidth; at.el.classList.add('flash'); return; }
+      if (at) { front(at.el); at.el.classList.remove('flash'); void at.el.offsetWidth; at.el.classList.add('flash'); return; }
       const d = new Drawing(v.kind, id), row3 = view3dEl.closest('.vrow');
       const row = row3 && row3.querySelectorAll(':scope > .view').length < 2 ? row3 : null;
       if (row) row.appendChild(d.el);
       else { const r = document.createElement('div'); r.className = 'vrow'; host.insertBefore(r, row3?.nextSibling || null); r.appendChild(d.el); }
       layout.margins(); changed();
       repaint();
+      front(d.el);
     },
     // the list of named views changed: each view's name list, and a deleted one's view shows none
     listChanged() { fill3d(); for (const d of drawings) { if (d.pin !== null && !d.item) d.show(firstOf(d.type)); else d.options(); } repaint(); renderTabs(); },
     // the building or a cut changed: every drawing cut again
+    // the plans drawn again as they are (their zones' notes: the people there now)
+    relabel() { repaint(); },
     redraw() { version++; for (const d of drawings) { d.bar3d(); d.setEditor(); } repaint(); },
     // the plan editor under a point of the page (a library tile dragged over it), or null
     editorAt(x, y) {
@@ -709,6 +768,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     // the planes' air drawn again (a new slice), and moved on a frame (their particles)
     airDrawn() { for (const d of drawings) if (d.el.isConnected) d.airLayer.draw(); },
     airFrame() { for (const d of drawings) if (d.el.isConnected) d.airLayer.frame(); },
+    keys() { for (const d of drawings) if (d.el.isConnected) d.keys(); },
     layersChanged() { for (const d of drawings) if (d.el.isConnected) d.drawLayers(); },
     setTools(t) { toolsRef = t; },
     setLevels(l) { levelsRef = l; for (const d of drawings) d.setEditor(); },

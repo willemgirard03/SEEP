@@ -27,7 +27,7 @@ export function viewsBar(box, { views, levels, changeViews, onOpen, planes = () 
     if (box.contains(document.activeElement) && document.activeElement.matches('input, select')) return;
     const lv = levels(), list = views();
     make.level = Math.min(make.level, Math.max(0, (lv?.length || 1) - 1));
-    const pl = planes(), linked = (p) => list.filter((v) => v.plane === p.id).map((v) => esc(v.name)).join(', ');
+    const pl = planes().filter((p) => p.kind !== 'plan'), linked = (p) => list.filter((v) => v.plane === p.id).map((v) => esc(v.name)).join(', ');
     let h = ''; // (the group's title is the ribbon's)
     // Create plan: a level, a cut above it, a name
     h += `<details class="dd" data-vb="plan"${open.plan ? ' open' : ''}><summary title="A plan view of a level, cut at a height above it. It owns its cut: Cut 3D here, on its bar, adds a clipping plane linked to it.">Create plan</summary><div class="ddmenu vbmake">`;
@@ -37,9 +37,9 @@ export function viewsBar(box, { views, levels, changeViews, onOpen, planes = () 
       + '<button type="button" class="minibtn" data-vb="create" title="Make the plan view: show it from the Views list, or pick it from a plan view\'s name">Create</button></div>'
       : '<div class="layrow muted">A massing\'s levels, or a plan clipping plane under Create section.</div>';
     h += '</div></details>';
-    // Create section: a view of any clipping plane's cut
-    h += `<details class="dd" data-vb="section"${open.section ? ' open' : ''}><summary title="A view of a clipping plane's cut, linked to it: moving either moves the other">Create section</summary><div class="ddmenu vblist">`;
-    if (!pl.length) h += '<div class="layrow muted">No clipping planes yet: add one with Clipping plane.</div>';
+    // Create section: a view of an upright clipping plane's cut (a plan's: Create plan)
+    h += `<details class="dd" data-vb="section"${open.section ? ' open' : ''}><summary title="A view of an upright clipping plane's cut, linked to it: moving either moves the other">Create section</summary><div class="ddmenu vblist">`;
+    if (!pl.length) h += '<div class="layrow muted">No upright clipping planes yet: add one with Clipping plane.</div>';
     for (const p of pl) {
       const l = linked(p);
       h += `<div class="layrow" data-plane="${p.id}"><span class="vbkind">${p.kind === 'plan' ? 'Plan' : 'Section'}</span><span class="vbpl">${esc(p.name)}</span>`

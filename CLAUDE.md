@@ -29,7 +29,8 @@ was built when) and METHODS.md (every method and its source) only for the part y
   await S.undo();
   ```
 
-  Also `key('Escape')`, `cursor()`, `notes()`, `zones()`, `surfaces({ zone, type })`,
+  Also `select(['Room A', 'furn:1'])`, `pops(false)` (pop-ups hidden: in a small window they cover
+  the plan), `key('Escape')`, `cursor()`, `notes()`, `zones()`, `surfaces({ zone, type })`,
   `wallMid(name)`, `screen(p)`, and `__seep.app` (tools, view, model, massing, occ). Hidden tabs, and
   the pane's background tabs (which say they are visible but get no frames), get their animation
   frames on a timer there, so no workaround is needed. Don't emulate a viewport size in a background
@@ -37,7 +38,12 @@ was built when) and METHODS.md (every method and its source) only for the part y
   page's own pointermove listener; send them to an element, as the hooks do. Clicks land on whatever is
   drawn at the point; one covered by a pop-up or the library throws, naming it.
 - **Servers:** `.claude/launch.json` one folder up has `natvent` (port 8000) and `natvent-2` (8010),
-  both `tools/serve.mjs`; the app is `/app/import.html`. Examples are on the landing page.
+  both `tools/serve.mjs`; the app is `/app/import.html`. Examples are on the landing page;
+  `S.open('populated')` opens the Rhino example already set up (assemblies, space uses, Max, activity,
+  people, furniture and lights), made by `node tools/populated-example.mjs`. It opens with a year of EnergyPlus results,
+  `data/rhino/pancake-slab populated.eso` (listed in data/index.json; .eso files are ignored by Git):
+  run in the page (Run ▸ whole year, Windows: As in results, Vancouver CWEC 2020) and copied from
+  runs/live. Run it again whenever the example is made again.
 - **Patching big files:** prefer Edit; for many replacements write a Python script to the scratchpad
   and run it (heredocs inside heredocs fail in this shell).
 
@@ -54,6 +60,9 @@ was built when) and METHODS.md (every method and its source) only for the part y
 - Where the tool's own method has an EnergyPlus equivalent, prefer EnergyPlus's and flag "own" ones.
 - The UI follows the A1 v9 Solar Shading Explorer (skill `shading-tool-ui`): explanations in hover
   tooltips, not hint text; short plain labels; figures typed on the drawings.
+- Colours in the UI are never true to life: every Colour by (and any view mode) is either data along a
+  gradient (palette, range, Sync, caps, as the cuts have) or categories each given its own colour spread
+  along a gradient palette. Shadows multiply the colour beneath, never lighten it.
 - Words in the UI: a *schedule* is made of *calendars* (cards: when) giving *profiles* (a day's
   hours); never "rules" (the code's schedrules.js keeps that name inside).
 - Downloading anything needs the user's yes (file, source, size).
@@ -89,8 +98,16 @@ each array (PLAN.md, Typical and Max).
 
 Open:
 - Split wall on imported models (needs new side walls: Push/pull moves a zone's whole wall plane).
-- The imported-model merges, and the per-zone schedule copies written for Max, have unit tests but no
-  EnergyPlus run yet.
+- The imported-model merges have unit tests but no EnergyPlus run yet (the per-zone schedule copies
+  for Max ran on 7 Dec).
 - Asked, not answered: keep the source days (e.g. "(Weekdays)") as a hint in the profile list?
 - Not built: the project file and autosave, design options, snapshots.
-- Next for the user: analysis features, then presenting the tool.
+- Zone configurations and keyframes (built 7–8 Dec; PLAN.md, Zone configurations and keyframes):
+  EnergyPlus gets each keyframe span's people and lights (own objects per span; a week ran, 0 severe).
+  Windows as keyframes in the same calendar: to come.
+- Analysis, under way (agreed order): Colour by Surface temperature, each face its own, and Assembly and Face
+  material (exposed thermal mass), with a gradient per mode (built 7 Dec); comfort (8 Dec,
+  src/model/comfort.js): people tinted by it (Layers ▸ Comfort: Adaptive by default, or PMV with
+  Addendum h's clothing or EnergyPlus's dynamic model), in 3D and plans, moving by how uncomfortable
+  they are (panting, wiping, shivering, warming hands), and a cut's Data, Comfort: adaptive or PMV.
+  Then presenting the tool: STORYBOARD.md (a draft, 8 Dec; its open questions at the end).

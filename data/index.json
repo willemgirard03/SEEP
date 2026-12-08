@@ -1,7 +1,9 @@
 {
   "examples": [
     { "id": "emmenweid2226", "label": "Emmenweid 2226", "file": "Emmenweid 2226.epJSON", "url": "../data/Emmenweid%202226.epJSON",
-      "results": { "file": "Emmenweid 2226.eso", "url": "../data/Emmenweid%202226.eso" } }
+      "results": { "file": "Emmenweid 2226.eso", "url": "../data/Emmenweid%202226.eso" } },
+    { "id": "rhinopopulated", "label": "Rhino example, populated", "file": "pancake-slab populated.epJSON", "url": "../data/rhino/pancake-slab%20populated.epJSON",
+      "results": { "file": "pancake-slab populated.eso", "url": "../data/rhino/pancake-slab%20populated.eso" } }
   ],
   "weather": [
     { "name": "CAN_BC_Vancouver.Intl.AP.718920_TDY-CWEC2020v2.epw", "url": "../data/CAN_BC_Vancouver.Intl.AP.718920_TDY-CWEC2020v2.epw" }

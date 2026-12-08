@@ -14,6 +14,7 @@ import { surfaceTriangles, envelopeSolids, faceOffsets } from './solids.js';
 import { ViewCube } from './viewcube.js';
 import { Sections } from './sections.js';
 import { SectionCaps } from './caps.js';
+import { rampAt, colourOf, bandWeight } from './ramps.js';
 
 // ClimateStudio's surface types, plus glazing and shading.
 // The plain white drawing (Colour by: White), in the Solar Shading Explorer's colours.
@@ -49,22 +50,16 @@ export function co2Color(ppm, out = new THREE.Color()) {
   return x <= mid ? out.lerpColors(CO2_STOPS[0], CO2_STOPS[1], (x - lo) / (mid - lo))
     : out.lerpColors(CO2_STOPS[1], CO2_STOPS[2], (x - mid) / (hi - mid));
 }
-// People per m2 this hour: pale for an empty room, through to deep violet at the scale's top.
-const EMPTY = new THREE.Color('#ECEAF2'), FULL = new THREE.Color('#5B3A8E');
-export function peopleColor(density, top, out = new THREE.Color()) {
-  return density <= 0 ? out.copy(EMPTY) : out.copy(EMPTY).lerp(FULL, 0.15 + 0.85 * Math.min(1, density / Math.max(1e-9, top)));
-}
-export const zoneColor = (i) => new THREE.Color().setHSL(((i * 137.508) % 360) / 360, 0.38, 0.64);
-
-// Pressure difference across a surface (Pa, inside minus outside at its height): blue where air is
-// pushed into the room, through pale grey, to red where it is pushed out. range: the scale's end (Pa).
-// Square-root scale, so a few pascals across a facade still show beside tens across a roof in wind.
-const PUSHED_IN = new THREE.Color('#2F6DB5'), EVEN = new THREE.Color('#E4E7EA'), PUSHED_OUT = new THREE.Color('#C8402A');
+// Colour by: the modes whose colours are categories spread along the gradient, each its own (type,
+// zone, assembly, face material), and those whose values run over the gradient's range (pressure on a
+// square-root scale either side of 0, so a few pascals across a facade still show beside tens across a
+// roof in wind). White is a drawing, not data. A face with no value: NO_PRESSURE.
+export const CATEGORICAL = new Set(['type', 'zone', 'assembly', 'material']);
+// the data each other mode shows, as the legends and cuts name it (a band picked on any legend of the
+// same data picks these faces too)
+export const FIELD_OF = { surftemp: 'temperature', pressure: 'pressure', co2: 'co2', people: 'people' };
+const BAND_OFF = new THREE.Color('#FFFFFF'); // faces outside a band picked on a legend
 export const NO_PRESSURE = '#8E979D';
-export function pressureColor(dp, range, out = new THREE.Color()) {
-  const x = Math.sign(dp) * Math.sqrt(Math.min(1, Math.abs(dp) / range));
-  return x < 0 ? out.copy(EVEN).lerp(PUSHED_IN, -x) : out.copy(EVEN).lerp(PUSHED_OUT, x);
-}
 
 // Triangles of a set of polygons as one geometry; owner[i] is the polygon of triangle i.
 function polygonGeometry(polys, origin, colorOf, offset = 0) {
@@ -81,7 +76,7 @@ function polygonGeometry(polys, origin, colorOf, offset = 0) {
   });
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  if (colorOf) g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  if (colorOf) { g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setAttribute('colorBack', new THREE.Float32BufferAttribute(col, 3)); } // (backs: the same, till set)
   g.computeVertexNormals();
   g.userData.owner = owner;
   return g;
@@ -103,6 +98,41 @@ function hull2(pts) {
 // tris: flat xyz; zoneOf(t), surfaceOf(t): triangle t's zone and surface.
 // the model checks that find a fault in where or which way surfaces stand: painted in the view
 const GEOMETRY_CHECKS = new Set(['surface-upside-down', 'interzone-not-opposite', 'interzone-not-reciprocal', 'interzone-partner-missing', 'zone-surface-reversed', 'zone-not-closed', 'zone-negative-volume', 'window-off-plane', 'surface-zone-missing']);
+
+// Each side of a surface in a colour of its own (Colour by Surface temperature: its outside face's and
+// its inside face's): a second colour attribute, colorBack, beside three.js's color. backColors: a
+// material drawing back faces only takes colorBack; twoColors: one drawing both sides takes color in
+// front and colorBack behind.
+const backColors = (shader) => {
+  shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 colorBack;')
+    .replace('#include <color_vertex>', '#include <color_vertex>\nvColor = colorBack;');
+};
+const twoColors = (shader) => {
+  shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 colorBack;\nvarying vec3 vColorBack;')
+    .replace('#include <color_vertex>', '#include <color_vertex>\nvColorBack = colorBack;');
+  shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vColorBack;')
+    .replace('#include <color_fragment>', 'diffuseColor.rgb *= gl_FrontFacing ? vColor : vColorBack;');
+};
+// Which face of its surface each triangle of a drawn surface is (flat xyz, 9 a triangle): 1 its outside
+// (facing as the surface does, out of its zone), -1 its inside, 0 an edge of a solid (walls drawn thick).
+const facesOf = (tris, n) => {
+  const out = [];
+  for (let i = 0; i + 8 < tris.length; i += 9) {
+    const ax = tris[i + 3] - tris[i], ay = tris[i + 4] - tris[i + 1], az = tris[i + 5] - tris[i + 2];
+    const bx = tris[i + 6] - tris[i], by = tris[i + 7] - tris[i + 1], bz = tris[i + 8] - tris[i + 2];
+    const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx, l = Math.hypot(cx, cy, cz) || 1;
+    const d = (cx * n[0] + cy * n[1] + cz * n[2]) / l;
+    out.push(d > 0.5 ? 1 : d < -0.5 ? -1 : 0);
+  }
+  return out;
+};
+
+// Shadows multiplied into what they fall on: the shadow's colour at its strength (1 where none) times
+// the colour beneath.
+const MULTIPLY = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor };
+const multiplyShadow = (shader) => {
+  shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', '#include <fog_fragment>\ngl_FragColor = vec4(mix(vec3(1.0), gl_FragColor.rgb, gl_FragColor.a), 1.0);');
+};
 
 const WINDOW_SWING = 650; // ms a sash takes to swing to its new angle, drawn
 
@@ -577,9 +607,11 @@ export class View3D {
     const back = new THREE.MeshLambertMaterial({ vertexColors: true, color: INSIDE_SHADE, side: THREE.BackSide, clippingPlanes: this.clipping, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
     this.front = new THREE.Mesh(geo, front);
     this.back = new THREE.Mesh(geo, back);
+    this.sections.patch(back, -1, backColors); back.customProgramCacheKey = () => 'sec-1back';
     this.front.userData = this.back.userData = { kind: 'surface', items: this.surfaces };
 
     const glass = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false, clippingPlanes: this.clipping });
+    this.sections.patch(glass, -1, twoColors); glass.customProgramCacheKey = () => 'sec-1two';
     this.glass = new THREE.Mesh(polygonGeometry(this.windows, this.origin, () => TYPE_COLORS.Glazing, (w) => this.windowOffset(w)), glass);
     this.glass.userData = { kind: 'window', items: this.windows };
 
@@ -642,7 +674,7 @@ export class View3D {
       solids = envelopeSolids(envelope.map(([s]) => ({ vertices: s.vertices, holes: holes.get(s.name) || [], thickness: thicknessOf(s), zone: s.zone, line: lineOf(s) })), this.origin, this.walls);
     } catch { solids = envelope.map(() => []); }
     const solidOf = new Map(envelope.map(([, k], i) => [k, solids[i]]));
-    const pos = [], col = [], owner = [], c = new THREE.Color();
+    const pos = [], owner = [], faces = [];
     this.solids = []; // each thick surface's closed solid (triangles, view coordinates), for the cut caps
     this.solidOf = new Map(); // surface name -> its solid (both of a shared pair), for selection and hover
     this.outerMemo = null;
@@ -663,18 +695,111 @@ export class View3D {
         tris = [];
         for (const tri of triangulate(s.vertices)) for (const i of tri) tris.push(...s.vertices[i].map((x, j) => x - this.origin[j]));
       }
-      c.set(this.surfaceColor(s));
-      for (let i = 0; i < tris.length; i += 3) { pos.push(tris[i], tris[i + 1], tris[i + 2]); col.push(c.r, c.g, c.b); }
+      for (let i = 0; i < tris.length; i += 3) pos.push(tris[i], tris[i + 1], tris[i + 2]);
       for (let i = 0; i < tris.length / 9; i++) owner.push(k);
+      faces.push(...facesOf(tris, unitNormal(s.vertices)));
     });
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(pos.length, 3));
+    g.setAttribute('colorBack', new THREE.Float32BufferAttribute(pos.length, 3));
     g.computeVertexNormals();
     g.userData.owner = owner;
+    g.userData.faces = faces;
+    this.paintSurfaces(g);
     return g;
   }
 
+  // The surfaces' colours as Colour by has them, each side its own face's value (faceValue): the side
+  // a surface faces out of its zone, and the side within it; walls drawn thick, their edges (the
+  // solid's sides) the two's mean, or the inside one's. White: the plain drawing, both sides alike.
+  paintSurfaces(g) {
+    const { owner, faces } = g.userData, col = g.getAttribute('color'), back = g.getAttribute('colorBack');
+    const c = new THREE.Color(), b = new THREE.Color(), byValue = this.colorBy !== 'white';
+    owner.forEach((k, t) => {
+      const s = this.surfaces[k];
+      if (byValue) {
+        const f = faces[t], o = this.faceValue(s, true), i = this.faceValue(s, false);
+        const e = typeof o === 'number' && typeof i === 'number' ? (o + i) / 2 : i ?? o;
+        this.valueColor(f > 0 ? o : f < 0 ? i : e, c);
+        this.valueColor(f > 0 ? i : f < 0 ? o : e, b);
+      } else { c.set(this.surfaceColor(s)); b.copy(c); }
+      for (let j = 0; j < 3; j++) { col.setXYZ(t * 3 + j, c.r, c.g, c.b); back.setXYZ(t * 3 + j, b.r, b.g, b.b); }
+    });
+    col.needsUpdate = back.needsUpdate = true;
+  }
+
+  // What a surface's or window's face shows under Colour by: outer, the face it turns out of its zone
+  // (between two zones, that is its partner's inside face, so each side of a shared wall or floor shows
+  // the zone it faces), else its inside face. A number (data) or a category's name; null where none.
+  faceValue(s, outer) {
+    const partner = outer && s.boundary === 'Surface' && s.adjacentSurface !== s.name && this.model.surfaces[s.adjacentSurface];
+    if (partner) return this.faceValue(partner, false);
+    const own = (x) => (x === undefined ? null : x);
+    switch (this.colorBy) {
+      case 'surftemp': return own((outer ? this.surfTemps?.out : this.surfTemps?.in)?.[s.name]);
+      case 'pressure': return own(this.pressures?.[s.name]);
+      case 'co2': return own(this.co2?.[s.zone]);
+      case 'people': return own(this.people?.[s.zone]);
+      case 'type': return s.csType || (this.model.windows[s.name] ? 'Glazing' : 'Unknown');
+      case 'zone': return own(s.zone);
+      case 'assembly': return own(s.construction);
+      case 'material': {
+        // the layer at the face: EnergyPlus lists them outside to inside
+        const L = this.model.constructions?.[s.construction]?.layers;
+        return L?.length ? L[outer ? 0 : L.length - 1].name : null;
+      }
+      default: return null;
+    }
+  }
+  // A value's colour: a category's place along the gradient (evenly spread, first to last), or a
+  // value's along its range (setGradient); grey where there is none.
+  valueColor(v, out = new THREE.Color()) {
+    const g = this.gradient || { ramp: 'spectral' }; // (gradient: Colour by's now, set by the page: { ramp, flip, range?, cap? })
+    const band = this.bandHere() && this.band.on !== 'cat' ? this.band.band : null, cat = this.bandHere() && this.band.on === 'cat';
+    if (v === null || v === undefined) return out.set(band || cat ? BAND_OFF : NO_PRESSURE);
+    // a category picked on its legend: white but the faces of it
+    if (CATEGORICAL.has(this.colorBy)) return cat && v !== this.band.cat ? out.set(BAND_OFF) : this.categoryColor(this.categoryIndex?.get(v) ?? 0, out);
+    if (!g.range) return out.set(NO_PRESSURE);
+    colourOf(g, this.colorBy === 'pressure' ? 'pressure' : 'linear', v, out);
+    // a band picked on a legend: white but the faces with its values, fading towards its edges
+    return band ? out.lerpColors(BAND_OFF, out.clone(), bandWeight(band, v)) : out;
+  }
+  // A band of values picked on a legend ({ field, band, on }, ramps.js bandOf), or a category
+  // ({ on: 'cat', mode, cat }), or null: shown where this mode shows the same data.
+  bandHere(band = this.band) { return !!band && (band.on === 'cat' ? band.mode === this.colorBy : FIELD_OF[this.colorBy] === band.field); }
+  setBand(band) {
+    const was = this.bandHere(), now = this.bandHere(band);
+    this.band = band;
+    if ((was || now) && this.front) this.setColorBy(this.colorBy);
+  }
+  categoryColor(i, out = new THREE.Color()) {
+    const g = this.gradient || { ramp: 'spectral' }, n = this.categories?.length || 1, x = n > 1 ? i / (n - 1) : 0.5;
+    return rampAt(g.ramp, g.flip ? 1 - x : x, out);
+  }
+  // The categories shown (Colour by type, zone, assembly or face material), in the order they take along
+  // the gradient: surface types as listed, zones as the model has them, assemblies by name, face
+  // materials from the least heat stored per m3 to the most (layers without mass and glass first), so
+  // the gradient also reads as thermal mass.
+  categoryList() {
+    const seen = new Set();
+    for (const s of [...this.surfaces, ...this.windows]) for (const o of [true, false]) { const v = this.faceValue(s, o); if (v !== null) seen.add(v); }
+    if (this.colorBy === 'type' && this.doors?.length) seen.add('Door');
+    const list = [...seen], byName = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
+    const ranked = (order) => (a, b) => ((order.indexOf(a) + 1 || 1e6) - (order.indexOf(b) + 1 || 1e6)) || byName(a, b);
+    if (this.colorBy === 'type') list.sort(ranked(Object.keys(TYPE_COLORS)));
+    else if (this.colorBy === 'zone') list.sort(ranked(Object.keys(this.model.zones)));
+    else if (this.colorBy === 'material') { const cap = this.materialCapacity(); list.sort((a, b) => (cap.get(a) ?? 0) - (cap.get(b) ?? 0) || byName(a, b)); }
+    else list.sort(byName);
+    return list;
+  }
+  // Each material's heat capacity per m3 (J/m3K: density times specific heat, from its layer in the
+  // model's constructions); 0 for layers without mass, and glazing.
+  materialCapacity() {
+    const out = new Map();
+    for (const c of Object.values(this.model.constructions || {})) for (const l of c?.layers || []) if (!out.has(l.name)) out.set(l.name, l.thickness > 0 && l.C ? l.C / l.thickness : 0);
+    return out;
+  }
   // Zones held up by nothing (named): their surfaces covered in a grey diagonal hatch, so a mass left
   // floating (its support deleted) shows. Kept, and redrawn, as the walls change.
   setFloating(zones = []) {
@@ -700,15 +825,21 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
   }
 
   // What the sun's shadows fall on: a skin over the surfaces that draws only shadow, and the ground
-  // round the building (shadow #7E95A3 at 0.34, as the shading tool's ground shadow).
+  // round the building (shadow #7E95A3 at 0.34, as the shading tool's ground shadow). Multiplied into
+  // what is beneath (multiplyShadow), so a shadow darkens any colour and never lightens a dark one;
+  // on white it is as it was.
   shadowSkins() {
-    const shade = { color: '#7E95A3', opacity: 0.34, transparent: true, depthWrite: false };
-    this.skin = new THREE.Mesh(this.front.geometry, new THREE.ShadowMaterial({ ...shade, clippingPlanes: this.clipping, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
+    const shade = { color: '#7E95A3', opacity: 0.34, transparent: true, depthWrite: false, ...MULTIPLY };
+    const skinMat = new THREE.ShadowMaterial({ ...shade, clippingPlanes: this.clipping, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+    this.sections.patch(skinMat, -1, multiplyShadow); skinMat.customProgramCacheKey = () => 'sec-1shadow';
+    this.skin = new THREE.Mesh(this.front.geometry, skinMat);
     this.skin.receiveShadow = true;
     this.skin.raycast = () => {};
     this.skin.renderOrder = 2;
     const r = Math.max(10, this.footprintRadius() * 6);
-    this.ground = new THREE.Mesh(new THREE.CircleGeometry(r, 64), new THREE.ShadowMaterial(shade));
+    const groundMat = new THREE.ShadowMaterial(shade);
+    groundMat.onBeforeCompile = multiplyShadow; groundMat.customProgramCacheKey = () => 'shadowmul';
+    this.ground = new THREE.Mesh(new THREE.CircleGeometry(r, 64), groundMat);
     this.ground.position.z = -0.005;
     this.ground.receiveShadow = true;
     this.ground.raycast = () => {};
@@ -900,19 +1031,8 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     if (this.othersNames?.length) this.markOthers(this.othersNames); // thick or thin, as select() draws it
   }
 
+  // One colour for a surface: white, the plain drawing's; else its inside face's value's.
   surfaceColor(s) {
-    if (this.colorBy === 'pressure') {
-      const dp = this.pressures?.values[s.name];
-      return dp === undefined ? NO_PRESSURE : pressureColor(dp, this.pressures.range);
-    }
-    if (this.colorBy === 'co2') {
-      const c = this.co2?.[s.zone];
-      return c === undefined ? NO_PRESSURE : co2Color(c);
-    }
-    if (this.colorBy === 'people') {
-      const p = this.people?.values[s.zone];
-      return p === undefined ? NO_PRESSURE : peopleColor(p, this.people.top);
-    }
     if (this.colorBy === 'white') {
       // drawn without light, as the shading tool's axon: tops palest, walls toned by the way they face
       const n = unitNormal(s.vertices);
@@ -920,25 +1040,28 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
       const h = Math.hypot(n[0], n[1]) || 1, t = 0.5 + 0.5 * ((n[0] * -0.6 + n[1] * -0.8) / h);
       return new THREE.Color(WHITE.shade).lerp(new THREE.Color(WHITE.wall), t);
     }
-    return this.colorBy === 'zone' ? zoneColor(this.zoneIndex[s.zone] ?? 0) : TYPE_COLORS[s.csType] || TYPE_COLORS.Unknown;
+    return this.valueColor(this.faceValue(s, false));
   }
 
-  // Pressure differences by surface name (Pa) and the colour scale's end, for colouring by pressure.
-  setPressures(values, range) {
-    this.pressures = { values, range };
-    if (this.colorBy === 'pressure') this.setColorBy('pressure');
+  // The data Colour by can show, as it changes (each repainted if shown; onValues then told, so the
+  // page can set a range from the first values): pressure differences by surface name (Pa); people per
+  // m2 by zone this hour; surface temperatures { in, out } (degC by surface and window name, their
+  // inside and outside faces); CO2 by zone (ppm).
+  setPressures(values) { this.pressures = values; this.newValues('pressure'); }
+  setPeople(values) { this.people = values; this.newValues('people'); }
+  setSurfaceTemps(values) { this.surfTemps = values; this.newValues('surftemp'); }
+  setCO2(values) { this.co2 = values; this.newValues('co2'); }
+  newValues(mode) {
+    if (this.colorBy !== mode) return;
+    this.setColorBy(mode);
+    this.onValues?.(mode);
   }
-
-  // People per m2 in each zone this hour (by zone name) and the scale's top, for colouring by occupancy.
-  setPeople(values, top) {
-    this.people = { values, top };
-    if (this.colorBy === 'people') this.setColorBy('people');
-  }
-
-  // CO2 by zone name (ppm), for colouring by CO2.
-  setCO2(values) {
-    this.co2 = values;
-    if (this.colorBy === 'co2') this.setColorBy('co2');
+  // The values of the mode shown, every face's (for Sync)
+  shownValues() {
+    if (!this.surfaces || CATEGORICAL.has(this.colorBy)) return [];
+    const out = [];
+    for (const s of [...this.surfaces, ...this.windows]) for (const o of [true, false]) { const v = this.faceValue(s, o); if (typeof v === 'number') out.push(v); }
+    return out;
   }
 
   // Surfaces named by a check of their geometry: red on both sides, with an arrow the way EnergyPlus takes
@@ -965,25 +1088,60 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
   }
 
   setColorBy(mode) {
+    // Wireframe: the plain drawing, its faces then left undrawn (applyBuilding)
+    this.wire = mode === 'wire';
+    if (this.wire) mode = 'white';
     this.colorBy = mode;
+    const cats = CATEGORICAL.has(mode) && this.surfaces ? this.categoryList() : [];
+    this.categories = cats;
+    this.categoryIndex = new Map(cats.map((c, i) => [c, i]));
     if (!this.front) return;
-    const g = this.front.geometry, owner = g.userData.owner, col = g.getAttribute('color');
-    const c = new THREE.Color();
-    owner.forEach((k, t) => {
-      c.set(this.surfaceColor(this.surfaces[k]));
-      for (let j = 0; j < 3; j++) col.setXYZ(t * 3 + j, c.r, c.g, c.b);
-    });
-    col.needsUpdate = true;
+    this.paintSurfaces(this.front.geometry);
+    // each side its own colour, not darkened inside (but in the plain drawing)
+    this.back.material.color.set(mode === 'white' ? INSIDE_SHADE : 0xffffff);
+    // doors: by type, their own category's colour; else plain
+    const door = mode === 'type' ? this.valueColor('Door') : new THREE.Color(TYPE_COLORS.Door);
+    for (const m of [this.doorMesh, this.openDoorMesh]) m?.material.color.copy(door);
     // White: the Solar Shading Explorer's drawing, light fills under ink edges and pale glass.
     const white = mode === 'white';
     this.edges.material.color.set(white ? WHITE.edge : this.edgeColor);
-    this.edges.material.opacity = white ? 0.8 : 0.45;
+    this.edges.material.opacity = this.wire ? 0.9 : white ? 0.8 : 0.45;
+    this.edges.material.userData.op0 = this.edges.material.opacity; // (the Building's opacity multiplies it)
     // its fills flat, unlit
     this.flatFront ||= new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.FrontSide, clippingPlanes: this.clipping });
     if (white !== (this.front.material === this.flatFront)) [this.front.material, this.litFront] = white ? [this.flatFront, this.front.material] : [this.litFront, this.front.material];
     this.redrawWindows();
+    this.applyBuilding();
     this.render();
   }
+
+  // Display settings ▸ Building: shown or not (buildingOn: its surfaces, windows, doors, edges, its cuts
+  // and the shadows on it), and Wireframe (wire): its edges alone, the faces still there for a click to
+  // pick but not drawn, so what is inside shows through. Called before each frame (things redrawn,
+  // the sashes, are made again shown).
+  applyBuilding() {
+    const on = this.buildingOn !== false, wire = !!this.wire, faces = [this.front, this.back, this.glass, this.doorMesh, this.openDoorMesh, this.sashGroup];
+    for (const o of [...faces, this.edges]) if (o) o.visible = on;
+    if (this.caps?.group) { this.caps.group.visible = on; for (const c of this.caps.group.children) if (!c.isLineSegments2) c.visible = !wire; } // (wireframe: the cuts' edges, not their fills)
+    if (this.skin) this.skin.visible = on && !wire && !!this.sunAt && !!this.front;
+    // Its faces clear the stencil the people, furniture and lights mark where they are seen, so their
+    // second drawing (over the cuts' fills, occupancy3d.js) is not drawn over the building in front of
+    // them: seen through a building made see-through only as much as it lets through. Made see-through,
+    // drawn after them (they are blended under it, not hidden by its depth).
+    const thru = (this.buildingOp ?? 1) < 1;
+    for (const o of [...faces, this.edges]) if (o) o.renderOrder = thru ? 2 : 0;
+    for (const o of faces) o?.traverse((x) => {
+      const m = x.material;
+      if (!m) return;
+      if (!m.userData.stencil) { m.userData.stencil = true; Object.assign(m, { stencilRef: 0, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp }); }
+      m.stencilWrite = !wire;
+      if (m.colorWrite === !wire) return;
+      m.userData.dw0 ??= m.depthWrite;
+      m.colorWrite = !wire; m.depthWrite = wire ? false : m.userData.dw0;
+    });
+  }
+  // the building's parts to fade by its opacity
+  buildingParts() { return [this.front, this.back, this.glass, this.doorMesh, this.openDoorMesh, this.sashGroup, this.edges, this.caps?.group].filter(Boolean); }
 
   // Hides everything above a height in model coordinates (metres); null shows the whole building.
   // Shows which windows are open (by name) in their own colour; null shows all as plain glazing.
@@ -1024,7 +1182,6 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     if (!this.glass) return;
     this.lastWindows = [open, sashes];
     const swung = new Set([...(open || [])].filter((n) => sashes.get(n)?.angle > 0 && sashPanel(this.model.windows[n], sashes.get(n))));
-    const c = new THREE.Color();
     // Swung windows leave the in-place glazing, which is rebuilt without them.
     if (rebuild || this.swung?.size || swung.size) {
       this.glass.geometry.dispose();
@@ -1032,12 +1189,8 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
       this.glass.userData.items = this.windows.filter((w) => !swung.has(w.name));
     }
     this.swung = swung;
-    const g2 = this.glass.geometry, own2 = g2.userData.owner, col2 = g2.getAttribute('color'), items = this.glass.userData.items;
-    own2.forEach((k, t) => {
-      c.set(open?.has(items[k].name) ? OPEN_WINDOW : this.colorBy === 'white' ? WHITE.glass : TYPE_COLORS.Glazing);
-      for (let j = 0; j < 3; j++) col2.setXYZ(t * 3 + j, c.r, c.g, c.b);
-    });
-    col2.needsUpdate = true;
+    // each side in its own colour (by temperature: the face's own; else both alike)
+    this.paintGlass(this.glass.geometry, this.glass.userData.items, (w) => (open?.has(w.name) ? OPEN_WINDOW : this.colorBy === 'white' ? WHITE.glass : TYPE_COLORS.Glazing));
     // The sashes themselves.
     if (this.sashGroup) {
       this.sashGroup.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); });
@@ -1046,8 +1199,12 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     this.sashGroup = new THREE.Group();
     const panels = [...swung].map((n) => ({ name: n, vertices: sashPanel(this.model.windows[n], sashes.get(n), this.windowOffset(this.model.windows[n])) }));
     if (panels.length) {
-      const mat = new THREE.MeshLambertMaterial({ color: OPEN_WINDOW, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false, clippingPlanes: this.clipping });
-      const mesh = new THREE.Mesh(polygonGeometry(panels, this.origin, null), mat);
+      // (coloured by its faces' values, as the glass in place, where it is; else in the open colour)
+      const temps = this.glassByValue();
+      const mat = new THREE.MeshLambertMaterial({ color: temps ? 0xffffff : OPEN_WINDOW, vertexColors: temps, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false, clippingPlanes: this.clipping });
+      if (temps) { this.sections.patch(mat, -1, twoColors); mat.customProgramCacheKey = () => 'sec-1two'; }
+      const mesh = new THREE.Mesh(polygonGeometry(panels, this.origin, temps ? () => OPEN_WINDOW : null), mat);
+      if (temps) this.paintGlass(mesh.geometry, panels, () => OPEN_WINDOW);
       mesh.userData = { kind: 'window', items: panels.map((p) => this.model.windows[p.name]) };
       // The rough openings stay clickable, unseen, so an inward-opening sash can be picked from outside.
       const openings = [...swung].map((n) => this.model.windows[n]);
@@ -1071,6 +1228,28 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     const key = [...swung].map((n) => `${n}:${sashes.get(n)?.type}:${sashes.get(n)?.angle?.toFixed(1)}`).sort().join('|');
     if (!quick && key !== this.sashKey) { this.sashKey = key; if (this.sections?.planes.length) this.caps.update(); }
     this.render();
+  }
+
+  // Glass coloured by its faces' values: by surface temperature, type, zone, assembly and face material;
+  // by the air's pressure, CO2 and people, and white, plain (open windows in their colour).
+  glassByValue() { return !['white', 'pressure', 'co2', 'people'].includes(this.colorBy); }
+  // Glass (in place, or swung sashes: polygonGeometry of items, { name, vertices }) coloured on each
+  // side: by value (glassByValue), each face its own; else both in plain(item)'s colour.
+  paintGlass(g, items, plain) {
+    const owner = g.userData.owner, col = g.getAttribute('color'), back = g.getAttribute('colorBack');
+    if (!g.userData.faces) {
+      const p = g.getAttribute('position').array;
+      g.userData.faces = owner.map((k, t) => facesOf(p.slice(t * 9, t * 9 + 9), unitNormal(items[k].vertices))[0]);
+    }
+    const faces = g.userData.faces, c = new THREE.Color(), b = new THREE.Color();
+    owner.forEach((k, t) => {
+      if (this.glassByValue()) {
+        const w = this.model.windows[items[k].name] || items[k], o = this.faceValue(w, true), i = this.faceValue(w, false), f = faces[t] >= 0;
+        this.valueColor(f ? o : i, c); this.valueColor(f ? i : o, b);
+      } else { c.set(plain(items[k])); b.copy(c); }
+      for (let j = 0; j < 3; j++) { col.setXYZ(t * 3 + j, c.r, c.g, c.b); back.setXYZ(t * 3 + j, b.r, b.g, b.b); }
+    });
+    col.needsUpdate = back.needsUpdate = true;
   }
 
   setShadingVisible(on) { if (this.shading) { this.shading.visible = on; this.render(); } }
@@ -1368,7 +1547,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, this.camera);
     const targets = [this.front, this.back, this.glass, ...(this.sashMesh ? [this.sashMesh, this.openingPick] : []), this.doorMesh, ...(this.openDoorMesh ? [this.openDoorMesh, this.openDoorPick] : []), ...(this.freeMesh ? [this.freeMesh] : []), ...(this.shading.visible ? [this.shading] : [])];
-    const hits = ray.intersectObjects(targets, false).filter((h) => !this.sections.removed(h.point));
+    const hits = ray.intersectObjects(targets.filter((o) => o.visible), false).filter((h) => !this.sections.removed(h.point));
     const hit = hits.find((h) => h.object !== this.shading) || hits[0];
     if (!hit) return null;
     const { kind, items } = hit.object.userData;
@@ -1380,7 +1559,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     if (!this.front) return true;
     const ray = (this.occRay ||= new THREE.Raycaster());
     ray.setFromCamera(new THREE.Vector2().copy(pt.clone().project(this.camera)), this.camera);
-    const d = ray.ray.origin.distanceTo(pt), targets = [this.front, this.back, this.doorMesh].filter(Boolean);
+    const d = ray.ray.origin.distanceTo(pt), targets = this.wire ? [] : [this.front, this.back, this.doorMesh].filter((o) => o?.visible); // (seen through, as a wireframe)
     const hit = ray.intersectObjects(targets, false).find((h) => !this.sections.removed(h.point));
     return !hit || hit.distance > d - 0.05;
   }
@@ -1390,7 +1569,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     const ray = (this.occRay ||= new THREE.Raycaster()), dir = to.clone().sub(from), L = dir.length();
     ray.set(from, dir.normalize());
     ray.far = L;
-    const hit = ray.intersectObjects([this.front, this.back, this.doorMesh].filter(Boolean), false).find((h) => !this.sections.removed(h.point));
+    const hit = ray.intersectObjects([this.front, this.back, this.doorMesh].filter((o) => o?.visible), false).find((h) => !this.sections.removed(h.point));
     ray.far = Infinity;
     return hit ? hit.point : null;
   }
@@ -1406,6 +1585,9 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
       if (offered.kind === 'shading') { this.select(null); const item = this.model.shading.find((x) => x.name === offered.name); return this.onSelect({ kind: 'shading', item, polys: [item] }); }
       return this.select(offered.name);
     }
+    // people, furniture or a light in front of the building (the page's pickFirst)
+    const first = this.pickFirst?.(e);
+    if (first) return this.select(first);
     const h = this.hitAt(e);
     if (!h) return this.select(null);
     if (h.kind === 'shading') { this.select(null); return this.onSelect({ kind: h.kind, item: h.item, polys: [h.item] }); }

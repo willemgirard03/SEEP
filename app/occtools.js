@@ -36,7 +36,9 @@
 //  - Zone: a click on a zone takes it (again: lets it go); Enter makes the boundary its floor's outline
 //    (the zones taken joined, holes kept).
 //  Light and Furniture draw a boundary the same ways (boundaryOn()), and onCrowd hands it to the page,
-//  which lays the array in it; or, with One (arrayMode() 'one'), a click places one alone.
+//  which lays the array in it; or, with One (arrayMode() 'one'), a click places one alone. Draw zone (an
+//  imported model's, tool 'room') draws its outline the same ways (Rectangle, Lines, Pick walls), and
+//  onDrawZone makes each loop a zone (boundaryDone; a loop with a hole refused).
 //  Lines and picked walls go together, in any order, and Enter makes the boundary of the area they
 //  enclose (regionOf: lines across it or left hanging change nothing). Backspace takes back the last
 //  line, Esc all of them. Ends snap as Draw wall's do (snap.js): to the walls' and the lines' ends and
@@ -54,7 +56,7 @@
 
 import { label, floorGumball, handlesOn, setHandlesOn } from './handles.js';
 import { snapTo } from './snap.js';
-import { outline, regionOf, insidePoly, seatsOf } from '../src/model/occupancy.js';
+import { outline, regionOf, insidePoly, seatsOf, shapeArea } from '../src/model/occupancy.js';
 
 const COL = '#C65D3B', LCOL = '#B8860B', FCOL = '#4A4A4A', PCOL = '#1FA39C', PEDGE = '#10302D'; // PCOL: people themselves
 const fillPath = (loops, P) => `<path d="${loops.map((L) => 'M' + L.map((q) => P(q).map((v) => v.toFixed(1)).join(',')).join('L') + 'Z').join('')}" fill="${COL}" fill-opacity="0.1" fill-rule="evenodd" stroke="none"/>`;
@@ -209,7 +211,15 @@ export const OccTools = {
     this.preview(e);
   },
   // Light or Furniture drawing a boundary to lay an array in (not One: one placed alone)
-  boundaryOn() { return (this.tool === 'light' || this.tool === 'furniture') && this.arrayMode?.() !== 'one'; },
+  boundaryOn() { return this.tool === 'room' || ((this.tool === 'light' || this.tool === 'furniture') && this.arrayMode?.() !== 'one'); },
+  // a boundary made: People's crowd, Light's or Furniture's array (onCrowd), or Draw zone's zones, each
+  // loop one (a loop inside another refused: a zone has no holes)
+  boundaryDone(spec) {
+    if (this.tool !== 'room') { this.onCrowd?.(spec); return; }
+    const sh = spec.shape, loops = sh.kind === 'region' ? sh.loops : [outline(sh)];
+    if (loops.some((L, i) => loops.some((M, k) => k !== i && insidePoly(M, L[0])))) { this.onMessage('A zone has no holes: draw each zone as one loop.'); return; }
+    for (const L of loops) this.onDrawZone(L.map((p) => [...p]), spec.level);
+  },
   crowdPress(e) {
     const L = this.ctx?.level?.();
     if (!Number.isInteger(L)) { this.onMessage('Draw the boundary in a plan view.'); return; }
@@ -249,7 +259,7 @@ export const OccTools = {
       if (mode.three && k.pts.length < 2) { k.pts.push(q); this.preview(e); return; }
       const sh = this.shapeFromClicks(k.pts, q, mode, e.shiftKey);
       this.crowdClick = null;
-      if (sh && sh.hw > 0.3 && sh.hh > 0.3) this.onCrowd?.({ shape: sh, level: L });
+      if (sh && sh.hw > 0.3 && sh.hh > 0.3) this.boundaryDone({ shape: sh, level: L });
       else this.onMessage('A boundary at least 0.6 m each way.');
       this.preview(e);
       return;
@@ -291,7 +301,7 @@ export const OccTools = {
       const loops = this.zoneLoops?.(c.level, c.zones);
       if (!loops?.length) return false;
       this.crowdLine = null;
-      this.onCrowd?.({ shape: { kind: 'region', loops }, level: c.level, edit: c.editing ?? null });
+      this.boundaryDone({ shape: { kind: 'region', loops }, level: c.level, edit: c.editing ?? null });
       return true;
     }
     const segs = [...c.segs], P = c.pts;
@@ -300,7 +310,7 @@ export const OccTools = {
     if (!loops && P.length >= 3) loops = regionOf([...segs, [P[P.length - 1], P[0]]]);
     if (!loops) return false;
     this.crowdLine = null;
-    this.onCrowd?.({ shape: { kind: 'region', loops, segs: segs.map((s) => s.map((p) => [...p])) }, level: c.level, edit: c.editing ?? null });
+    this.boundaryDone({ shape: { kind: 'region', loops, segs: segs.map((s) => s.map((p) => [...p])) }, level: c.level, edit: c.editing ?? null });
     return true;
   },
   // Edit boundary's own undo: the lines' state kept after each change (a drag's once, at its end)
@@ -366,7 +376,7 @@ export const OccTools = {
       this.onLight?.({ box: { c: s.raw[0], u: this.axesNow()[0], bw: 0, bh: 0 }, level: s.level });
       return;
     }
-    if (sh && sh.hw > 0.3 && sh.hh > 0.3) this.onCrowd?.({ shape: sh, level: s.level });
+    if (sh && sh.hw > 0.3 && sh.hh > 0.3) this.boundaryDone({ shape: sh, level: s.level });
     else if (!sh || (sh.hw < 0.3 && sh.hh < 0.3)) this.crowdClick = { level: s.level, pts: [s.raw[0]] }; // a click: the first corner
     else this.onMessage('A boundary at least 0.6 m each way.');
   },
@@ -376,6 +386,7 @@ export const OccTools = {
   // kept within it). level: the plan's.
   fillOf(spec, level) {
     if (!spec || !Number.isInteger(level)) return { g: '', word: '' };
+    if (this.tool === 'room') return { g: '', word: spec.shape ? `${shapeArea(spec.shape).toFixed(1)} m²` : '' };
     if (this.tool === 'crowd') {
       const r = this.crowdPreview?.(spec.shape, level);
       if (!r) return { g: '', word: '' };
@@ -387,7 +398,7 @@ export const OccTools = {
     const col = r.overlaps ? COL : furn ? FCOL : LCOL, shown = r.pts.slice(0, 800);
     const g = this.parentLit(r.zoneLoops) + `<g opacity="0.6">${shown.map((q) => this.pieceAt(q, r.spec, col, r.u)).join('')}</g>`;
     const name = (r.spec?.name || (furn ? 'piece' : 'light')).toLowerCase(), n = r.pts.length;
-    return { g, word: `${n} ${n === 1 ? name : name.endsWith('s') ? name : `${name}s`}${r.zone ? ` in ${r.zone}` : ''}${r.overlaps ? ': overlaps another array' : ''}` };
+    return { g, word: `${n} ${n === 1 ? name : name.endsWith('s') ? name : `${name}s`}${r.zone ? ` in ${r.zone}` : ''}${r.seats ? ` · ${r.seats}` : ''}${r.overlaps ? ': overlaps another array' : ''}` };
   },
   // a parent zone's floor outline (the tools' axes), lit while what belongs to it is drawn
   parentLit(loops) {
@@ -607,7 +618,7 @@ export const OccTools = {
         return g + note(lead + tail);
       } };
     }
-    const whom = this.boundaryOn() ? 'the array' : 'people';
+    const whom = this.tool === 'room' ? 'the zone' : this.boundaryOn() ? 'the array' : 'people';
     return { what: '', mutate: null, draw: () => note({ rect: `press and drag a box for ${whom} (Shift: square)`, ellipse: 'press and drag an ellipse (Shift: circle)' }[mode.shape] || `press and drag a box for ${whom}`) };
   },
   // what the Light tool shows: drawing a boundary, as People's; with One, the fitting at the pointer

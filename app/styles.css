@@ -129,6 +129,7 @@ body.hasfull{overflow:hidden}
 
 /* drop-down menus in a view's bar */
 .dd{position:relative}
+.v3dbar:has(.dd[open]){z-index:7} /* its menus open over the 3D view's pop-up */
 .dd>summary{list-style:none; cursor:pointer; font-size:12px; padding:3px 9px; user-select:none; border:1px solid var(--rule); border-radius:2px; background:var(--panel); color:var(--ink2)}
 .dd>summary::-webkit-details-marker{display:none}
 .dd>summary::after{content:" \25BE"; color:var(--ink3)}
@@ -147,6 +148,10 @@ body.hasfull{overflow:hidden}
 .viewcube{width:124px !important; height:124px !important}
 .laylab{font-size:11px; color:var(--ink3); margin-left:auto}
 .layitem{padding-left:22px}
+.layitem2{padding-left:44px}
+.layind{padding-left:44px} /* a sub-item's own rows (Comfort under People) */
+.layhd2>span{color:var(--ink); font-weight:500}
+#cb-menu .layrow{padding-left:44px}
 .layrow{display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:26px; white-space:nowrap}
 .layrow input[type=range]{width:100px}
 .opv{font-family:var(--mono); font-size:11px; color:var(--ink3); min-width:3.2em; display:inline-block; text-align:right}
@@ -159,31 +164,32 @@ body.hasfull{overflow:hidden}
 /* the picked item's details, floating over the view */
 .pick-info{position:absolute; left:10px; top:10px; z-index:6; width:max-content; max-width:min(330px, calc(100% - 20px)); max-height:calc(100% - 20px); overflow:auto; resize:both; min-width:200px; min-height:60px; padding:5px 8px 7px; border-radius:5px; background:var(--panel); border:1px solid var(--rule); box-shadow:0 3px 10px rgba(0,0,0,.13); font-size:11.5px; line-height:1.45; color:var(--ink2)}
 /* the selection's pop-up, as the Solar Shading Explorer's: a header to drag it by, fold and close */
-.pick-info .pophd,.lvpop .pophd,.zset .pophd{display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:600; color:var(--ink); cursor:move; user-select:none; margin:-1px -4px 3px 0}
-.pick-info .popbtns,.lvpop .popbtns,.zset .popbtns{display:inline-flex; gap:2px}
-.pick-info .popbtns button,.lvpop .popbtns button,.zset .popbtns button{border:0; background:none; color:var(--ink3); font-size:13px; line-height:1; padding:1px 4px; margin:0; cursor:pointer; border-radius:3px}
-.pick-info .popbtns button:hover,.lvpop .popbtns button:hover,.zset .popbtns button:hover{background:var(--rule2); color:var(--ink)}
-.pick-info .popsec,.lvpop .popsec,.zset .popsec{margin-top:5px; padding-top:4px; border-top:1px solid var(--rule2); color:var(--ink3); font-weight:600}
-.pick-info .popnum,.lvpop .popnum,.zset .popnum{width:5.2em; font:inherit; padding:0 4px; border:1px solid var(--rule); border-radius:2px; background:var(--panel); text-align:right}
-.pick-info .popnum:focus,.pick-info .popname:focus,.lvpop .popnum:focus,.lvpop .popname:focus,.zset .popnum:focus,.zset .popname:focus{outline:none; border-color:var(--glass)}
+.pick-info .pophd,.lvpop .pophd,.zset .pophd,.pairbody .pophd{display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:600; color:var(--ink); cursor:move; user-select:none; margin:-1px -4px 3px 0}
+.pick-info .popbtns,.lvpop .popbtns,.zset .popbtns,.pairbody .popbtns{display:inline-flex; gap:2px}
+.pick-info .popbtns button,.lvpop .popbtns button,.zset .popbtns button,.pairbody .popbtns button{border:0; background:none; color:var(--ink3); font-size:13px; line-height:1; padding:1px 4px; margin:0; cursor:pointer; border-radius:3px}
+.pick-info .popbtns button:hover,.lvpop .popbtns button:hover,.zset .popbtns button:hover,.pairbody .popbtns button:hover{background:var(--rule2); color:var(--ink)}
+.pick-info .popsec,.lvpop .popsec,.zset .popsec,.pairbody .popsec{margin-top:5px; padding-top:4px; border-top:1px solid var(--rule2); color:var(--ink3); font-weight:600}
+.pick-info .popnum,.lvpop .popnum,.zset .popnum,.pairbody .popnum{width:5.2em; font:inherit; padding:0 4px; border:1px solid var(--rule); border-radius:2px; background:var(--panel); text-align:right}
+.pick-info .popnum:focus,.pick-info .popname:focus,.lvpop .popnum:focus,.lvpop .popname:focus,.zset .popnum:focus,.zset .popname:focus,.pairbody .popname:focus{outline:none; border-color:var(--glass)}
 .pick-info .popnum[data-set]{border-color:var(--glass)}
-.pick-info .popnum:disabled,.lvpop .popnum:disabled,.zset .popnum:disabled{background:none; border-color:transparent}
-.pick-info .popsel,.lvpop .popsel,.zset .popsel{font:inherit; font-size:11px; max-width:13em; padding:0 2px}
-.pick-info .popsel.wide,.lvpop .popsel.wide,.zset .popsel.wide{max-width:100%; width:100%}
-.pick-info .popname,.lvpop .popname,.zset .popname{font:inherit; width:12em; padding:0 4px; border:1px solid var(--rule); border-radius:2px}
-.pick-info .popkv,.lvpop .popkv,.zset .popkv{display:grid; grid-template-columns:8.5em auto; align-items:center; gap:6px}
-.pick-info .popv,.lvpop .popv,.zset .popv{white-space:nowrap}
-.pick-info .poprow,.lvpop .poprow,.zset .poprow{display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center}
-.pick-info .poplayer,.lvpop .poplayer,.zset .poplayer{display:flex; gap:4px; align-items:center}
-.pick-info .poplayer .lnum,.lvpop .poplayer .lnum,.zset .poplayer .lnum{font-family:var(--mono); color:var(--ink3); width:1.2em}
-.pick-info .pbtn,.lvpop .pbtn,.zset .pbtn{font:inherit; font-size:11px; padding:1px 7px; line-height:1.5; margin:0; border:1px solid var(--rule); border-radius:3px; background:var(--panel); color:var(--ink2); cursor:pointer}
-.pick-info .pbtn:hover,.lvpop .pbtn:hover,.zset .pbtn:hover{border-color:var(--glass); color:var(--ink)}
-.pick-info .pbtn.on,.lvpop .pbtn.on,.zset .pbtn.on{border-color:var(--glass); background:var(--glass); color:#fff}
-.pick-info .pbtn.more,.lvpop .pbtn.more,.zset .pbtn.more{border:0; background:none; padding:0; color:var(--glass)}
-.pick-info .pbtn.x,.lvpop .pbtn.x,.zset .pbtn.x{border:0; color:var(--ink3); padding:0 4px}
-.pick-info .pbtn.x:hover,.lvpop .pbtn.x:hover,.zset .pbtn.x:hover{color:#C0442B}
-.pick-info .chk,.lvpop .chk,.zset .chk{display:inline-flex; gap:4px; align-items:center; cursor:pointer}
-.pick-info .popmsg,.lvpop .popmsg,.zset .popmsg{margin:2px 0 4px}
+.pick-info .popnum:disabled,.lvpop .popnum:disabled,.zset .popnum:disabled,.pairbody .popnum:disabled{background:none; border-color:transparent}
+.pick-info .popsel,.lvpop .popsel,.zset .popsel,.pairbody .popsel{font:inherit; font-size:11px; max-width:13em; padding:0 2px}
+.pick-info .popsel.wide,.lvpop .popsel.wide,.zset .popsel.wide,.pairbody .popsel.wide{max-width:100%; width:100%}
+.pick-info .popname,.lvpop .popname,.zset .popname,.pairbody .popname{font:inherit; width:12em; padding:0 4px; border:1px solid var(--rule); border-radius:2px}
+.pick-info .popkv,.lvpop .popkv,.zset .popkv,.pairbody .popkv{display:grid; grid-template-columns:8.5em auto; align-items:center; gap:6px}
+.pick-info .popv,.lvpop .popv,.zset .popv,.pairbody .popv{white-space:nowrap}
+.pick-info .poprow,.lvpop .poprow,.zset .poprow,.pairbody .poprow{display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center}
+.pick-info .poplayer,.lvpop .poplayer,.zset .poplayer,.pairbody .poplayer{display:flex; gap:4px; align-items:center}
+.pick-info .poplayer .lnum,.lvpop .poplayer .lnum,.zset .poplayer .lnum,.pairbody .poplayer .lnum{font-family:var(--mono); color:var(--ink3); width:1.2em}
+.pick-info .pbtn,.lvpop .pbtn,.zset .pbtn,.pairbody .pbtn{font:inherit; font-size:11px; padding:1px 7px; line-height:1.5; margin:0; border:1px solid var(--rule); border-radius:3px; background:var(--panel); color:var(--ink2); cursor:pointer}
+.pick-info .pbtn:hover,.lvpop .pbtn:hover,.zset .pbtn:hover,.pairbody .pbtn:hover{border-color:var(--glass); color:var(--ink)}
+.pick-info .pbtn.on,.lvpop .pbtn.on,.zset .pbtn.on,.pairbody .pbtn.on{border-color:var(--glass); background:var(--glass); color:#fff}
+.pick-info .pbtn.more,.lvpop .pbtn.more,.zset .pbtn.more,.pairbody .pbtn.more{border:0; background:none; padding:0; color:var(--glass)}
+.pick-info .pbtn.x,.lvpop .pbtn.x,.zset .pbtn.x,.pairbody .pbtn.x{border:0; color:var(--ink3); padding:0 4px}
+.pick-info .pbtn.x:hover,.lvpop .pbtn.x:hover,.zset .pbtn.x:hover,.pairbody .pbtn.x:hover{color:#C0442B}
+.pick-info .chk,.lvpop .chk,.zset .chk,.pairbody .chk{display:inline-flex; gap:4px; align-items:center; cursor:pointer}
+.pick-info .popmsg,.lvpop .popmsg,.zset .popmsg,.pairbody .popmsg{margin:2px 0 4px}
+.pairbody{font-size:11.5px; line-height:1.45; color:var(--ink2); white-space:normal; max-width:330px} /* a view's Display settings, Data plane: as the plane's pop-up */
 /* zone labels over the 3D view, and a window's figures while it is edited */
 .zlabels,.winfigs{position:absolute; inset:0; pointer-events:none; overflow:hidden; z-index:4}
 /* a zone's tag, as the Solar Shading Explorer labels its drawings: mono text on a small square backing */
@@ -633,6 +639,21 @@ main#results:has(> .objlib:not([hidden])) > :is(.views, .vtabs){margin-left:var(
 .olfold{border:0; background:none; cursor:pointer; color:var(--ink3); font-size:16px; line-height:1; padding:0 2px; margin-left:auto}
 .olfold:hover{color:var(--ink)}
 .objlib .olhd .muted{margin-left:8px}
+/* configurations: a zone's name over its tiles; the one open in its zone outlined */
+.olgrp{font-size:11px; color:var(--ink3); margin:6px 2px 2px}
+.oltile.olcur{box-shadow:inset 0 0 0 2px var(--glass)}
+.olempty{font-size:11px; padding:4px 2px 8px}
+.olq{width:100%; box-sizing:border-box; margin:0 0 8px}
+.oltpls{display:flex; flex-direction:column}
+.oltpl{all:unset; box-sizing:border-box; padding:3px 6px; font-size:12px; line-height:1.3; color:var(--ink); border:1px solid transparent; border-radius:3px; cursor:grab}
+.oltpl:hover{background:#fff; border-color:var(--rule2)}
+.oltpl.olsel{border-color:var(--glass); background:var(--glasssoft)}
+.oltpl[hidden],.oltplgrp[hidden]{display:none}
+.olmenu{position:fixed; z-index:60; display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--rule); border-radius:3px; box-shadow:0 4px 14px rgba(0,0,0,.15); padding:3px 0; min-width:150px}
+.olmenu button{all:unset; padding:4px 12px; font-size:12px; cursor:pointer}
+.olmenu button:hover{background:var(--hover, rgba(0,0,0,.06))}
+.olall{gap:4px} .olall input{flex:1; min-width:0}
+input.olflash{outline:2px solid var(--glass)}
 .objlib.folded{width:28px; padding:8px 0; overflow:hidden; display:flex; flex-direction:column; align-items:center; gap:10px}
 .objlib.folded .olfold{margin:0}
 .olside{writing-mode:vertical-rl; transform:rotate(180deg); font-family:var(--cond); font-size:13px; color:var(--ink2); white-space:nowrap}
@@ -734,6 +755,10 @@ main#results:has(> .objlib.folded:not([hidden])) > :is(.views, .vtabs){margin-le
 .schedbar.now{fill:#1F4F4A; opacity:1}
 .schednow{fill:var(--ink)}
 .schednowdot{display:inline-block; width:5px; height:5px; border-radius:50%; background:currentColor; margin-right:4px; vertical-align:1px}
+.schedprof.incard{margin:4px 0 2px; cursor:default}
+.poprow.schedtop{display:flex; align-items:center; gap:4px; flex-wrap:nowrap}
+.schedtop .popsel{flex:1 1 auto; min-width:0; width:auto}
+.schedtop .schedbtns{display:inline-flex; gap:4px; flex:none}
 .schedread{font-family:var(--mono); font-size:11px; color:var(--ink); min-height:16px; margin:2px 0 4px}
 .popsub{display:block; margin-top:4px; font-size:12px; color:var(--ink)}
 
@@ -822,3 +847,69 @@ svg.zcls .k{stroke:var(--ink); stroke-width:2.6}
 .layers.glz select.lname{flex:1; min-width:0}
 .layers.glz .gap .lname{font-style:italic}
 .oltile{scroll-margin-top:44px}
+/* Colour by's gradient: its colours, range and caps, one setting a row */
+#cb-menu{min-width:300px}
+/* the rows of settings in the Display settings menus (comfort, a view's data plane), as the pop-up's */
+#comfort-rows .layrow>span:last-child,[data-plan-cf] .layrow>span:last-child{display:flex; align-items:center; gap:5px; white-space:nowrap}
+#comfort-rows .popnum,[data-plan-cf] .popnum{width:4.2em; font:inherit; padding:0 4px; border:1px solid var(--rule); border-radius:2px; background:var(--panel); text-align:right}
+#comfort-rows .popnum:focus,[data-plan-cf] .popnum:focus{outline:none; border-color:var(--glass)}
+#comfort-rows .flipsw,[data-plan-cf] .flipsw,.pairbody .flipsw{width:46px; height:14px; padding:0; margin:0; border:1px solid var(--rule); border-radius:2px; color:#fff; font-size:10px; line-height:12px; text-shadow:0 0 2px rgba(0,0,0,.6); cursor:pointer; vertical-align:middle}
+#comfort-rows .rampdd,[data-plan-cf] .rampdd,.pairbody .rampdd{display:inline-block; position:relative}
+.pairbody .rampdd>summary{font-size:11px; padding:1px 6px; border:1px solid var(--rule); border-radius:3px; background:var(--panel); min-width:9em}
+.pairbody .popnum.short{width:4.2em}
+.pairbody .scrubnum{cursor:ew-resize}
+#cb-menu .layrow>span:last-child{display:flex; align-items:center; gap:5px; white-space:nowrap}
+#cb-menu .layrow>span.popv{display:flex; align-items:center; gap:5px}
+#cb-menu .popnum{width:4.2em; font:inherit; padding:0 4px; border:1px solid var(--rule); border-radius:2px; background:var(--panel); text-align:right}
+#cb-menu .popnum:focus{outline:none; border-color:var(--glass)}
+#cb-menu .flipsw{width:46px; height:14px; padding:0; margin:0; border:1px solid var(--rule); border-radius:2px; color:#fff; font-size:10px; line-height:12px; text-shadow:0 0 2px rgba(0,0,0,.6); cursor:pointer}
+
+/* a legend's data bar pointed at: the band picked (bandMark), the value's line and figure */
+.legend i.lgramp{height:12px; cursor:crosshair; flex:none}
+#band-mark{position:fixed; pointer-events:none; z-index:30}
+#band-mark .bw{position:absolute; top:-2px; bottom:-2px; border-radius:1px}
+#band-mark .bl{position:absolute; top:-4px; bottom:-4px; width:2px; margin-left:-1px; background:#18211F; border:0}
+#band-mark b{position:absolute; bottom:calc(100% + 5px); transform:translateX(-50%); font:500 11px/1.2 var(--mono, monospace); background:var(--panel, #fff); color:var(--ink, #18211F); border:1px solid var(--rule, #ccc); border-radius:2px; padding:1px 4px; white-space:nowrap}
+/* a plan's or section's own legend (the keys of its linked plane), over its title block */
+.view>.legend.vlegend{flex:none; padding:5px 12px; margin:0}
+.view>.legend.vlegend:empty{display:none}
+
+/* the keyframes' calendar, beside the date */
+.kfnav{display:inline-flex; align-items:center; gap:2px; margin-left:6px}
+#kcal-dd > summary{list-style:none; cursor:pointer; font-size:12px; padding:2px 7px; border:1px solid var(--rule); border-radius:2px}
+#kcal-dd > summary::-webkit-details-marker{display:none}
+.kcal{min-width:410px; outline:none}
+#kcal-dd .ddmenu{z-index:70}
+.calcbar:has(#kcal-dd[open]){z-index:50} /* the calendar over the views' pop-ups */
+.kchead{display:flex; align-items:center; gap:6px; margin-bottom:4px}
+.kchead .segs{display:inline-flex; margin-right:auto}
+.kchead .seg{all:unset; cursor:pointer; padding:1px 7px; border:1px solid var(--rule); font-size:11px}
+.kchead .seg[aria-pressed="true"]{background:var(--ink2); color:var(--panel)}
+.kctitle{min-width:118px; text-align:center; font-size:12px}
+.kcsvg{display:block; user-select:none; touch-action:none}
+.kcsvg .kax{font-size:9px; fill:var(--ink3)}
+.kcsvg .kday{fill:none; stroke:var(--rule); stroke-width:.6}
+.kcsvg .kday.off{fill:rgba(0,0,0,.04)}
+.kcsvg .kday.now{stroke:var(--ink2); stroke-width:1.2}
+.kcsvg .kgrid{stroke:var(--rule); stroke-width:.4; stroke-dasharray:2 2}
+.kcsvg .know{fill:none; stroke:var(--ink); stroke-width:1.4}
+.kcsvg .kdia{fill:var(--sun); stroke:var(--ink); stroke-width:.8}
+.kcsvg .kev{cursor:pointer}
+.kcsvg .kev:hover rect{stroke:var(--ink); stroke-width:.8}
+.kcsvg .kevt{font-size:7.5px; fill:var(--ink); pointer-events:none}
+.kchead .ktog{margin-right:4px}
+.kcratio{display:inline-flex; align-items:center; gap:4px; color:var(--ink3)}
+.kcratio i{display:inline-block; width:60px; height:7px}
+.kevmenu{z-index:90}
+.kevmenu .kevhd{padding:4px 12px 3px; font-size:12px; font-weight:600; border-bottom:1px solid var(--rule2); margin-bottom:2px}
+.kevmenu button[disabled]{color:var(--ink3); cursor:default}
+.kcsvg .kmark{cursor:grab}
+.kcsvg .kmark.sel .kdia{stroke-width:2.2}
+.kcsvg .kbox{fill:rgba(0,0,0,.05); stroke:var(--ink2); stroke-width:.8; stroke-dasharray:3 2; pointer-events:none}
+.kcsvg .kdn{font-size:10px; fill:var(--ink2)}
+.kcsvg .kdn.now{font-weight:700; fill:var(--ink)}
+.kfbtns{gap:4px; margin-top:4px}
+.kcsvg .khl{fill:none; stroke:var(--ink); stroke-width:1.4; stroke-dasharray:3 2; pointer-events:none}
+.kclegend{display:flex; flex-wrap:wrap; gap:4px 10px; margin-top:4px; font-size:11px}
+.kfhint{font-size:11px; margin-top:4px}
+.kfsel{gap:6px; align-items:center; font-size:12px}

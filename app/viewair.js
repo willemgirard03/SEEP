@@ -59,8 +59,9 @@ export class ViewAir {
     const [w, h] = this.place(), c = this.fill.getContext('2d'), p = this.plane();
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, w, h);
-    if (p && !p.off && p.air.arrows && p.arrows?.segs.length) this.drawArrows(c, p);
-    const s = p && !p.off && p.air.field ? p.slice : null;
+    // (shown here by the plane's Show in plan, whether or not it cuts the 3D view)
+    if (p && !p.dataOff && p.air.arrows && p.arrows?.segs.length) this.drawArrows(c, p);
+    const s = p && !p.dataOff && p.air.field ? p.slice : null;
     if (!s) return;
     if (!this.cache || this.cache.stamp !== s.stamp) {
       const img = new OffscreenCanvas(s.W, s.H);
@@ -95,7 +96,7 @@ export class ViewAir {
 
   // The plane's particles where they are now (each frame of the 3D view's particles), trailing.
   frame() {
-    const [w, h] = this.place(), c = this.parts.getContext('2d'), p = this.plane(), t = p && !p.off && p.air.particles ? this.slices.trails?.get(p) : null;
+    const [w, h] = this.place(), c = this.parts.getContext('2d'), p = this.plane(), t = p && !p.dataOff && p.air.particles ? this.slices.trails?.get(p) : null;
     c.clearRect(0, 0, w, h);
     if (!t?.uv || !t.n) return;
     const f = t.f, o = f.o, n = t.n, H2 = t.uv.length / n;
@@ -103,7 +104,8 @@ export class ViewAir {
     c.globalAlpha = p.air.partOpacity ?? 1;
     c.lineWidth = 1.2;
     for (let k = 0; k < n; k++) {
-      if (!t.born[k]) continue;
+      if (!t.born[k] || !(t.mask?.[k] ?? 1)) continue;
+      c.globalAlpha = (p.air.partOpacity ?? 1) * (t.mask?.[k] ?? 1);
       const i = k * H2, col = p.air.color === 'plain' ? '#18211F' : `rgb(${Math.round(t.tint[k * 3] * 255)},${Math.round(t.tint[k * 3 + 1] * 255)},${Math.round(t.tint[k * 3 + 2] * 255)})`;
       c.strokeStyle = col; c.fillStyle = col;
       c.beginPath();
@@ -118,7 +120,7 @@ export class ViewAir {
   // passes through it.
   probeAt(e) {
     const p = this.plane(), sl = this.slices;
-    if (!p || p.off || (!p.air.field && !p.air.particles && !p.air.arrows) || !sl.visible || !sl.sample || !sl.grid || e.buttons || this.busy(e)) { this.hideProbe(); return; }
+    if (!p || p.dataOff || (!p.air.field && !p.air.particles && !p.air.arrows) || !sl.visible || !sl.sample || !sl.grid || e.buttons || this.busy(e)) { this.hideProbe(); return; }
     const r = this.d.host.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, point = this.modelAt(x, y);
     if (!point || !sl.sample.inside(...point)) { this.hideProbe(); return; }
     const f = this.d.frame()?.f, o = this.origin();

@@ -168,6 +168,10 @@ export function installDevHooks(app) {
       const lo = Math.min(...s.vertices.map((p) => p[2])), foot = s.vertices.filter((p) => p[2] - lo < 0.01);
       return [foot.reduce((t, p) => t + p[0], 0) / foot.length, foot.reduce((t, p) => t + p[1], 0) / foot.length];
     },
+    // select by name ('Room A', 'furniture:1', 'crowd:8', 'light:2'...), as a click or box would
+    select: async (names) => { app.select([names].flat()); return after(); },
+    // the pop-ups hidden (false) or shown again (true): in a small window they cover the plan
+    pops(on) { let st = $('seep-nopop'); if (on) st?.remove(); else if (!st) { st = document.createElement('style'); st.id = 'seep-nopop'; st.textContent = '#info, .pick-info{visibility:hidden !important}'; document.head.append(st); } },
     undo: async () => { app.undo(); return after(300); },
     redo: async () => { app.redo(); return after(300); },
   };

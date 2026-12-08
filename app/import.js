@@ -2,14 +2,14 @@ import * as THREE from 'three';
 import { importEpJSON, MODEL_VERSION } from '../src/model/import-epjson.js';
 import { exportEpJSON, serializeEpJSON } from '../src/model/export-epjson.js';
 import { frameOf, askNumber } from './sections.js';
-import { View3D, fade, TYPE_COLORS, PROBLEM, OPEN_WINDOW, zoneColor, pressureColor, NO_PRESSURE, co2Color, CO2_SCALE, peopleColor } from './view3d.js';
+import { View3D, fade, TYPE_COLORS, PROBLEM, OPEN_WINDOW, NO_PRESSURE, co2Color, CO2_SCALE, CATEGORICAL, FIELD_OF } from './view3d.js';
 import { footprintAxis, toAirflowNetwork, freshAirTargets, isToilet } from '../src/model/airflow-network.js';
 import { outdoorAirByZone, requiredOutdoorAir } from '../src/solver/freshair.js';
-import { newOccupancy, scatter, floorsAt, fittings, lightFittings, lightsAt, LIGHT_TYPES, ACTIVITIES, wattsOf, heatByZone, outline, centreOf, moveShape, turnShape, insidePoly, polyArea, layoutAxis, anchorOf, justSign, countOf, loopsOf, insideShape, shapeArea, kept, linesOf, insetLoops, boxIn, layerOf, overlapCount, placesOf, presentOf, measuredOf, weldPolys, rng, presetOf, applyPreset, setPreset, duplicatePreset, seatsOf, setFloorsOf, footprintOf } from '../src/model/occupancy.js';
+import { newOccupancy, POPULATE_TYPE, SPACING, spacingOf, scatter, floorsAt, fittings, lightFittings, lightsAt, LIGHT_TYPES, ACTIVITIES, wattsOf, heatByZone, outline, centreOf, moveShape, turnShape, insidePoly, polyArea, layoutAxis, anchorOf, justSign, countOf, loopsOf, insideShape, shapeArea, kept, linesOf, insetLoops, boxIn, layerOf, overlapCount, ownOverlap, memberRects, convexOverlap, placesOf, presentOf, measuredOf, weldPolys, rng, presetOf, applyPreset, setPreset, duplicatePreset, seatsOf, setFloorsOf, footprintOf, zoneItems, saveConfig, openConfig, overwriteConfig, deleteConfig, configStatus, keyAt, keysOf, setKey, deleteKey, keyItems, shiftKeys, openItems, itemsKey, keyOverEvent, followTies } from '../src/model/occupancy.js';
 import { ObjLibrary } from './objlib.js';
 import { mountScheduleEditor, refreshScheduleEditor } from './schededit.js';
 import { landFluid } from './landfluid.js';
-import { loadSchedules } from '../src/model/schedrules.js';
+import { loadSchedules, rulesOf } from '../src/model/schedrules.js';
 import { SETS, prototypeSchedules, findPrototype, prototypeName, prototypeNote, addPrototype } from '../src/model/prototypes.js';
 import { ASHRAE_62_1, VBBL_2025, ashraePeople, vbblPeople, USE_TYPE, AIR_TYPE, MAX_TYPE, LIGHTS_TYPE, ACTIVITY_TYPE } from '../src/model/occupancies.js';
 import * as ZT from '../src/model/zonetemplates.js';
@@ -44,7 +44,7 @@ import { ImportedHandles3D } from './impedit.js';
 import { ASSEMBLY_SETS, CLASS_KEY, TYPICAL_ASSEMBLIES, TYPICAL_GLAZING, addTypicalAssembly } from '../src/model/assemblies.js';
 import { CS_SETS, CS_MATERIALS, CS_ASSEMBLIES, CS_GLAZING, addCsAssembly, addCsGlazing, addCsMaterial } from '../src/model/libtemplates.js';
 import { pathOf, pathCurve, pathOpenings, setPathSmooth, deletePath, applyPath, releasePathOpening, isPathOpening } from '../src/model/airpath.js';
-import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, surfaceHeatAtTime, resultsTiming } from '../src/model/results.js';
+import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, surfaceOutAtTime, surfaceHeatAtTime, resultsTiming } from '../src/model/results.js';
 import { SASH_TYPES, sashAngle, freeFraction } from '../src/model/sash.js';
 import { snapTo } from './snap.js';
 import { daylightSavingDays, hourlyValues, weekdayOn } from '../src/model/schedules.js';
@@ -59,7 +59,8 @@ import { HoverPick } from './hover.js';
 import { WindowEditor } from './winedit.js';
 import { WallEnds3D } from './wallends.js';
 import { RoofGrips3D } from './roofgrips.js';
-import { RAMPS, rampAt, rampCss, UNITS, niceRange, DEFAULT_RAMP, DEFAULT_RANGE, CAP_DEFAULT } from './ramps.js';
+import { RAMPS, rampAt, rampCss, UNITS, niceRange, DEFAULT_RAMP, DEFAULT_RANGE, CAP_DEFAULT, bandOf, colourOf, bandWeight } from './ramps.js';
+import { ENSEMBLES, CHAIRS, metOf, cloDynamic, cloOf, pmvPpd, operative, prevailingMean, adaptive, HEIGHTS, radiantMeans, verticalGradient } from '../src/model/comfort.js';
 import { openColorPicker } from './colorpick.js';
 import { commandLine } from './cmdline.js';
 import {
@@ -103,7 +104,7 @@ let occShown = false;
 const occView = new OccupancyView(view);
 const occCache = new Map();
 function peopleOf(c) {
-  const key = JSON.stringify([c.shape, c.count, c.posture, c.seed, c.z, c.buffer, c.zone]);
+  const key = JSON.stringify([c.shape, c.count, c.posture, c.seed, c.z, c.buffer, c.zone, c.spacing]);
   const hit = occCache.get(c.id);
   if (hit && hit.key === key) return hit.r;
   const r = scatter(c, floorsAt(model, c.z));
@@ -148,13 +149,15 @@ function occActNow(zone) {
 // each zone's people from its Typical, Max (no more than the places drawn) and occupancy schedule, at its
 // activity (not set: the model's own). (zone, hour) -> { people, watts }
 function occCO2Loads() {
-  const by = occPlacesBy(), at = (name, h) => (name ? scheduleValues(name)?.[h] ?? 1 : 1);
+  const by = occPlacesBy(), kp = kfPlaces(), at = (name, h) => (name ? scheduleValues(name)?.[h] ?? 1 : 1);
+  // the places at an hour: a keyframed zone's then (its keyframes), else as drawn now
+  const placesAt = (zone, h) => { const sp = kp[zone]; return sp ? sp.find((s) => kfInSpan(s, h, sp.length))?.places ?? 0 : by[zone] || 0; };
   return (zone, hour) => {
     const p = model?.zones[zone]?.people;
     if (!p) return null;
     const t = occTargetPeople(zone), r = occActRec(zone);
     return {
-      people: t == null ? null : peopleAt(t, occEffMax(zone, by[zone] || 0), at(p.schedule, hour)),
+      people: t == null ? null : peopleAt(t, occMaxPeople(zone), at(p.schedule, hour), placesAt(zone, hour)),
       watts: r ? activityAt(occActWatts(r), at(r.schedule, hour)) : null,
     };
   };
@@ -220,7 +223,14 @@ function occLightsNow(fits = occFitsNow(), hour = occHour) {
 // lit at each schedule value (whole fittings: a copy of the schedule for the zone)
 function occZoneLights() {
   const fits = occFitsNow(), drawn = occDrawnBy(fits), out = {};
+  // a keyframed zone's through the year: each span's own (loads.js applyLights, spans)
+  for (const z of kfZones()) {
+    if (!occLightsRec(z).asDrawn) continue;
+    const spans = kfSpans(z).map((s) => ({ from: s.from, to: s.to, ...occLightsOf(z, occMeasure(z, s.items).fits) }));
+    out[z] = { ...spans[0], spans };
+  }
   for (const z of Object.keys(drawn)) {
+    if (out[z]) continue;
     const r = occLightsRec(z), L = occLightsFull(z, drawn[z]);
     if (!r.asDrawn || !(L > 0)) continue;
     const mine = fits.filter((f) => f.zone === z), memo = new Map();
@@ -233,16 +243,26 @@ function occZoneLights() {
 const occMaxPeople = (zone) => { const r = model?.epjson?.[MAX_TYPE]?.[zone]; return r && Number.isFinite(r.people) && r.people >= 0 ? r.people : null; };
 // The places drawn in each zone (seats and crowds' places): { zone: n }
 const occPlacesBy = (all = occPlacesNow()) => { const n = {}; for (const p of all) if (p.zone) n[p.zone] = (n[p.zone] || 0) + 1; return n; };
-// The Max the zone is given (PLAN.md, Populate into EnergyPlus): the one chosen (not set: Typical), no
-// more than the places drawn where there are any; null: not set and nothing drawn
-const occEffMax = (zone, places = occPlacesBy()[zone] || 0) => { const mx = occMaxPeople(zone); if (!(places > 0)) return mx; const t = occTargetPeople(zone); return Math.min(mx ?? t ?? places, places); };
 // The people in a zone at an occupancy schedule value (0-1 of Typical, 1-2 on to Max: loads.js
-// peopleAt), or null for a zone with no people set
-const occPeopleAt = (zone, v, places) => { const t = occTargetPeople(zone); return t == null ? null : peopleAt(t, occEffMax(zone, places), v); };
-// Each zone's Typical and Max, for EnergyPlus (loads.js applyOccupancy): Max as drawn where less
-const occZonePeople = () => { const by = occPlacesBy(); return Object.fromEntries(Object.keys(model?.zones || {}).map((z) => [z, { typical: occTargetPeople(z), max: occEffMax(z, by[z] || 0) }]).filter(([, v]) => v.typical != null)); };
+// peopleAt), no more than the places drawn where there are any (PLAN.md, Typical and Max); null for a
+// zone with no people set. Wanted: the people the schedule brings, places or not.
+const occPeopleAt = (zone, v, places = occPlacesBy()[zone] || 0) => { const t = occTargetPeople(zone); return t == null ? null : peopleAt(t, occMaxPeople(zone), v, places); };
+const occPeopleWanted = (zone, v) => { const t = occTargetPeople(zone); return t == null ? null : peopleAt(t, occMaxPeople(zone), v); };
+// Each zone's Typical, Max and places drawn, for EnergyPlus (loads.js applyOccupancy)
+// (a keyframed zone: its places through the year, each span's: loads.js applyOccupancy, spans)
+const occZonePeople = () => { const by = occPlacesBy(), kp = kfPlaces(); return Object.fromEntries(Object.keys(model?.zones || {}).map((z) => [z, { typical: occTargetPeople(z), max: occMaxPeople(z), places: kp[z] ? kp[z][0].places : by[z] || 0, ...(kp[z]?.length > 1 && { spans: kp[z] }) }]).filter(([, v]) => v.typical != null)); };
 // Who is present: the people Typical, Max and the schedule give now (Full: Typical), in the places drawn
 // (occupancy.js presentOf: by the arrays' fill priority, a priority's arrays equally full).
+// each zone's people now and those not placed, worked out once for a redraw's labels: { zone: { n, unplaced } }
+let zoneNowCache = null;
+function zoneNowPeople() {
+  if (zoneNowCache) return zoneNowCache;
+  const by = occPlacesBy(), pr = occPresentNow().zones, out = {};
+  for (const z of Object.keys(model?.zones || {})) { const v = occFraction(z), n = occPeopleAt(z, v, by[z] || 0); if (n != null) out[z] = { n, unplaced: pr[z]?.unplaced || 0, short: by[z] ? Math.max(0, occPeopleWanted(z, v) - n) : 0 }; }
+  zoneNowCache = out;
+  queueMicrotask(() => { zoneNowCache = null; });
+  return out;
+}
 const occPresentNow = (all = occPlacesNow()) => { const by = occPlacesBy(all); return presentOf(all, (z) => occPeopleAt(z, occFraction(z), by[z] || 0)); };
 function occFigures(st = occ) {
   if (st !== occ) return [];
@@ -251,10 +271,13 @@ function occFigures(st = occ) {
   return all.filter((p) => occPresent.has(p.key));
 }
 const occLitKey = (lit) => (lit ? [...lit.values()].map((v) => Math.round(v * 20)).join() : '');
-function occDraw() { occLit = occ.lights.length && model ? occLightsNow().level : null; occView.update(occ, occFigures, selected, null, occLit); occPresentKey = `${occPresent ? [...occPresent].join() : ''}|${occLitKey(occLit)}`; ws.selection(); }
+function occDraw() { occLit = occ.lights.length && model ? occLightsNow().level : null; occView.update(occ, occFigures, selected, null, occLit); occPresentKey = `${occPresent ? [...occPresent].join() : ''}|${occLitKey(occLit)}`; ws.selection(); try { if (comfortWanted()) comfortSoon(); } catch { /* before comfort's settings */ } }
 // the hour shown changed (solveAir): redrawn only when who is present, or how lit the lights are, has changed
+let zoneNoteKey = '';
 function occHourNow(hourAt) {
   occHour = hourAt;
+  // the plans' zone notes (the people there now) drawn again when they change
+  if (model) { const k = Object.entries(zoneNowPeople()).map(([z, p]) => `${z}:${p.n.toFixed(1)}:${p.short.toFixed(1)}`).join(); if (k !== zoneNoteKey) { zoneNoteKey = k; try { ws.relabel(); } catch { /* before the views */ } } }
   if (!(occ.crowds.length || occ.furniture.length || occ.lights.length)) return;
   const key = `${[...occPresentNow().keys].join()}|${occ.lights.length ? occLitKey(occLightsNow().level) : ''}`;
   if (key !== occPresentKey) occDraw();
@@ -272,8 +295,10 @@ function occHourNow(hourAt) {
 view.showFrameRate();
 const air = new AirflowParticles(view);
 const slices = new FieldSlices(view);
-// the cuts' particles as dense and as fast as the 3D particles (Layers ▸ Airflow particles)
+// the cuts' particles as dense and as fast as the 3D particles (Display settings ▸ Airflow particles)
 slices.density = () => air.densityScale ?? 1;
+// a plane shown in a plan or section view linked to it (its air worked out for it there, whether or not it cuts the 3D view)
+slices.inViews = (p) => { try { return namedViews().some((v) => v.plane === p.id); } catch { return false; } };
 slices.speed = () => air.speed ?? 1;
 // the plan and section views linked to the planes draw the planes' own cuts and particles (viewair.js)
 slices.onDrawn = () => { try { ws.airDrawn(); } catch { /* before the views are made */ } };
@@ -303,10 +328,14 @@ function zoneUnder(e, h = view.hitAt(e)) {
 // other side and the zone beyond. Shading, which belongs to no zone, comes first. Tab steps through
 // them, outlined as offered.
 function candidatesAt(e) {
-  const h = view.hitAt(e);
-  if (!h || !model) return [];
-  const out = [], front = zoneUnder(e, h);
+  const h = view.hitAt(e), o = !occZonePick && occPickAt(e, h);
+  if (!model) return [];
+  const out = [];
   const add = (kind, name, label) => { if (name && !out.some((c) => c.kind === kind && c.name === name)) out.push({ kind, name, label }); };
+  // people, furniture or a light in front of the building: offered first
+  if (o) { const it = occFind(o), k = occKind(it); add(k, o, `${k === 'crowd' ? 'People' : k === 'light' ? 'Lights' : presetOf(occ, it.preset)?.name || 'Furniture'} · ${it.zone || 'no zone'}`); }
+  if (!h) return out;
+  const front = zoneUnder(e, h);
   const zone = (z) => { if (z && model.zones[z]) add('zone', z, `Zone · ${z}`); };
   if (h.kind === 'shading') add('shading', h.item.name, `Shading · ${h.item.name}`);
   const s = h.kind === 'surface' ? h.item : h.kind === 'window' ? model.surfaces[h.item.parent] : null;
@@ -334,6 +363,7 @@ function candidatesAt(e) {
 }
 // A candidate's outline: a zone's edges once each; a surface, window or door's own edges.
 function edgesOf(c) {
+  if (/^(crowd|light|furn)$/.test(c.kind)) return occView.edgesOf(c.name);
   const o = view.origin, pos = [], seen = new Set();
   const polys = c.kind === 'shading' ? model.shading.filter((x) => x.name === c.name) : c.kind === 'roof' ? roofPolys(Number(c.name.slice(5))) : view.find(c.name)?.polys || [];
   // with thickness: the outer bounds of the solids the walls are drawn as (a window or door: its own outline)
@@ -349,6 +379,13 @@ function edgesOf(c) {
   }
   return pos;
 }
+// People, furniture or a light under the pointer in 3D, in front of the building (h: view.hitAt's), by
+// name; selected there, its pop-up opens (its boundary is edited in a plan).
+function occPickAt(e, h = view.hitAt(e)) {
+  const o = occView.hitAt(e);
+  return o && (!h || o.distance < h.distance) && occFind(o.name) ? o.name : null;
+}
+view.pickFirst = (e) => (occZonePick ? null : occPickAt(e)); // (not while a zone is being picked for one)
 const hover = new HoverPick(view, { candidatesAt, edgesOf });
 // Pointing at a cut: its room-air cell outlined and the air's values, read from the room air as it is now.
 {
@@ -370,8 +407,7 @@ const hover = new HoverPick(view, { candidatesAt, edgesOf });
 view.offered = (e) => hover.pickFor(e);
 // While a plane's or a window's handle is under the pointer, nothing else is offered.
 view.busy = (e) => !!(placing || tools.active || view.sections.handleAt(e) || winEdit.handleAt(e) || massEdit.handleAt(e) || sky.handleAt(e));
-hover.setEnabled($('show-labels').checked);
-$('show-labels').addEventListener('change', (e) => hover.setEnabled(e.target.checked));
+hover.setEnabled(true); // (the selection preview: always on)
 // A window's sill, head and jambs pushed and pulled in the view, and the window dragged across its wall.
 const winEdit = new WindowEditor(view, {
   rectOf: (name) => (model ? windowRect(model, name) : null),
@@ -563,7 +599,7 @@ const tools = new ModelTools(view, {
     // a boundary's shape pressed again after an edit let them all go (Edit boundary lets go of it after this)
     // (People cannot place one alone: back to Rectangle)
     const way = $('crowd-draw').querySelector('[aria-pressed="true"]')?.dataset.draw;
-    if ((tool === 'crowd' || tool === 'light' || tool === 'furniture') && (!way || (way === 'one' && tool === 'crowd'))) $('crowd-draw').querySelector('[data-draw="rect"]')?.click();
+    if ((tool === 'crowd' || tool === 'light' || tool === 'furniture' || tool === 'room') && (!way || (way === 'one' && (tool === 'crowd' || tool === 'room')) || (tool === 'room' && (way === 'ellipse' || way === 'zone')))) $('crowd-draw').querySelector('[data-draw="rect"]')?.click();
     const asked = tool && (tools.asked || tool);
     for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', String(!!asked && b.dataset.tool === asked));
     // a tool with things in the library opens it (folded) at them
@@ -653,8 +689,22 @@ function fadeLayers() {
   hover.layer.style.opacity = String(opacity('labels'));
   hover.tag.style.opacity = String(opacity('labels-preview')); // the name beside what a click would select
   if (levelMarks?.svg) levelMarks.svg.style.opacity = String(opacity('levels'));
+  // the building: shown or not, wireframe, and its opacity
+  view.buildingOp = opacity('building');
+  view.applyBuilding?.();
+  for (const o of view.buildingParts?.() || []) fade(o, view.buildingOp);
 }
 for (const el of document.querySelectorAll('[id^="op-"]')) el.addEventListener('input', layerOpacity);
+// Display settings ▸ Building shown or not; ▸ Objects: each kind shown or not and at its opacity, plan
+// cuts hiding them (with their contour), and drawn over the cuts' fills
+$('show-building').addEventListener('change', (e) => { view.buildingOn = e.target.checked; view.render(); });
+const occLayers = () => ({
+  on: $('show-objects').checked, op: opacity('objects'), cutPlans: $('obj-cutplans').checked, contour: $('obj-contour').checked, onTop: $('obj-ontop').checked,
+  ...Object.fromEntries(['people', 'furn', 'lights'].map((k) => [k, { on: $(`show-${k}`).checked, op: opacity(k) }])),
+});
+for (const id of ['show-objects', 'show-people', 'show-furn', 'show-lights', 'obj-cutplans', 'obj-contour', 'obj-ontop']) $(id).addEventListener('change', () => occView.setLayers(occLayers()));
+occView.setLayers(occLayers());
+for (const k of ['objects', 'people', 'furn', 'lights']) $(`op-${k}`).addEventListener('input', () => { occView.layers = { ...occView.layers, ...occLayers() }; occView.fadeMats(); });
 // A dropdown menu opened: held within the window, moved in from its right edge and scrolling when it is
 // taller (Layers in a short view).
 document.addEventListener('toggle', (e) => {
@@ -704,10 +754,27 @@ function drawSlices(now = false) {
   const simulated = $('room-air').value === 'grid';
   const grid = liveGrid(), field = liveField();
   const any = view.sections.planes.some((p) => p.air.field || p.air.particles || p.air.arrows);
-  if (!any || !model || !rooms || (simulated ? !gridLive : !field)) { slices.hide(); sliceRanges = {}; legend(); return; }
+  if (!any || !model || !rooms || !airflow || (simulated ? !gridLive : !field)) { slices.hide(); sliceRanges = {}; legend(); return; }
   const wait = 300 - (performance.now() - sliceLast);
   if (!now && wait > 0) { clearTimeout(sliceTimer); sliceTimer = setTimeout(() => drawSlices(true), wait); return; }
   sliceLast = performance.now();
+  sliceRanges = slices.update(roomAirSample(), null, rooms.g);
+  legend();
+  // a pop-up drawn before its plane's cut had values (a plane just placed): its range and Sync now,
+  // unless something in it is being typed in
+  const due = view.sections.planes.filter((q) => q.awaitShown && (q.shown?.fill?.data || q.shown?.part?.data));
+  const refill = due.length && !document.activeElement?.closest?.('[data-plan-air]');
+  if (refill) try { ws.dataShown(); } catch { /* before the views */ } // (the views' data planes too)
+  const tp = airTarget();
+  if (tp?.awaitShown && (tp.shown?.fill?.data || tp.shown?.part?.data) && !$('info').contains(document.activeElement)) { tp.awaitShown = false; showInfo(current()); }
+  if (refill) for (const q of due) q.awaitShown = false;
+}
+// The room air as the cuts and the people read it, at points in model coordinates (null: no room air
+// yet): inside, value(kind), velocity, temperature, co2, the cell's own values, the zone and its averages.
+function roomAirSample() {
+  const simulated = $('room-air').value === 'grid';
+  const grid = liveGrid(), field = liveField();
+  if (!model || !rooms || !airflow || (simulated ? !gridLive : !field)) return null;
   // points on the cuts are the model's; the grid's own axes may be turned to the building's (frame.js)
   const g = rooms.g, F = g.frame, L = (x, y, z) => toGrid(F, [x, y, z]);
   const fluid = (x, y, z) => { const c = cellAt(g, L(x, y, z)); return c >= 0 && g.zone[c] >= 0; };
@@ -715,7 +782,10 @@ function drawSlices(now = false) {
     : (x, y, z) => { const c = cellAt(g, L(x, y, z)); return fromGrid(F, [field.velocity[3 * c], field.velocity[3 * c + 1], field.velocity[3 * c + 2]]); };
   const temperature = simulated ? (x, y, z) => grid.temperatureAt(...L(x, y, z)) : (x, y, z) => airflow.conditions.zones[g.zones[g.zone[cellAt(g, L(x, y, z))]]]?.t ?? 20;
   const co2 = (x, y, z) => co2Near(L(x, y, z));
-  const value = (kind, x, y, z) => (kind === 'speed' ? Math.hypot(...velocity(x, y, z)) : kind === 'co2' ? co2(x, y, z) : temperature(x, y, z));
+  const zoneName = (x, y, z) => { const c = cellAt(g, L(x, y, z)); return c >= 0 && g.zone[c] >= 0 ? g.zones[g.zone[c]] : null; };
+  // comfort (comfortValue): the air's temperature and speed here, in its zone
+  const comfort = (kind, x, y, z) => comfortValue(kind, temperature(x, y, z), Math.hypot(...velocity(x, y, z)), zoneName(x, y, z));
+  const value = (kind, x, y, z) => (kind === 'speed' ? Math.hypot(...velocity(x, y, z)) : kind === 'co2' ? co2(x, y, z) : kind === 'adaptive' || kind === 'pmv' ? comfort(kind, x, y, z) : temperature(x, y, z));
   // The cell's own values, as the solver holds them (no interpolation between cells): temperature and
   // CO2 at its centre, its velocity the mean of its opposite faces' (the solver's own cell-centred
   // velocity, as in its carrying step). For Cells fills, arrows and the probe on them.
@@ -731,6 +801,7 @@ function drawSlices(now = false) {
     if (c < 0) return null;
     if (kind === 'speed') return Math.hypot(...cellVelocity(x, y, z));
     if (kind === 'co2') return simulated && grid.co2 ? grid.C[c] : co2(x, y, z);
+    if (kind === 'adaptive' || kind === 'pmv') return comfortValue(kind, simulated ? grid.T[c] : temperature(x, y, z), Math.hypot(...cellVelocity(x, y, z)), g.zones[g.zone[c]]);
     return simulated ? grid.T[c] : temperature(x, y, z);
   };
   // the cell's centre, in model coordinates
@@ -766,14 +837,13 @@ function drawSlices(now = false) {
     const H = airflow.hourAt, r = results && zoneAtTime(results, name, airflow.H ?? H + 0.5);
     return { t: airflow.conditions.zones[name]?.t ?? null, fromResults: !!r, co2Results: r?.co2 ?? null, co2Tool: airflow.co2?.[name] ?? null };
   };
-  sliceRanges = slices.update({ inside: fluid, value, velocity, temperature, co2, cellValue, cellVelocity, cellCentreAt, zoneAt, zoneMean, zoneKnown }, null, g);
-  legend();
+  const comfortNote = (kind, x, y, z, cells) => comfortText(kind, cells ? cellValue('temperature', x, y, z) : temperature(x, y, z), Math.hypot(...(cells ? cellVelocity(x, y, z) : velocity(x, y, z))), zoneName(x, y, z));
+  return { inside: fluid, value, velocity, temperature, co2, cellValue, cellVelocity, cellCentreAt, zoneAt, zoneName, zoneMean, zoneKnown, comfortNote };
 }
 let net = null, airflow = null; // the network for the loaded model, and its latest solution
 const liveGrid = () => grid, liveField = () => field;
 let co2Timer = 0, co2Last = 0, fieldLast = 0;
 let rooms = null, field = null, fieldTimer = 0; // cells and faces for the room flow, and its latest field
-let pressureRange = 1; // Pa, the end of the pressure colour scale for the hour solved
 // The grid solver runs in a worker; `grid` is the page's copy, reading the worker's latest step.
 let worker = null, grid = null, gridLive = false;
 function startGrid(m) {
@@ -797,6 +867,7 @@ function startGrid(m) {
     grid.T.set(data.T);
     if (data.C) grid.C.set(data.C);
     drawSlices();
+    if (comfortWanted()) comfortSoon();
     if (!gridLive && airflow) { gridLive = true; air.clear(); air.setField(grid, airflow.conditions); }
     const pace = data.dt / (data.ms / 1000);
     $('room-air-status').textContent = `${fmt(grid.fluid.length / 1000, 0)}k cells · computes ${pace.toFixed(1).padStart(4, ' ')}× real time`;
@@ -857,7 +928,8 @@ const typeSet = new Map();
 const openType = (name) => OPEN_TYPES.find((t) => t.id === typeSet.get(name)) || null;
 // Sashes set window by window ({ type, hinge }), over the window's type and the Sashes setting.
 const sashSet = new Map();
-const sashOf = (name) => ({ type: openType(name)?.sash || $('sash-type').value, hinge: 'left', ...sashSet.get(name) });
+// (a window with no type of its own: a casement, unless its pop-up sets another)
+const sashOf = (name) => ({ type: openType(name)?.sash || 'casement', hinge: 'left', ...sashSet.get(name) });
 // How a window's sash opens to give `fraction` of its rough opening: { angle, fraction, reachable, maxFraction }.
 const sashFor = (l, fraction) => sashAngle(sashOf(l.name).type, l.width, l.height, fraction);
 // Each window's and door's opening amount: 0 to 1 of its maximum opening factor (1, fully open, unless
@@ -949,6 +1021,16 @@ function co2History(hourAt, solutionNow, site, outdoorNow) {
   }
 }
 
+// Colour by Surface temperature's range when synced: the lowest to highest face temperature, out to
+// whole degrees and at least SURF_SPAN wide (centred), so a day's swing still reads; null with none.
+const SURF_SPAN = 4;
+function surfaceRange(values) {
+  if (!values.length) return null;
+  let a = Math.floor(Math.min(...values)), b = Math.ceil(Math.max(...values));
+  if (b - a < SURF_SPAN) { const m = (a + b) / 2; a = Math.floor(m - SURF_SPAN / 2); b = a + SURF_SPAN; }
+  return [a, b];
+}
+
 // Solves the network for the conditions in the Airflow controls and hands the flows to the particles.
 function solveAir() {
   if (!model || !net) return;
@@ -956,12 +1038,13 @@ function solveAir() {
   const loc = weather?.location || Object.values(model.epjson['Site:Location'] || {})[0] || {};
   const site = { elevation: loc.elevation ?? 0, latitude: loc.latitude ?? 45 };
   const hourAt = hourIndex(Number($('day').value), hourEnding()), H = momentH();
+  if (followKeys(hourAt) === 'committed') return; // (the zones put to their keyframes: solved then)
   const outdoor = {
     t: Number($('t-out').value), w: weatherHour?.w ?? 0.008, pressure: weatherHour?.pressure ?? standardPressure(site.elevation),
     windSpeed: Number($('wind').value), windDirection: Number($('wind-dir').value),
   };
   const conditions = conditionsAt(hourAt, outdoor, site, H, playAt ? (play?.stepMin ?? 10) / 60 : 0);
-  view.setPeople(peopleNow(hourAt), peopleTop());
+  view.setPeople(peopleNow(hourAt));
   occHourNow(hourAt);
   const mode = $('windows').value;
   // Surfaces' inside temperatures this hour, where the results have them (the tool's reruns do).
@@ -972,6 +1055,16 @@ function solveAir() {
       if (t !== null) conditions.surfaceT[name] = t;
     }
   }
+  // and their outside faces' (runs since 7 Dec 2026), for Colour by Surface temperature: both faces of
+  // every surface and window on a scale over this hour's values
+  const surfaceOut = {};
+  if (results?.surfacesOut) {
+    for (const name of [...Object.keys(model.surfaces), ...Object.keys(model.windows)]) {
+      const t = surfaceOutAtTime(results, name, H);
+      if (t !== null) surfaceOut[name] = t;
+    }
+  }
+  view.setSurfaceTemps({ in: conditions.surfaceT, out: surfaceOut });
   // and the heat each gives the air beside it, as EnergyPlus works it out (Surface heat: EnergyPlus),
   // where the results have it; the room air uses its inside temperature at a fixed coefficient otherwise
   conditions.surfaceHeat = {};
@@ -985,6 +1078,7 @@ function solveAir() {
   const flows = flowStreams(net, solution, conditions);
   // CO2 keeps the last figures until its history (up to a few seconds in large models) is redone once the controls settle.
   airflow = { solution, flows, conditions, co2: airflow?.co2 ?? null, site, outdoor, hourAt, H };
+  if (comfortWanted()) comfortSoon();
   clearTimeout(co2Timer);
   co2Timer = setTimeout(() => {
     co2Last = performance.now();
@@ -1017,9 +1111,10 @@ function solveAir() {
   $('stale').hidden = !differs;
   if (differs && !rerunning) {
     const [a, b] = rerunWeek();
-    $('stale').innerHTML = `${modelEdited ? 'The model has been edited since' : 'Windows differ from'} ${esc(results.name)}. Room temperatures are still the ones it recorded with its own windows, so the stack effect and two-way flows use temperatures that these windows would change over the following hours. `
-      + (runner ? `<button class="quiet" id="rerun">Rerun ${esc(dateOf(a).label)}–${esc(dateOf(b).label)} in EnergyPlus</button> (about 20 s, with these windows and doors)`
-        : 'Running EnergyPlus again, with these windows and doors, needs the tool on this computer.');
+    const why = `${modelEdited ? 'The model has been edited since' : 'The windows and doors differ from'} ${results.name}. Room temperatures are still the ones it recorded with its own model and windows, so the stack effect and two-way flows use temperatures that these changes would change over the following hours.`;
+    $('stale').innerHTML = `<span class="tipped" title="${esc(why)}">${modelEdited ? 'Changes require a rerun' : 'Windows and doors differ from the results: rerun required'}</span> `
+      + (runner ? `<button class="quiet" id="rerun" title="Run EnergyPlus again for this week, with the model, windows and doors as they are now">Rerun ${esc(dateOf(a).label)}–${esc(dateOf(b).label)} in EnergyPlus</button> <span class="muted">(${lastRerun ? `last rerun: ${lastRerun} s` : 'about 20 s'})</span>`
+        : '<span class="muted">(running EnergyPlus again needs the tool on this computer)</span>');
   }
   // Pressure difference across every surface with a crack, seen from its own zone (its partner's is opposite).
   const dps = {};
@@ -1029,10 +1124,7 @@ function solveAir() {
     const partner = model.surfaces[r.name]?.adjacentSurface;
     if (partner && model.surfaces[partner]) dps[partner] = -r.dp;
   });
-  const top = Math.max(0.1, ...Object.values(dps).map(Math.abs));
-  pressureRange = [0.5, 1, 2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100].find((x) => x >= top) || Math.ceil(top);
-  view.setPressures(dps, pressureRange);
-  if ($('color-by').value === 'pressure' || $('color-by').value === 'co2') legend();
+  view.setPressures(dps);
   if ($('room-air').value === 'grid') {
     // Simulated: the background solver takes the new conditions; the page's copy of the grid follows.
     if (grid && worker) {
@@ -1251,7 +1343,8 @@ async function rerun(year = false) {
     const merged = year ? week : mergeResults(results, week, hourIndex(a, 1));
     esoSource = { name: `${(forModel.source.fileName || 'model').replace(/\.(epjson|json)$/i, '')}_${year ? 'year' : 'week'}.eso`, blob: () => fetch(esoUrl).then((x) => x.blob()) };
     windowSet.clear(); roomSet.clear(); // the run now holds these choices
-    modelEdited = false; // and the model as it is
+    modelEdited = false; runBase = modelPrint(); // and the model as it is
+    if (!year) lastRerun = Math.round(out.seconds); // (the next week's rerun takes about as long)
     $('windows').value = 'results';
     clearInterval(tick);
     rerunning = false;
@@ -1287,10 +1380,15 @@ let airView = null;
 const airRecord = () => (airView === null ? null : namedViews().find((v) => v.id === airView) || null);
 const current = () => (airRecord() ? { kind: 'viewair', item: airRecord() } : view.sections.selected ? { kind: 'plane', item: view.sections.selected } : view.find(selected));
 // what the air settings in the pop-up change: a view's, or the clipping plane's
-const airTarget = () => airRecord() || view.sections.selected;
+// (airPanel: the plane a view's Display settings ▸ Data plane changes, while an event there is handled)
+let airPanel = null;
+const airTarget = () => airPanel || airRecord() || view.sections.selected;
 
 // Section planes: added from the bar (dragged in, or a click on the button and then on the view), and
 // picked, moved and turned in the view (sections.js). The air on them follows every change.
+// Planes drawn while there is no EnergyPlus run, or the model has been edited since it (a rerun due):
+// no fill and no particles, until one is chosen.
+view.sections.airDefault = () => (!results || modelEdited ? { ...AIR_DEFAULT, field: '', particles: false, color: 'none' } : null);
 view.sections.onChange = () => { drawSlices(true); planesMoved(); queueMicrotask(() => { try { ws.selection?.(); } catch { /* before the workspace */ } }); }; // the plans' section lines too
 view.sections.onSelect = (p) => {
   if (p) { const c = view.sections.screen(view.sections.centre(p)); view.lastPick = [c.x, c.y]; view.select(null); showInfo({ kind: 'plane', item: p }); }
@@ -1410,7 +1508,6 @@ $('info').addEventListener('click', (e) => {
   solveAir();
   showInfo(current());
 });
-$('sash-type').addEventListener('change', () => { sashSet.clear(); amountSet.clear(); solveAir(); if (model) showInfo(current()); });
 // The opening amount slider in a window's details: the window opens to it as the slider moves.
 $('info').addEventListener('input', (e) => {
   if (e.target.dataset?.act !== 'amount') return;
@@ -1528,6 +1625,7 @@ function updateRun() {
 }
 function applyHour() {
   updateRun();
+  if (kcalReady) { kcal.day = null; kcalRender(); } // (the calendar at the day shown)
   if (keyframes.length) followKeyframes(hourEnding() - 1);
   for (const id of ['day', 'hour', 'play']) $(id).disabled = !weather && !results;
   if (!weather && !results && $('play').classList.contains('on')) setPlaying(false);
@@ -1595,6 +1693,7 @@ async function loadWeather(name, read) {
 // Results: each zone's temperature, humidity and ventilation for the hour picked.
 function setResults(r, name = '') {
   results = r ? { ...r, name } : null;
+  if (r && !modelEdited) runBase = modelPrint(); // (the model they were run with: as it is now, unless edited since it was opened)
   if (!r) esoSource = null;
   queueMicrotask(() => { $('export-eso').disabled = !esoSource?.blob; });
   const option = $('windows').querySelector('option[value=results]');
@@ -1782,9 +1881,9 @@ let popKey = null, popMin = false, layersOpen = false, popPinned = false, popShu
 // The pop-ups of geometry (what can be edited in the view): each opens with Show edit handles.
 function geometryPop(kind) { return ['surface', 'window', 'roof', 'zone', 'wall', 'door', 'path', 'crowd', 'light', 'furn'].includes(kind); }
 // Show edit handles is each thing's own: as last set for it, else on for an array of lights or
-// furniture and off for the rest (a selection is then only looked at).
+// furniture, or people, and off for the rest (a selection is then only looked at).
 const handlesFor = new Map();
-const handlesDefault = (kind) => kind === 'light' || kind === 'furn';
+const handlesDefault = (kind) => kind === 'light' || kind === 'furn' || kind === 'crowd';
 // every view's grips drawn again, or taken away: the 3D overlays now, the plans' with the selection
 function redrawHandles() {
   winEdit.draw(false); massEdit.draw(false); wallEnds?.draw(); impEdit?.draw(); roofGrips?.draw();
@@ -1833,7 +1932,14 @@ function showInfoNow(found) {
   const mt = massing && massingTarget(found);
   if (mt) massEdit.start(mt); else massEdit.stop();
   if (found?.kind !== 'plane' && found?.kind !== 'viewair') selected = found?.item?.name ?? null;
-  queueMicrotask(() => occLibShow()); // the library beside a light or piece of furniture selected
+  queueMicrotask(() => { occLibShow(); if (kcalReady) kcalRender(); }); // the library beside a light or piece of furniture selected; the calendar at the zones selected
+  // a zone newly selected: the library at Populate, its configuration opened below (one it was on)
+  if (found?.kind === 'zone' && found.item?.name !== zoneLibShown && model) {
+    zoneLibShown = found.item.name;
+    occLib.focus = null;
+    // (Templates kept: a zone is selected there to give it one)
+    queueMicrotask(() => { if (occLibOpen && occLib.tab !== 'populate' && occLib.tab !== 'templates') occLib.setTab('populate'); occLibShow(); occLib.el.querySelector('.oltop .oltile.olsel')?.scrollIntoView({ block: 'nearest' }); });
+  } else if (found?.kind !== 'zone') zoneLibShown = null;
   // people and lights: the one selected shown in the selection's colour in 3D
   queueMicrotask(() => { const on = /^(crowd|light|furn):/.test(String(selected || '')); if (on || occShown) { occShown = on; occView.update(occ, occFigures, selected, null, occLit); } });
   queueMicrotask(() => { ws.selection(); impEdit?.draw(); });
@@ -1885,7 +1991,7 @@ function showInfoNow(found) {
   box.innerHTML = `<div class="pophd" title="Drag to move"><span class="popttl">${title}</span><span class="popbtns">`
     + `<button type="button" data-pop="min" title="${popMin ? 'Show the details' : 'Fold the details away'}">${popMin ? '▸' : '–'}</button>`
     + '<button type="button" data-pop="close" title="Close this pop-up; the selection stays (Esc deselects)">×</button></span></div>'
-    + (geometryPop(kind) ? `<label class="chk pophandles" title="The grips, gumballs and figures to drag or type on what is selected, in 3D and in plans; off, it is only looked at"><input type="checkbox" data-pop-handles${handlesOn() ? ' checked' : ''}> Show edit handles</label>` : '')
+    + (geometryPop(kind) && !occIn3d(kind) ? `<label class="chk pophandles" title="The grips, gumballs and figures to drag or type on what is selected, in 3D and in plans; off, it is only looked at"><input type="checkbox" data-pop-handles${handlesOn() ? ' checked' : ''}> Show edit handles</label>` : '')
     + `<div class="popbody"${popMin ? ' hidden' : ''}>${rows.map((r) => (r.startsWith('<div') ? r : `<div>${r}</div>`)).join('')}</div>`;
   box.hidden = false;
   occScheduleMount(box);
@@ -1897,7 +2003,7 @@ function showInfoNow(found) {
 // Clicked, a field starts from the first zone's figure; Enter gives it to every zone selected, as one
 // undo step (each zone as if it were edited alone: a density typed is each zone's density, its people
 // following its own floor area), Esc leaves them as they were. A list picked is given at once.
-let multiZones = null, multiTwins = null, multiApplying = false, zoneOverride = null;
+let multiZones = null, multiTwins = null, multiApplying = false, zoneOverride = null, zoneLibShown = null;
 // the attributes that name a zone rather than a field (left out of a field's key)
 const MK_SKIP = new Set(['data-zone', 'data-zone-name', 'data-sched-zone', 'data-id', 'data-name', 'data-v', 'data-c', 'data-now', 'data-day', 'data-mk', 'data-first', 'data-cur']);
 const multiFields = (root) => [...root.querySelectorAll('input, select')].filter((el) => el.type !== 'hidden' && !el.closest('[data-sched-zone], .occsched, .schedbox'));
@@ -2103,7 +2209,7 @@ const popNum = (key, value, unit, tip, digits = 2, extra = '') => `<span class="
 function popContent(kind, item) {
   const rows = [];
   const deg = (x) => (x === null ? '' : `${Math.round(x)}°`);
-  if (kind === 'plane') return { title: esc(item.name), rows: planeRows(item) };
+  if (kind === 'plane') { const v = namedViews().find((x) => x.plane === item.id); return { title: esc(v ? v.name : item.name), rows: planeRows(item) }; }
   if (kind === 'viewair') return { title: `Air · ${esc(item.name)}`, rows: airRows(item, false) };
   let title;
   if (kind === 'surface') {
@@ -2211,6 +2317,7 @@ function gradientRows(which, field, shown) {
   const f = (v) => (v === null || v === undefined ? '' : String(+Number(v).toFixed(d)));
   const per = field === 'co2' ? 2 : field === 'speed' ? 0.002 : 0.05; // a value a pixel, dragged
   const used = shown?.range, data = shown?.data;
+  if (!data) p.awaitShown = true; // drawn before its cut has values: drawn again once it has (drawSlices)
   const pick = Object.entries(RAMPS).map(([k, r]) => `<button type="button" class="ramppick${k === now ? ' on' : ''}" data-ramp-pick="${k}" data-which="${which}"><i class="rampsw" style="background:${rampCss(k, flip)}"></i>${r.name}</button>`).join('');
   return [
     `<span class="popkv"><span class="tipped" title="The colours the values run through, low to high. Click the swatch to run them the other way.">Gradient</span><span class="popv"><details class="dd rampdd"><summary>${RAMPS[now].name}</summary><div class="ddmenu rampmenu">${pick}</div></details> <button type="button" class="rampsw flipsw" data-air-flip="${flipKey}" style="background:${rampCss(now, flip)}" title="Flip the gradient: ${flip ? 'low to high again' : 'high to low'}">⇄</button></span></span>`,
@@ -2234,36 +2341,49 @@ function planeRows(p) {
   const made = namedViews().filter((v) => v.plane === p.id), kindWord = p.kind === 'plan' ? 'plan' : 'section';
   const suggest = planeViewName(p);
   return [
-    ...made.map((v) => `<span class="popkv"><span class="tipped" title="A ${v.kind} view made from this plane, linked to it: moving either moves the other">View</span><button type="button" class="pbtn" data-plview-open="${v.id}" title="Show it">${esc(v.name)}</button></span>`),
+    // opened over its plan or section: back to the 3D view; in 3D: to its view
+    ...(popInPlan && made.length ? [`<div class="poprow"><button type="button" class="pbtn" data-plane-3d title="Show the 3D view, with this plane selected there">Go to 3D view</button></div>`]
+      : made.map((v) => `<div class="poprow"><button type="button" class="pbtn" data-plview-open="${v.id}" title="Show ${esc(v.name)}, the ${v.kind} view linked to this plane (moving either moves the other), with its settings over it">Go to ${v.kind} view</button>${made.length > 1 ? ` <span class="muted">${esc(v.name)}</span>` : ''}</div>`)),
     // a plane bound to a view already (one made from a plan's Cut in 3D, say) needs no view of its own
     ...(made.length ? [] : [`<div class="poprow"><input class="popname" data-plview-name placeholder="${esc(suggest)}" title="The view's name (Tab takes the suggestion)"><button type="button" class="pbtn" data-plview title="A ${kindWord} view of this cut, named and linked to this plane: show it from its name here, or pick it in a plan or section view">Create ${kindWord} view</button></div>`]),
-    `<label class="chk" title="Switch the plane's clipping off without removing it: the building, the air and the particles show whole; switch it on again to clip as before"><input type="checkbox" data-air="on"${p.off ? '' : ' checked'}> Clip on</label>`,
+    ...planeShowRows(p, popInPlan && made.length),
     ...airRows(p, true),
+  ];
+}
+// Whether a plane cuts the 3D view (Clip on; Clip in 3D, seen from its plan or section) and whether it
+// shows its data (its fill, cell arrows and particles), in 3D and in its views alike: apart, so its data
+// can show with the 3D view whole (seen through a wireframe or a see-through building).
+function planeShowRows(p, inView) {
+  return [
+    `<label class="chk" title="${inView ? 'Cut the 3D view here' : 'Cut the 3D view at this plane'}: what it removes is hidden. Not ticked, the 3D view is whole (the plane and its settings kept), and its data, if shown, is drawn inside the building."><input type="checkbox" data-air="on"${p.off ? '' : ' checked'}> ${inView ? 'Clip in 3D' : 'Clip on'}</label>`,
+    `<label class="chk" title="Its air (fill, cell arrows and particles) on the cut, in 3D and in its plan or section view alike, whether or not it clips the 3D view"><input type="checkbox" data-air="data"${p.dataOff ? '' : ' checked'}> Show data</label>`,
   ];
 }
 // The air on a cut (a clipping plane's, or a plan or section view's): its fill and its particles.
 // plane: a clipping plane (it may show the 3D particles beyond it).
 function airRows(p, plane) {
   const a = p.air, opt = (list, now) => list.map(([v, l]) => `<option value="${v}"${v === now ? ' selected' : ''}>${l}</option>`).join('');
-  const fields = [['', 'None'], ['temperature', 'Temperature'], ['speed', 'Speed'], ['co2', 'CO₂']];
+  const fields = [['', 'None'], ['temperature', 'Temperature'], ['speed', 'Speed'], ['co2', 'CO₂'], ['adaptive', 'Comfort: adaptive'], ['pmv', 'Comfort: PMV']];
   return [
-    `<span class="popkv"><span class="tipped" title="Fill the cut where it passes through rooms with the air's temperature, speed or CO2, at the opacity beside (drag it left or right, or type it). Point at the cut to read the values there, and its zone's averages.">Clip fill</span><span class="popv"><select class="popsel" data-air="field">${opt(fields, a.field)}</select>${a.field ? ` <input class="popnum short scrubnum" data-air="fillOpacity" data-min="5" data-max="100" value="${Math.round((a.fillOpacity ?? 0.82) * 100)}" title="Opacity: drag left or right, or type">%` : ''}</span></span>`,
-    ...(a.field ? [`<span class="popkv"><span class="tipped" title="Gradient: values blended between the centres of the room air's cells, so the fill is smooth and a point reads between cells. Cells: each cell filled with its own value, as the solver holds it, and a point reads its cell's value.">Show</span><span class="popv"><select class="popsel" data-air="display">${opt([['gradient', 'Gradient'], ['cells', 'Cells']], a.display || 'gradient')}</select></span></span>`] : []),
+    popSec('Fill', 'The cut filled with the air where it passes through rooms'),
+    `<span class="popkv"><span class="tipped" title="Fill the cut where it passes through rooms with the air's temperature, speed or CO2, at the opacity beside (drag it left or right, or type it). Point at the cut to read the values there, and its zone's averages.">Data</span><span class="popv"><select class="popsel" data-air="field">${opt(fields, a.field)}</select>${a.field ? ` <input class="popnum short scrubnum" data-air="fillOpacity" data-min="5" data-max="100" value="${Math.round((a.fillOpacity ?? 0.82) * 100)}" title="Opacity: drag left or right, or type">%` : ''}</span></span>`,
+    ...(a.field ? [`<span class="popkv"><span class="tipped" title="Gradient: values blended between the centres of the room air's cells, so the fill is smooth and a point reads between cells. Cells: each cell filled with its own value, as the solver holds it, and a point reads its cell's value.">Cells</span><span class="popv"><select class="popsel" data-air="display">${opt([['gradient', 'Gradient'], ['cells', 'Cells']], a.display || 'gradient')}</select></span></span>`] : []),
     ...(a.field ? gradientRows('fill', a.field, p.shown?.fill) : []),
     `<label class="chk" title="An arrow in each room-air cell the cut passes through, along the cell's own velocity as it lies in the cut (air crossing the cut is not drawn; point at a cell for all three parts). Lengths in proportion to speed: the fastest on all the cuts showing arrows is 0.9 of a cell."><input type="checkbox" data-air="arrows"${a.arrows ? ' checked' : ''}> Cell arrows</label>`,
-    popSec('Particle data', 'Particles moving with the air within this plane, trailing, as in a 2D section: its own, apart from the 3D particles'),
-    `<span class="popkv"><span class="tipped" title="Particles in this plane, coloured by the air's temperature, speed or CO2 where each is, or plain black, at the opacity beside (drag it left or right, or type it); None: no particles in it">Clip particles</span><span class="popv"><select class="popsel" data-air="color">${opt([['none', 'None'], ['temperature', 'Temperature'], ['speed', 'Speed'], ['co2', 'CO₂'], ['plain', 'Plain (black)']], a.particles ? a.color : 'none')}</select>${a.particles ? ` <input class="popnum short scrubnum" data-air="partOpacity" data-min="5" data-max="100" value="${Math.round((a.partOpacity ?? 1) * 100)}" title="Opacity: drag left or right, or type">%` : ''}</span></span>`,
+    popSec('Particles', 'Particles moving with the air within this plane, trailing, as in a 2D section: its own, apart from the 3D particles'),
+    `<span class="popkv"><span class="tipped" title="Particles in this plane, coloured by the air's temperature, speed or CO2 where each is, or plain black, at the opacity beside (drag it left or right, or type it); None: no particles in it">Data</span><span class="popv"><select class="popsel" data-air="color">${opt([['none', 'None'], ['temperature', 'Temperature'], ['speed', 'Speed'], ['co2', 'CO₂'], ['plain', 'Plain (black)']], a.particles ? a.color : 'none')}</select>${a.particles ? ` <input class="popnum short scrubnum" data-air="partOpacity" data-min="5" data-max="100" value="${Math.round((a.partOpacity ?? 1) * 100)}" title="Opacity: drag left or right, or type">%` : ''}</span></span>`,
     ...(a.particles && a.color !== 'plain' ? gradientRows('part', a.color, p.shown?.part) : []),
-    ...(a.particles ? [`<span class="popkv"><span class="tipped" title="How many particles in this plane: a share of all the particles' density (Layers ▸ Airflow particles), which with their speed is set there for every view alike">Density</span><span class="popv"><input type="range" data-air="density" min="0" max="1" step="0.05" value="${Math.min(1, a.density ?? 1)}"> <output>×${+Math.min(1, a.density ?? 1).toFixed(2)}</output></span></span>`] : []),
+    ...(a.particles ? [`<span class="popkv"><span class="tipped" title="How many particles in this plane: a share of all the particles' density (Display settings ▸ Airflow particles), which with their speed is set there for every view alike">Density</span><span class="popv"><input type="range" data-air="density" min="0" max="1" step="0.05" value="${Math.min(1, a.density ?? 1)}"> <output>×${+Math.min(1, a.density ?? 1).toFixed(2)}</output></span></span>`] : []),
     ...(plane ? [`<label class="chk" title="The 3D airflow particles seen through this cut: off, only the cut's own particles show there. Each plane decides for what is seen through it."><input type="checkbox" data-air="beyond"${a.beyond ? ' checked' : ''}> Show 3D particles beyond</label>`] : []),
-  ].map((r) => r.replace('Fill the cut where', plane ? 'Fill the cut where' : 'Fill the view\'s cut where').replace('>Clip fill<', plane ? '>Clip fill<' : '>Fill<').replace('>Clip particles<', plane ? '>Clip particles<' : '>Particles<'));
+  ].map((r) => r.replace('Fill the cut where', plane ? 'Fill the cut where' : 'Fill the view\'s cut where'));
 }
 // Its settings changed: the cut redrawn (density and speed as the slider moves).
 function onAir(e) {
   const t = e.target, key = t.dataset?.air, p = airTarget();
   if (!key || !p) return;
   const a = p.air;
-  if (key === 'on') { p.off = !t.checked; view.sections.changed(); drawSlices(true); showInfo(current()); legend(); return; }
+  if (key === 'on') { p.off = !t.checked; view.sections.changed(); drawSlices(true); showInfo(current()); legend(); try { ws.redraw(); } catch { /* before the views */ } return; }
+  if (key === 'data') { p.dataOff = !t.checked; view.sections.changed(); drawSlices(true); showInfo(current()); legend(); try { ws.redraw(); } catch { /* before the views */ } return; }
   if (key === 'particles') a.particles = t.checked;
   else if (/^(fill|part)(Lo|Hi)$/.test(key)) {
     // a range's end typed (or slid: as it moves, the cut alone redrawn): held there, the other end as shown
@@ -2299,7 +2419,8 @@ function onAir(e) {
 }
 $('info').addEventListener('input', onAir);
 // A plane's gradient picked or flipped, a range synced once to what the cut shows
-$('info').addEventListener('click', (e) => {
+$('info').addEventListener('click', (e) => onAirClick(e));
+function onAirClick(e) {
   const p = airTarget(), b = e.target.closest('[data-ramp-pick], [data-air-flip], [data-air-sync]');
   if (!b || !p) return;
   if (b.dataset.rampPick) p.air[`${b.dataset.which}Ramp`] = b.dataset.rampPick;
@@ -2309,7 +2430,7 @@ $('info').addEventListener('click', (e) => {
     if (sh?.data) p.air[b.dataset.airSync] = niceRange(sh.field, sh.data[0], sh.data[1]);
   }
   drawSlices(true); showInfo(current()); legend();
-});
+}
 // A gradient list opens over the pop-up, not inside its scrolling body
 document.addEventListener('toggle', (e) => {
   const d = e.target;
@@ -2322,7 +2443,8 @@ document.addEventListener('toggle', (e) => {
   m.style.top = up ? `${Math.round(r.top - 2 - Math.min(m.scrollHeight, above))}px` : `${Math.round(r.bottom + 2)}px`;
 }, true);
 // A figure dragged left or right (the fill's opacity): a percent for every 2 px; a click types it.
-$('info').addEventListener('pointerdown', (e) => {
+$('info').addEventListener('pointerdown', (e) => onScrub(e));
+function onScrub(e) {
   const t = e.target.closest('input.scrubnum');
   if (!t || e.button !== 0) return;
   // per: the value a pixel moves (half a percent by default); digits: as it is shown
@@ -2339,11 +2461,12 @@ $('info').addEventListener('pointerdown', (e) => {
   };
   const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); delete t.dataset.scrubbing; if (moved) t.dispatchEvent(new Event('change', { bubbles: true })); };
   addEventListener('pointermove', move); addEventListener('pointerup', up);
-});
+}
 $('info').addEventListener('click', (e) => {
-  const p = view.sections.selected, b = e.target.closest('[data-plview], [data-plview-open]');
+  const p = view.sections.selected, b = e.target.closest('[data-plview], [data-plview-open], [data-plane-3d]');
   if (!b || !p) return;
-  if (b.dataset.plviewOpen !== undefined) { ws.open(Number(b.dataset.plviewOpen)); return; }
+  if (b.dataset.plviewOpen !== undefined) { ws.openData(Number(b.dataset.plviewOpen)); return; }
+  if (b.hasAttribute('data-plane-3d')) { if (ws.show3d()) { drawnPick = null; popKey = null; popInPlan = false; showInfo(current()); } return; }
   const input = $('info').querySelector('[data-plview-name]'), name = input.value.trim() || input.placeholder;
   viewFromPlane(p, name);
 });
@@ -2555,10 +2678,12 @@ function zoneRows(z) {
     const d = z.people?.density?.value ?? null, A = z.floorArea.value, how = s.peopleMethod;
     const set = (m) => (how === m ? ' data-set="1"' : '');
     const tip = (what) => `${what}. Type any one of the three: the others follow from the zone's floor area (${fmt(A, 1)} m²). EnergyPlus is given the one typed; it is outlined.`;
+    // each figure dragged left or right, or typed (onScrub; set as it is let go)
+    const scrub = (html, per, digits, min = 0) => html.replace('class="popnum"', `class="popnum scrubnum" data-per="${per}" data-digits="${digits}" data-min="${min}"`).replace(/title="([^"]*)"/, 'title="$1: drag left or right, or type"');
     rows.push(
-      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Typical: the people on a full normal day (1.0 on the schedule)'))}">Number</span>${popNum('peopleCount', d == null ? null : d * A, 'people', 'Typical number of people', 1, set('People'))}</span>`,
-      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Typical people per square metre of floor'))}">Density</span>${popNum('peoplePerArea', d, 'people/m²', 'Typical people per square metre of floor', 4, set('People/Area'))}</span>`,
-      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Floor area per person, typically'))}">Area each</span>${popNum('areaPerPerson', d ? 1 / d : null, 'm²/person', 'Square metres of floor per person, typically', 2, set('Area/Person'))}</span>`);
+      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Typical: the people on a full normal day (1.0 on the schedule)'))}">Number</span>${scrub(popNum('peopleCount', d == null ? null : d * A, 'people', 'Typical number of people', 1, set('People')), 0.1, 1)}</span>`,
+      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Typical people per square metre of floor'))}">Density</span>${scrub(popNum('peoplePerArea', d, 'people/m²', 'Typical people per square metre of floor', 4, set('People/Area')), 0.0005, 4)}</span>`,
+      `<span class="popkv sub"><span class="tipped" title="${esc(tip('Floor area per person, typically'))}">Area each</span>${scrub(popNum('areaPerPerson', d ? 1 / d : null, 'm²/person', 'Square metres of floor per person, typically', 2, set('Area/Person')), 0.02, 2, 0.1)}</span>`);
   }
   // Max: the most people it may hold (2.0 on the schedule), from VBBL's occupant load or typed; not set: Typical
   if (z.people) {
@@ -2569,7 +2694,9 @@ function zoneRows(z) {
     // number kept; the one typed outlined); empty: not set, Typical's shown greyed
     const n = mx && Number.isFinite(mx.people) ? mx.people : null, by = n == null ? null : mx.by || 'people';
     const mTyp = (what) => `${what}. Type any one of the three: the others follow from the zone's floor area (${fmt(A, 1)} m²); empty: not set (Typical is the most, shown greyed). The one typed is outlined.`;
-    const mNum = (k, v, ph, unit, tip, digits) => `<span class="popv"><input class="popnum" data-zmaxn="${k}"${by === k ? ' data-set="1"' : ''} value="${v == null ? '' : +v.toFixed(digits)}" placeholder="${ph == null || !Number.isFinite(ph) ? '' : +ph.toFixed(digits)}" title="${esc(tip)}"> ${unit}</span>`;
+    // (dragged left or right, or typed: onScrub; empty, the drag starts from Typical's)
+    const per = { people: [0.1, 0], density: [0.0005, 0], area: [0.02, 0.1] };
+    const mNum = (k, v, ph, unit, tip, digits) => `<span class="popv"><input class="popnum scrubnum" data-zmaxn="${k}" data-per="${per[k][0]}" data-digits="${digits}" data-min="${per[k][1]}"${by === k ? ' data-set="1"' : ''} value="${v == null ? '' : +v.toFixed(digits)}" placeholder="${ph == null || !Number.isFinite(ph) ? '' : +ph.toFixed(digits)}" title="${esc(tip)}: drag left or right, or type"> ${unit}</span>`;
     const under = mx && tp != null && n != null && tp > n ? ' <span class="warn" title="Typical is more than Max: Max is used">under Typical</span>' : '';
     rows.push(
       `<span class="popkv"><span class="tipped" title="${esc(mTip)}">Max</span><select class="popsel" data-zmax title="${esc(mTip)}"><option value="none"${mx ? '' : ' selected'}>Not set (Typical)</option><option value="custom"${mx?.src === 'custom' ? ' selected' : ''}>Custom</option>${vb}</select></span>`,
@@ -2598,6 +2725,8 @@ function zoneRows(z) {
     }
     const protos = [...byB].map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((p) => `<option value="${esc(`proto|${p.set}|${p.building}|${p.name}`)}">${esc(`${p.name}${prototypeNote(p) ? ` (${prototypeNote(p)})` : ''}`)}</option>`).join('')}</optgroup>`).join('');
     const out = [`<select class="popsel wide" data-zset="${key}" title="${esc(`${tip}. Below this model's own: the schedules of DOE's model buildings - the ASHRAE 90.1-2019 prototypes and the 2004 commercial reference buildings (from EnergyPlus's example files) - brought into the model as templates when chosen.`)}"><optgroup label="This model">${opts}</optgroup>${protos}</select>`];
+    // the editor open: Duplicate and New beside the list (schededit.js puts them there)
+    if (schedOpen === kind) out[0] = `<div class="poprow schedtop">${out[0]}<span class="schedbtns"></span></div>`;
     out.push(schedBox(kind));
     return out;
   };
@@ -2870,26 +2999,74 @@ function roomButton(zone) {
   return [`<button class="quiet" data-act="room" data-zone="${esc(zone)}" data-open="${anyOpen ? 0 : 1}">${anyOpen ? 'Close' : 'Open'} the windows of ${esc(zone)}</button>`];
 }
 
-function legend() {
-  const chip = (color, label, title = '') => `<span${title ? ` title="${esc(title)}"` : ''}><i style="background:${color}"></i>${esc(label)}</span>`;
+// The legends' parts: a colour's chip, and a bar of data to point at (bandPick): which bar it is
+// (surf: Colour by's data; fill: a cut's fill; part: particles), its data, range, direction, unit and
+// figures.
+const lgChip = (color, label, title = '') => `<span${title ? ` title="${esc(title)}"` : ''}><i style="background:${color}"></i>${esc(label)}</span>`;
+const hexes = (colors) => colors.map((c) => '#' + c.getHexString()).join(',');
+const bandBar = (kind, colors, field, range, flip, unit, digits) => `<i class="lgramp" data-band="${kind}|${field}|${range[0]}|${range[1]}|${flip ? 1 : 0}|${esc(unit)}|${digits}" title="${esc(BAND_TIPS[kind])}" style="background:linear-gradient(90deg,${hexes(colors)});width:${LEGEND_BAR}px"></i>`;
+const AIR_UNIT = { temperature: '°C', speed: 'm/s', co2: 'ppm', adaptive: 'K', pmv: '' }, AIR_WORD = { temperature: 'temperature', speed: 'speed', co2: 'CO₂', adaptive: 'adaptive comfort', pmv: 'PMV' };
+const airFigure = (k, v) => (k === 'speed' ? +v.toPrecision(2) : k === 'co2' ? Math.round(v) : fmt(v, 1));
+// a cut's fill or particles (kind), or the 3D particles, by their gradient over their range
+function cutKey(sh, who, kind) {
+  const stops = [0, 0.25, 0.5, 0.75, 1].map((x) => rampAt(sh.ramp, sh.flip ? 1 - x : x));
+  const how = sh.how || 'over the range set in its pop-up';
+  const cap = sh.cap?.on ? (c) => `<i class="capkey" style="background:${c}"></i>` : () => '';
+  const air = sh.field === 'adaptive' ? 'K from the adaptive model\'s comfort temperature (Display settings ▸ People ▸ Comfort)' : sh.field === 'pmv' ? 'PMV, standing, with the clothing set in Display settings ▸ People ▸ Comfort' : `air ${AIR_WORD[sh.field]}`;
+  return `<span title="${who}: ${air}, ${how}${sh.field === 'speed' ? ', on a log scale' : ''}${sh.cap?.on ? '; below and above the range in the colours at its ends' : ''}">${cap(sh.cap?.lo)}${bandBar(kind, stops, sh.field, sh.range, sh.flip, AIR_UNIT[sh.field], sh.field === 'co2' ? 0 : sh.field === 'speed' ? 3 : 1)}${cap(sh.cap?.hi)}${who}: ${AIR_WORD[sh.field]} ${airFigure(sh.field, sh.range[0])} … ${airFigure(sh.field, sh.range[1])} ${AIR_UNIT[sh.field]}</span>`;
+}
+// a clipping plane's keys: its fill and its particles
+function planeKeys(q, fillWho, partWho) {
   const items = [];
-  const ramp = (colors, w = 36) => `<i style="background:linear-gradient(90deg,${colors.map((c) => '#' + c.getHexString()).join(',')});width:${w}px"></i>`;
-  if ($('color-by').value === 'pressure') {
-    items.push(`<span title="Pressure difference across each surface in the hour solved, inside minus outside at the surface's height. Blue: outside pressure is higher, so air is pushed into the room through any opening or leak; red: pushed out. Square-root scale, so small differences still show.">${ramp([pressureColor(-pressureRange, pressureRange), pressureColor(0, pressureRange), pressureColor(pressureRange, pressureRange)], 48)}Pushed in ${pressureRange} Pa … pushed out ${pressureRange} Pa</span>`);
-    items.push(chip(NO_PRESSURE, 'No airflow across it', 'Surfaces on the ground or between parts of the same zone carry no flow in the network.'));
-  } else if ($('color-by').value === 'co2') {
-    if (airflow) {
-      const [lo, mid, hi] = CO2_SCALE;
-      items.push(`<span title="${esc(CO2_HELP)} Each zone's surfaces take its colour.">${ramp([co2Color(lo), co2Color(mid), co2Color(hi)], 48)}CO₂ ${lo} … ${mid} … ${hi}+ ppm</span>`);
-    } else items.push('<span class="muted">CO₂ needs the airflow on</span>');
-  } else if ($('color-by').value === 'people') {
-    const top = peopleTop();
-    items.push(`<span title="People per square metre of floor in each zone this hour: its peak density times its occupancy schedule's fraction now. Pale: nobody there.">${ramp([peopleColor(0, top), peopleColor(top / 2, top), peopleColor(top, top)], 48)}Occupancy 0 … ${fmt(top, 2)} people/m² this hour</span>`);
-  } else if ($('color-by').value === 'zone') {
-    Object.keys(model.zones).forEach((z, i) => items.push(chip(`#${zoneColor(i).getHexString()}`, z)));
-  } else if ($('color-by').value !== 'white') {
-    const types = new Set(Object.values(model.surfaces).map((s) => s.csType));
-    for (const [t, c] of Object.entries(TYPE_COLORS)) if (types.has(t)) items.push(chip(c, t));
+  if (q.shown?.fill) items.push(cutKey(q.shown.fill, fillWho, 'fill'));
+  if (q.shown?.part) items.push(cutKey(q.shown.part, partWho, 'part'));
+  else if (q.air.particles && q.air.color === 'plain') items.push(lgChip('#000000', `${partWho}: plain`));
+  return items;
+}
+// A plan or section view's own legend: the keys of the plane linked to it, as it draws its air.
+const viewKeys = (q) => (q && !q.dataOff && slices.visible ? planeKeys(q, 'Air', 'Particles').join('') : '');
+// a category's figures, shown beside its name on its legend
+function categoryNote(mode, c) {
+  if (mode === 'assembly') { const k = model.constructions[c]; return k ? (k.glazing ? `${k.layers.length} layer${k.layers.length > 1 ? 's' : ''}, glazing` : `R ${fmt(k.R, 2)} m²K/W · ${fmt((k.C || 0) / 1000, 0)} kJ/m²K stored`) : ''; }
+  if (mode === 'material') return `${fmt((view.materialCapacity().get(c) || 0) / 1000, 0)} kJ/m³K`;
+  return '';
+}
+
+function legend() {
+  const chip = lgChip;
+  const items = [];
+  const cbMode = $('color-by').value, cb = CB[cbMode];
+  if (cb && CATEGORICAL.has(cbMode)) {
+    // the categories in their order along the gradient, a segment each: pointed at, its name (with an
+    // assembly's R and heat stored, a face material's heat stored per m3), and only its faces coloured
+    const head = { type: ['Surface type', 'Each surface type its own colour, spread along the gradient'], zone: ['Zone', 'Each zone its own colour: the side of a surface within a zone takes that zone\'s'],
+      assembly: ['Assembly', 'Each assembly its own colour, by name; each side of a surface between two zones shows the assembly of the zone it faces'],
+      material: ['Face material', 'The material at each face: the outside layer on the side a surface faces out, the inside layer within its zone. Ordered by the heat it stores per m³, least to most, so the gradient\'s far end is the heaviest: exposed thermal mass'] }[cbMode];
+    const cats = view.categories || [], n = cats.length;
+    if (n) {
+      const segs = cats.map((c, i) => `#${view.categoryColor(i).getHexString()} ${(100 * i / n).toFixed(3)}% ${(100 * (i + 1) / n).toFixed(3)}%`).join(',');
+      const w = Math.min(LEGEND_BAR * 2, Math.max(LEGEND_BAR, n * 12));
+      items.push(`<span title="${esc(head[1])}">${head[0]}<i class="lgramp lgcat" data-band="cat|${cbMode}|${n}" title="${esc(BAND_TIPS.cat)}" style="background:linear-gradient(90deg,${segs});width:${w}px"></i>${n}</span>`);
+    }
+  } else if (cb) {
+    const unit = cb.unit, f = (v) => fmt(v, cb.digits);
+    const stops = [0, 0.25, 0.5, 0.75, 1].map((x) => rampAt(cb.ramp, cb.flip ? 1 - x : x)), capI = cb.cap?.on ? (c) => `<i class="capkey" style="background:${c}"></i>` : () => '';
+    const what = {
+      pressure: ['Pressure', 'Pressure difference across each surface in the hour solved, inside minus outside at its height, each side seen from the zone it faces. Low end: outside pressure is higher, so air is pushed into the room through any opening or leak; high end: pushed out. Square-root scale either side of 0, so small differences still show.'],
+      co2: ['CO₂', `${CO2_HELP} Each zone's surfaces take its colour, on the side within it.`],
+      people: ['Occupancy', 'People per square metre of floor in each zone this hour: its peak density times its occupancy schedule\'s fraction now, on the side of each surface within it.'],
+      surftemp: ['Surface', 'Each face of every surface and window at its own temperature this hour, as EnergyPlus works it out: the side a surface faces (out of its zone, or into the next zone) at its outside face\'s, the side within its zone at its inside face\'s; walls drawn thick, their edges at the mean of the two.'],
+    }[cbMode];
+    const values = view.shownValues().length;
+    if (cbMode === 'co2' && !airflow) items.push('<span class="muted">CO₂ needs the airflow on</span>');
+    else if (cbMode === 'surftemp' && !values) items.push('<span class="muted" title="Surface temperatures come from the tool\'s own EnergyPlus runs (Run EnergyPlus), not from a results file read in">Surface temperature needs an EnergyPlus run</span>');
+    else if (cb.range) items.push(`<span title="${esc(what[1])}${cb.cap?.on ? ' Below and above the range in the colours at its ends.' : ''}">${capI(cb.cap?.lo)}${bandBar('surf', stops, FIELD_OF[cbMode], cb.range, cb.flip, unit, cb.digits)}${capI(cb.cap?.hi)}${what[0]} ${f(cb.range[0])} … ${f(cb.range[1])} ${unit}</span>`);
+    if (cbMode === 'pressure') items.push(chip(NO_PRESSURE, 'No airflow across it', 'Surfaces on the ground or between parts of the same zone carry no flow in the network.'));
+    if (cbMode === 'surftemp' && values) {
+      const st = view.surfTemps, outside = Object.keys(st?.out || {}).length;
+      const gap = [...Object.keys(model.surfaces), ...Object.keys(model.windows)].some((n) => st?.in[n] == null || st?.out[n] == null);
+      if (gap) items.push(chip(NO_PRESSURE, outside ? 'No result' : 'Outside faces: no result', outside ? 'Not in the run loaded: surfaces EnergyPlus reported nothing for (added since it ran, say).' : 'The run loaded has inside faces only: Run EnergyPlus again for the outside faces.'));
+    }
   }
   // (only colour scales here: the wind rose's speeds show on pointing at it, windTip)
   if (sky.shown && sky.layers.dots && weather) {
@@ -2898,37 +3075,465 @@ function legend() {
     for (const b of VENT_BANDS) items.push(chip(b.color, names[b.key][0], names[b.key][1]));
   }
   // The cuts: each plane's fill and its particles, by their gradient over their range.
-  const shownPlanes = slices.visible ? view.sections.planes.filter((q) => q.shown && !q.off) : [];
-  const UNIT = { temperature: '°C', speed: 'm/s', co2: 'ppm' }, WORD = { temperature: 'temperature', speed: 'speed', co2: 'CO₂' };
-  const figure = (k, v) => (k === 'speed' ? +v.toPrecision(2) : k === 'co2' ? Math.round(v) : fmt(v, 1));
-  const cutKey = (sh, who) => {
-    const stops = [0, 0.25, 0.5, 0.75, 1].map((x) => rampAt(sh.ramp, sh.flip ? 1 - x : x));
-    const how = sh.how || 'over the range set in its pop-up';
-    const cap = sh.cap?.on ? (c) => `<i class="capkey" style="background:${c}"></i>` : () => '';
-    return `<span title="${who}: air ${WORD[sh.field]}, ${how}${sh.field === 'speed' ? ', on a log scale' : ''}${sh.cap?.on ? '; below and above the range in the colours at its ends' : ''}">${cap(sh.cap?.lo)}${ramp(stops, 48)}${cap(sh.cap?.hi)}${who}: ${WORD[sh.field]} ${figure(sh.field, sh.range[0])} … ${figure(sh.field, sh.range[1])} ${UNIT[sh.field]}</span>`;
-  };
+  const shownPlanes = slices.visible ? view.sections.planes.filter((q) => q.shown && !q.dataOff) : [];
   for (const q of shownPlanes) {
     const who = shownPlanes.length > 1 ? q.name : 'Cut';
-    if (q.shown.fill) items.push(cutKey(q.shown.fill, who));
-    if (q.shown.part) items.push(cutKey(q.shown.part, `${who} particles`));
-    else if (q.air.particles && q.air.color === 'plain') items.push(chip('#000000', `${who} particles: plain`));
+    items.push(...planeKeys(q, who, `${who} particles`));
   }
-  // Particles: the 3D ones and those in the cuts, each by its own colour setting; one entry when they agree.
-  const particleKey = (mode, who) => {
-    if (mode === 'speed') {
-      const stops = [0, 0.25, 0.5, 0.75, 1].map((x) => speedColor(SPEED_RANGE[0] * (SPEED_RANGE[1] / SPEED_RANGE[0]) ** x));
-      return `<span title="${who} colour: air speed, on a log scale (each step ten times faster)">${ramp(stops, 48)}${who}: speed ${SPEED_RANGE[0]} … ${SPEED_RANGE[1]} m/s</span>`;
-    }
-    if (mode === 'co2') return `<span title="${who} colour: the CO2 of the air they carry; amber from 1000 ppm, where rooms feel stuffy">${ramp(CO2_SCALE.map((c) => co2Color(c)), 48)}${who}: CO₂ ${CO2_SCALE[0]} … ${CO2_SCALE[2]}+ ppm</span>`;
-    if (mode === 'none') return chip('#000000', `${who}: black`);
-    return `<span title="${who} colour: the temperature of the air they carry">${ramp([temperatureColor(14), temperatureColor(22), temperatureColor(30)])}${who}: 14–30 °C</span>`;
-  };
-  if ($('show-air').checked && air.gradient) items.push(cutKey({ field: $('air-color').value, ...air.gradient, how: 'over the range set in Layers' }, 'Particles'));
+  // the people's comfort (Display settings ▸ People ▸ Comfort)
+  if (COMFORT.people) items.push(comfortKey(COMFORT.model, COMFORT.g[COMFORT.model], [...comfortVals.values()]));
+  // the 3D particles, by their own colour setting (Layers)
+  if ($('show-air').checked && air.gradient) items.push(cutKey({ field: $('air-color').value, ...air.gradient, how: 'over the range set in Display settings' }, 'Particles', 'part'));
   if (view.problems.length) items.push(chip(PROBLEM, 'Geometry fault', 'A surface a model check finds standing wrong: facing the wrong way, not closing its zone, out of line with its partner. Red on both sides; its arrow points the way EnergyPlus takes as its outside, from the order of its corner points. The checks are listed under Model details.'));
   $('legend').innerHTML = items.join('');
+  try { ws.keys(); } catch { /* before the views are made */ }
+  bandMark(); // a band pointed at keeps its place on the bar drawn again
 }
 
-$('color-by').addEventListener('change', (e) => { view.setColorBy(e.target.value); legend(); });
+// Pointing at a legend's bar (under the 3D view, or a plan's or section's) picks what to show alone.
+// A data bar: a band of values about the pointer, its value shown on the bar; only what has values in
+// the band keeps its colour, fading towards the band's edges. A surface or fill bar: the faces where
+// Colour by shows the same data (the rest white) and the cuts' fills of it (in 3D and in the plan and
+// section views: the other cells left empty), with the particles hidden; a particles bar: only the
+// particles of its data in the band, with the fills hidden. The band: BAND.w of the bar either side, its
+// outer BAND.f feathered; the wheel widens or narrows it, Shift+wheel softens or sharpens it.
+// A category's bar: a segment each; pointed at, its name, and only its faces coloured (no feathering).
+const LEGEND_BAR = 140; // px
+const BAND = { w: 0.05, f: 0.5 };
+const BAND_HOW = ' Scroll to widen or narrow the band of values; Shift+scroll to soften or sharpen its edges.';
+const BAND_TIPS = {
+  surf: `Point at a value: only the faces with it keep their colour, and the cuts' fills of the same data only the cells with it (in 3D, plans and sections); the particles hide meanwhile.${BAND_HOW}`,
+  fill: `Point at a value: only the cells with it are filled (in 3D, plans and sections), and only the faces with it keep their colour where the display mode shows the same data; the particles hide meanwhile.${BAND_HOW}`,
+  part: `Point at a value: only the particles carrying it show (in 3D, plans and sections); the fills hide meanwhile.${BAND_HOW}`,
+  cat: 'Point at one: its name, and only its faces keep their colour.',
+  people: `Point at a value: only the people at it keep their colour, and the cuts' fills of the same comfort only the cells with it; the particles hide meanwhile.${BAND_HOW}`,
+};
+let bandAt = null; // { key: the bar's data-band, x: 0 to 1 along it, box: the legend it is in }
+let bandFrame = 0;
+const catAt = (x, n) => Math.min(n - 1, Math.max(0, Math.floor(x * n)));
+// what is pointed at: { on: 'fill' | 'part', field, band } or { on: 'cat', mode, cat }, or null
+function bandNow() {
+  if (!bandAt) return null;
+  const p = bandAt.key.split('|');
+  if (p[0] === 'cat') { const c = view.categories?.[catAt(bandAt.x, Number(p[2]))]; return c === undefined ? null : { on: 'cat', mode: p[1], cat: c }; }
+  return { on: p[0] === 'part' ? 'part' : 'fill', field: p[1], band: bandOf(p[1], bandAt.x, BAND.w, BAND.f, Number(p[2]), Number(p[3]), p[4] === '1') };
+}
+function bandPick() {
+  bandFrame = 0;
+  const band = bandNow();
+  view.setBand(band);
+  slices.setBand(band);
+  air.band = band;
+  if (comfortVals.size) comfortTint(); // (people pointed at, or no longer)
+  if (!air.playing) view.render();
+  bandMark();
+}
+const bandSoon = () => { if (!bandFrame) bandFrame = requestAnimationFrame(bandPick); };
+const bandEl = () => (bandAt?.box?.isConnected ? [...bandAt.box.querySelectorAll('.lgramp')].find((x) => x.dataset.band === bandAt.key) : null);
+// the marker on the bar: a line at the value, its figure above, and the band's extent (its feathered
+// ends paler); on a category's bar, its segment and its name
+function bandMark() {
+  let m = $('band-mark');
+  const el = bandEl();
+  if (!el) { if (m) m.hidden = true; if (bandAt) { bandAt = null; bandSoon(); } return; }
+  if (!m) { m = document.createElement('div'); m.id = 'band-mark'; m.innerHTML = '<i class="bw"></i><i class="bl"></i><b></b>'; document.body.append(m); }
+  const r = el.getBoundingClientRect(), p = bandAt.key.split('|');
+  if (!(r.width > 0)) { m.hidden = true; return; }
+  Object.assign(m.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+  m.hidden = false;
+  const bw = m.querySelector('.bw'), bl = m.querySelector('.bl'), b = m.querySelector('b');
+  if (p[0] === 'cat') {
+    const n = Number(p[2]), i = catAt(bandAt.x, n), c = view.categories?.[i] ?? '', note = categoryNote(p[1], c), seg = r.width / n;
+    Object.assign(bw.style, { left: `${i * seg}px`, width: `${seg}px`, background: 'rgba(24,33,31,.28)' });
+    bl.style.left = `${(i + 0.5) * seg}px`;
+    b.textContent = note ? `${c} · ${note}` : c;
+    b.style.left = `${(i + 0.5) * seg}px`;
+    return;
+  }
+  const [, field, lo, hi, flip, unit, digits] = p, x = bandAt.x, v = bandOf(field, x, 0, 0, Number(lo), Number(hi), flip === '1')[0];
+  const w = BAND.w * r.width, core = w * (1 - BAND.f);
+  Object.assign(bw.style, { left: `${x * r.width - w}px`, width: `${2 * w}px`, background: `linear-gradient(90deg, rgba(24,33,31,0) 0, rgba(24,33,31,.28) ${w - core}px, rgba(24,33,31,.28) ${w + core}px, rgba(24,33,31,0) 100%)` });
+  bl.style.left = `${x * r.width}px`;
+  b.textContent = `${Number(v).toFixed(Number(digits))} ${unit}`;
+  b.style.left = `${x * r.width}px`;
+}
+// (on the whole page: the plan and section views' legends are drawn by the workspace)
+const bandOff = () => { if (bandAt) { bandAt = null; bandSoon(); } };
+document.addEventListener('pointermove', (e) => {
+  const el = e.target.closest?.('.legend .lgramp');
+  if (!el) { bandOff(); return; }
+  const r = el.getBoundingClientRect();
+  if (!(r.width > 0)) return; // (a legend not shown)
+  bandAt = { key: el.dataset.band, x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), box: el.closest('.legend') };
+  bandSoon();
+});
+document.documentElement.addEventListener('pointerleave', bandOff);
+document.addEventListener('wheel', (e) => {
+  const el = e.target.closest?.('.legend .lgramp');
+  if (!el || el.classList.contains('lgcat')) return;
+  e.preventDefault();
+  const up = (e.deltaY || e.deltaX) < 0;
+  if (e.shiftKey) BAND.f = Math.min(1, Math.max(0, BAND.f + (up ? 0.1 : -0.1)));
+  else BAND.w = Math.min(0.5, Math.max(0.005, BAND.w * (up ? 1.25 : 0.8)));
+  bandSoon();
+}, { passive: false });
+
+// ----- comfort (src/model/comfort.js): on the people, and as a cut's data -----
+// The adaptive model (ASHRAE 55) by default, or PMV; PMV's clothing an ensemble of ASHRAE 55's
+// (Addendum h) or EnergyPlus's dynamic model, the chair seated people sit on; each model's gradient.
+const COMFORT = {
+  people: false, model: 'adaptive', clothing: 'dynamic', chair: 'none',
+  g: { adaptive: { ramp: 'coolwarm', range: [-5, 5], unit: 'K', digits: 1 }, pmv: { ramp: 'coolwarm', range: [-3, 3], unit: '', digits: 1 },
+    // head to ankle: % dissatisfied, 5 % its limit; above it (failing) in the cap's colour
+    vgrad: { ramp: 'traffic', range: [0, 5], unit: '%', digits: 1, cap: { ...CAP_DEFAULT, on: true } } },
+};
+const COMFORT_WORD = { adaptive: 'Adaptive', pmv: 'PMV', vgrad: 'Head to ankle' };
+const DEFAULT_WATTS = 120; // W per person where a zone's activity is not known (about 1.15 met)
+let comfortCache = null;
+// The hour's conditions for comfort: the prevailing mean outdoor temperature (30 days, from the weather
+// file), the outdoor air at 6 am (the dynamic clothing model), and each zone's mean radiant temperature
+// (EnergyPlus's where the results have it, else its inside faces' by area, else its air's), water
+// vapour pressure (its humidity in the results) and metabolic rate (its activity now).
+function comfortNow() {
+  if (!model || !airflow) return null;
+  const day = Number($('day').value), H = airflow.H ?? airflow.hourAt + 0.5;
+  const key = `${day}|${H}|${!!results}|${airflow.hourAt}|${weather?.fileName}`;
+  if (comfortCache?.key === key && comfortCache.airflow === airflow) return comfortCache;
+  const temps = weather ? weather.hours.map((h) => h.t) : null;
+  const tpma = temps ? prevailingMean(temps, day) : null, t6 = temps ? temps[hourIndex(day, 6)] : Number($('t-out').value);
+  const rm = radiantMeans(model, airflow.conditions.surfaceT || {}), P = airflow.outdoor?.pressure ?? 101325, zones = {};
+  for (const z of Object.keys(model.zones)) {
+    const r = results ? zoneAtTime(results, z, H, P) : null, ta = airflow.conditions.zones?.[z]?.t ?? r?.t ?? 20;
+    const tr = r?.mrt ?? rm[z] ?? ta, w = r?.w ?? null;
+    const watts = occActNow(z) ?? DEFAULT_WATTS;
+    zones[z] = { tr, from: r?.mrt != null ? 'EnergyPlus' : rm[z] != null ? 'its surfaces' : 'its air', pa: w != null ? (P * w) / (0.621945 + w) : null, met: metOf(watts) };
+  }
+  comfortCache = { key, airflow, tpma, t6, zones };
+  return comfortCache;
+}
+// The clothing's clo before a chair and movement: the ensemble picked, or the dynamic model's today.
+const comfortClo = (c) => (COMFORT.clothing === 'dynamic' ? cloDynamic(c.t6) : ENSEMBLES[Number(COMFORT.clothing)]?.[1] ?? 0.61);
+// Comfort at air temperature ta (degC) and speed vel (m/s) in a zone: the adaptive model's K from its
+// comfort temperature (comfort.js adaptive), or PMV; null where unknown (no zone, no weather file).
+function comfortValue(kind, ta, vel, zone, seated = false) {
+  const c = comfortNow(), z = c?.zones[zone];
+  if (!z || !Number.isFinite(ta)) return null;
+  if (kind === 'adaptive') return c.tpma == null ? null : adaptive(operative(ta, z.tr), c.tpma, vel).dev;
+  return pmvPpd({ ta, tr: z.tr, vel, pa: z.pa, met: z.met, clo: cloOf(comfortClo(c), { seated, chair: COMFORT.chair, met: z.met }) }).pmv;
+}
+// The same, in words, for the probes.
+function comfortText(kind, ta, vel, zone, seated = false) {
+  const c = comfortNow(), z = c?.zones[zone];
+  if (!z || !Number.isFinite(ta)) return '';
+  const to = operative(ta, z.tr), rad = `radiant ${fmt(z.tr, 1)} °C (${z.from})`;
+  if (kind === 'adaptive') {
+    if (c.tpma == null) return 'Adaptive comfort needs a weather file';
+    const a = adaptive(to, c.tpma, vel), sgn = a.dev > 0 ? '+' : '';
+    return `${sgn}${fmt(a.dev, 1)} K from ${fmt(a.tcomf, 1)} °C (${a.ok90 ? 'within 90 %' : a.ok80 ? 'within 80 %' : 'outside 80 %'} acceptable${a.applies ? '' : `; prevailing ${fmt(c.tpma, 1)} °C is outside the model's 10 to 33.5 °C`}) · operative ${fmt(to, 1)} °C, ${rad}`;
+  }
+  const clo = cloOf(comfortClo(c), { seated, chair: COMFORT.chair, met: z.met }), r = pmvPpd({ ta, tr: z.tr, vel, pa: z.pa, met: z.met, clo });
+  return `PMV ${r.pmv > 0 ? '+' : ''}${fmt(r.pmv, 2)} · PPD ${fmt(r.ppd, 0)} % · ${fmt(z.met, 1)} met, ${fmt(clo, 2)} clo, ${rad}`;
+}
+
+// The people present, each at their comfort: the air's temperature and speed averaged over ASHRAE 55's
+// heights for seated or standing, in the zone they are in, by each model (adaptive, PMV, and head to
+// ankle where it can be assessed); coloured on a model's gradient, in 3D (Display settings ▸ People ▸ Comfort) and in each
+// plan by its own settings (its Layers). Worked out again as the air changes.
+let comfortVals = new Map(), comfortTimer = 0, comfortVer = 0; // place key -> { adaptive, pmv, vgrad, ... }
+// Head to ankle (ASHRAE 55-2023 5.3.5.4): assessed only where the air is known at all three heights and
+// moves no faster than 0.1 m/s on average (above it, elevated air speed, the standard waives it); the
+// whole body's sensation, PMV with the air of the two upper heights.
+const VGRAD_STILL = 0.1;
+function comfortPeople() {
+  comfortTimer = 0;
+  const vals = new Map(), s = comfortWanted() && occPresent?.size ? roomAirSample() : null;
+  if (s) {
+    for (const p of occPlacesNow()) {
+      if (!occPresent.has(p.key)) continue;
+      const H = HEIGHTS[p.seated ? 'seated' : 'standing'], at = [];
+      let zone = null;
+      for (const h of H) {
+        const z = p.z + h;
+        if (!s.inside(p.x, p.y, z)) { at.push(null); continue; }
+        at.push({ t: s.temperature(p.x, p.y, z), v: Math.hypot(...s.velocity(p.x, p.y, z)) });
+        zone ??= s.zoneName(p.x, p.y, z);
+      }
+      const ok = at.filter(Boolean), n = ok.length;
+      if (!n) continue;
+      const t = ok.reduce((x, q) => x + q.t, 0) / n, v = ok.reduce((x, q) => x + q.v, 0) / n;
+      const e = { t, v, zone, seated: p.seated, level: occFind(p.name)?.level ?? null, adaptive: comfortValue('adaptive', t, v, zone, p.seated), pmv: comfortValue('pmv', t, v, zone, p.seated), vgrad: null, vg: null };
+      if (n === 3 && v <= VGRAD_STILL) {
+        const ts = comfortValue('pmv', (at[1].t + at[2].t) / 2, (at[1].v + at[2].v) / 2, zone, p.seated);
+        if (ts !== null) { e.vg = { ...verticalGradient(at[0].t, at[2].t, H[2], ts), ts }; e.vgrad = e.vg.ppd; }
+      }
+      if (e.adaptive !== null || e.pmv !== null) vals.set(p.key, e);
+    }
+  }
+  comfortVals = vals;
+  comfortVer++;
+  for (const b of document.querySelectorAll('[data-cf-sync]')) b.disabled = !vals.size; // (Sync: once there are values)
+  comfortTint();
+  legend();
+}
+const comfortSoon = () => { if (!comfortTimer) comfortTimer = setTimeout(comfortPeople, 400); };
+// Wanted: in 3D, or in a plan with its own comfort on.
+const planCf = (v) => v?.layers?.cf ?? null;
+function comfortWanted() {
+  if (COMFORT.people) return true;
+  try { return namedViews().some((v) => planCf(v)?.on); } catch { return false; }
+}
+// a model's colours for the people with a value in it (64 steps along the range, so few materials;
+// a band picked on a legend: white but those in it)
+function comfortColours(model, g, band = bandNow(), keep = () => true) {
+  const col = new THREE.Color(), out = new Map(), [lo, hi] = g.range;
+  const on = band?.on === 'fill' && band.field === model ? band.band : null;
+  for (const [k, e] of comfortVals) {
+    const val = e[model];
+    if (val == null || !keep(e)) continue;
+    const q = val < lo || val > hi ? val : lo + (Math.round(((val - lo) / (hi - lo || 1)) * 64) / 64) * (hi - lo);
+    colourOf(g, 'linear', q, col);
+    if (on) col.lerpColors(new THREE.Color('#FFFFFF'), col.clone(), Math.round(bandWeight(on, val) * 8) / 8);
+    out.set(k, `#${col.getHexString()}`);
+  }
+  return out;
+}
+let comfortHex = new Map();
+function comfortTint() {
+  const out = COMFORT.people ? comfortColours(COMFORT.model, COMFORT.g[COMFORT.model]) : new Map();
+  const was = [...comfortHex].join();
+  comfortHex = out;
+  occView.retint();
+  let plans = false;
+  try { plans = namedViews().some((v) => planCf(v)?.on); } catch { /* before the views */ }
+  if ([...out].join() !== was || plans) try { ws.selection(); } catch { /* before the views */ } // the plans' people too
+}
+occView.tintOf = (key) => comfortHex.get(key) ?? null;
+// a plan's people in its own comfort colours (null: its comfort is off), kept until they change
+const planHexCache = new Map();
+function planComfortHex(v) {
+  const cf = planCf(v);
+  if (!cf?.on) return null;
+  const g = cf.g[cf.model], band = bandNow(), key = `${comfortVer}|${cf.model}|${JSON.stringify(g)}|${band ? JSON.stringify(band) : ''}`;
+  let c = planHexCache.get(v.id);
+  if (c?.key !== key) planHexCache.set(v.id, (c = { key, hex: comfortColours(cf.model, g, band, (e) => e.level === v.level) }));
+  return c.hex;
+}
+// How uncomfortable each is, for their movements (occupancy3d.js): -1 (cold) to 1 (hot), from nothing
+// at half the comfort band (adaptive 1.25 K, of ASHRAE 55's 90 % band of +-2.5 K; PMV 0.25, of its
+// comfort zone of +-0.5) to the most at 5 K, or PMV 2.5; still for head to ankle (no hot or cold). **own**
+const FEEL = { adaptive: [1.25, 5], pmv: [0.25, 2.5] };
+occView.feelOf = (key) => {
+  const x = COMFORT.people && FEEL[COMFORT.model] ? comfortVals.get(key)?.[COMFORT.model] : null;
+  if (x == null) return 0;
+  const [a, b] = FEEL[COMFORT.model], k = Math.min(1, Math.max(0, (Math.abs(x) - a) / (b - a)));
+  return Math.sign(x) * k;
+};
+// The legend's key of the people's comfort in a model (list: the people it is for).
+const COMFORT_TIP = {
+  pmv: 'Each person\'s PMV, cold -3 to hot +3; ±0.5 is ASHRAE 55\'s comfort zone',
+  vgrad: 'Head to ankle (ASHRAE 55-2023, 5.3.5.4): the percentage dissatisfied by air warmer at the head than at the ankles; above 5 % fails. Not assessed (left uncoloured) where the air moves faster than 0.1 m/s, which the standard waives, or is not known at all three heights',
+};
+function comfortKey(model, g, list) {
+  const c = comfortNow(), cap = g.cap?.on ? (x) => `<i class="capkey" style="background:${x}"></i>` : () => '';
+  const stops = [0, 0.25, 0.5, 0.75, 1].map((x) => rampAt(g.ramp, g.flip ? 1 - x : x)), f = (v) => fmt(v, g.digits);
+  if (model === 'adaptive' && c && c.tpma == null) return '<span class="muted">Adaptive comfort needs a weather file</span>';
+  if (!list.length) return `<span class="muted" title="Comfort is worked out for the people present, in the room air">People: no one present${airflow ? '' : ' (the airflow is off)'}</span>`;
+  const tip = model === 'adaptive' ? `Each person: K from the adaptive model's comfort temperature${c ? `, ${fmt(0.31 * c.tpma + 17.8, 1)} °C (prevailing mean outdoor ${fmt(c.tpma, 1)} °C${c.tpma < 10 || c.tpma > 33.5 ? ': outside the 10 to 33.5 °C the model applies to' : ''})` : ''}; within ±3.5 K 80 % acceptable, ±2.5 K 90 %` : COMFORT_TIP[model];
+  let tail = '';
+  if (model === 'vgrad') {
+    const fail = list.filter((e) => e.vg && !e.vg.ok).length, na = list.filter((e) => !e.vg).length;
+    tail = ` · ${fail ? `${fail} fail` : 'none fail'}${na ? `, ${na} not assessed` : ''}`;
+  }
+  return `<span title="${esc(tip)}">${cap(g.cap?.lo)}${bandBar('people', stops, model, g.range, g.flip, g.unit, g.digits)}${cap(g.cap?.hi)}People: ${COMFORT_WORD[model]} ${f(g.range[0])} … ${f(g.range[1])} ${g.unit}${tail}</span>`;
+}
+// The rows of a model's settings (prefix: cf in 3D's Layers, pcf in a plan's): the model, PMV's
+// clothing and chair (3D only: they hold for every view), its gradient, range (Sync) and caps.
+const COMFORT_MODEL_TIP = 'Adaptive (ASHRAE 55, section 5.4): how far each person\'s operative temperature (air and mean radiant, averaged) is from the comfort temperature the past month\'s weather gives, 0.31 × its prevailing mean outdoor temperature + 17.8 °C; within ±3.5 K is 80 % acceptable, ±2.5 K 90 %, the warm limits raised by air moving past them (0.6, 0.9, 1.2 m/s: 1.2, 1.8, 2.2 K, above 25 °C). For people who can open windows, doing light work; it applies with a prevailing mean of 10 to 33.5 °C. PMV (Fanger, ISO 7730, as EnergyPlus): the predicted mean vote on the seven-point scale, cold -3 to hot +3, from the air, the radiant temperature, air speed, humidity, activity and clothing; ±0.5 is ASHRAE 55\'s comfort zone. Head to ankle (ASHRAE 55-2023, 5.3.5.4 and Appendix I4): the percentage dissatisfied by the air warmer at the head (1.1 m seated, 1.7 m standing) than at the ankles (0.1 m); it fails above 5 %. The gradient allowed depends on how warm the person feels overall (PMV with the air at the two upper heights): 7.82 − 0.87 (PMV − 1.91)² K/m, about 4.6 K/m when neutral, less when cool. Not assessed where the air moves faster than 0.1 m/s on average (elevated air speed, which the standard waives it for) or is not known at all three heights; meant for under 1.3 met and 0.7 clo, conservative above.';
+function comfortRowsHTML(st, p, canSync, plan = false) {
+  const g = st.g[st.model], f = (v) => (v === null || v === undefined ? '' : String(+Number(v).toFixed(g.digits)));
+  const opt = (list, now) => list.map(([v, l, t]) => `<option value="${v}"${String(v) === String(now) ? ' selected' : ''}${t ? ` title="${esc(t)}"` : ''}>${esc(l)}</option>`).join('');
+  const pick = Object.entries(RAMPS).map(([k, r]) => `<button type="button" class="ramppick${k === g.ramp ? ' on' : ''}" data-${p}-ramp="${k}"><i class="rampsw" style="background:${rampCss(k, g.flip)}"></i>${r.name}</button>`).join('');
+  let h = `<div class="layrow layitem"><span class="tipped" title="${esc(COMFORT_MODEL_TIP + (plan ? ' PMV\'s clothing and chair are set in the 3D view\'s Display settings ▸ People ▸ Comfort.' : ''))}">Model</span><select class="ddsel" data-${p}="model">${opt([['adaptive', 'Adaptive'], ['pmv', 'PMV'], ['vgrad', 'Head to ankle']], st.model)}</select></div>`;
+  if (!plan && st.model !== 'adaptive') {
+    h += `<div class="layrow layitem"><span class="tipped" title="What people wear: EnergyPlus's dynamic clothing model (from the outdoor air at 6 am: 1.0 clo in the cold to 0.46 clo at 26 °C and above), or one of ASHRAE 55's typical ensembles (Addendum h to 55-2010, Table 5.2.2.2A). Lowered for movement above 1.2 met (× (0.6 + 0.4/met), to 2.0 met).">Clothing</span><select class="ddsel" data-cf="clothing">${opt([['dynamic', 'By the weather (dynamic)'], ...ENSEMBLES.map(([l, c], i) => [i, `${l} · ${c} clo`])], COMFORT.clothing)}</select></div>`;
+    h += `<div class="layrow layitem"><span class="tipped" title="The insulation a chair adds to seated people (Addendum h, Table 5.2.2.2C, for 0.5 to 1.2 clo standing). Cuts take people standing.">Chair</span><select class="ddsel" data-cf="chair">${opt(Object.entries(CHAIRS).map(([k, [l, c]]) => [k, c ? `${l} +${c} clo` : l]), COMFORT.chair)}</select></div>`;
+  }
+  h += `<div class="layrow layitem"><span class="tipped" title="The colours the people's comfort runs through, low to high. Click the swatch to run it the other way.">Gradient</span><span><details class="dd rampdd"><summary>${RAMPS[g.ramp].name}</summary><div class="ddmenu rampmenu">${pick}</div></details> <button type="button" class="rampsw flipsw" data-${p}-flip style="background:${rampCss(g.ramp, g.flip)}" title="Flip the gradient">⇄</button></span></div>`;
+  h += `<div class="layrow layitem"><span class="tipped" title="The values at the two ends of the gradient: type them, or Sync to set them once to the lowest and highest of the people shown now (${plan ? 'on this plan\'s level' : 'not those a clipping plane takes away'})">Range</span><span><input class="popnum short" data-${p}-end="0" value="${f(g.range[0])}"> – <input class="popnum short" data-${p}-end="1" value="${f(g.range[1])}"> ${g.unit} <button type="button" class="pbtn" data-${p}-sync${canSync ? '' : ' disabled'}>Sync</button></span></div>`;
+  h += `<div class="layrow layitem">${capRow(g.cap, p, `data-${p}cap`).replace(/^<span class="popkv">|<\/span>$/g, '')}</div>`;
+  return h;
+}
+// a change to a model's settings (st: COMFORT or a plan's own), from its rows: whether it was one
+function comfortSet(st, p, e) {
+  const t = e.target, d = t.dataset, g = st.g[st.model];
+  if (e.type === 'change') {
+    if (d[p] === 'model') st.model = t.value;
+    else if (d[p] && p === 'cf') COMFORT[d[p]] = t.value;
+    else if (d[`${p}cap`] !== undefined) g.cap = { ...CAP_DEFAULT, ...g.cap, on: t.checked };
+    else if (d[`${p}End`] !== undefined) { const v = Number(String(t.value).replace(',', '.')); if (!Number.isFinite(v)) return false; g.range = [...g.range]; g.range[Number(d[`${p}End`])] = v; if (g.range[0] > g.range[1]) g.range.reverse(); }
+    else return false;
+    return true;
+  }
+  const b = t.closest(`[data-${p}-ramp], [data-${p}-flip], [data-${p}-sync]`);
+  if (!b) return false;
+  const bd = b.dataset;
+  if (bd[`${p}Ramp`]) g.ramp = bd[`${p}Ramp`];
+  else if (`${p}Flip` in bd) g.flip = !g.flip;
+  else return 'sync';
+  return true;
+}
+// Sync: a model's range to the lowest and highest of these people's values
+function comfortSync(st, list) {
+  const v = list.map((e) => e[st.model]).filter((x) => x != null);
+  if (v.length) st.g[st.model].range = niceRange(st.model, Math.min(...v), Math.max(...v));
+}
+// The Comfort settings (Layers): the model, PMV's clothing and chair, and the people's gradient.
+function comfortMenu() {
+  $('comfort-rows').innerHTML = comfortRowsHTML(COMFORT, 'cf', comfortVals.size > 0);
+  $('comfort-rows').hidden = !COMFORT.people;
+}
+// a setting changed: the people and the cuts showing comfort again
+function comfortChanged() {
+  comfortCache = null;
+  comfortMenu();
+  comfortPeople();
+  if (view.sections.planes.some((p) => p.air.field === 'adaptive' || p.air.field === 'pmv')) drawSlices(true);
+}
+$('show-comfort').addEventListener('change', (e) => { COMFORT.people = e.target.checked; comfortChanged(); });
+$('comfort-rows').addEventListener('change', (e) => { if (comfortSet(COMFORT, 'cf', e)) comfortChanged(); });
+$('comfort-rows').addEventListener('click', (e) => {
+  const r = comfortSet(COMFORT, 'cf', e);
+  if (!r) return;
+  if (r === 'sync') {
+    // the people shown: not those a clipping plane takes away (all of them, where it would take every one)
+    // (the people seen: not those the clipping planes take away, nor hidden; none seen, the range kept)
+    const shown = occView.shownKeys();
+    comfortSync(COMFORT, [...comfortVals].filter(([k]) => shown.has(k)).map(([, x]) => x));
+  }
+  comfortMenu(); comfortTint(); legend();
+});
+comfortMenu();
+// A plan's own comfort (its Layers): off until turned on, then the 3D view's model and gradients
+// copied to it, set apart from them; its people those on its level.
+const planPeople = (v) => [...comfortVals.values()].filter((e) => e.level === v.level);
+const planComfort = {
+  rows(v) {
+    const cf = planCf(v);
+    let h = `<div class="layrow" data-pcf-view="${v.id}"><label class="chk" title="The people on this plan in the colour of their comfort, by this plan's own settings (the 3D view's are its own, in its Display settings ▸ People ▸ Comfort)"><input type="checkbox" data-pcf="on"${cf?.on ? ' checked' : ''}> Comfort</label></div>`;
+    if (cf?.on) h += `<div data-pcf-view="${v.id}">${comfortRowsHTML(cf, 'pcf', planPeople(v).length > 0, true)}</div>`;
+    return h;
+  },
+  on(v, e) {
+    let cf = planCf(v);
+    if (e.type === 'change' && e.target.dataset.pcf === 'on') {
+      if (!cf) { cf = { on: false, model: COMFORT.model, g: structuredClone(COMFORT.g) }; v.layers = { ...(v.layers || {}), cf }; }
+      cf.on = e.target.checked;
+      if (cf.on) comfortPeople(); // (worked out for the plan, if not for 3D)
+    } else {
+      if (!cf) return false;
+      const r = comfortSet(cf, 'pcf', e);
+      if (!r) return false;
+      if (r === 'sync') comfortSync(cf, planPeople(v));
+    }
+    planHexCache.delete(v.id);
+    try { ws.selection(); } catch { /* before the views */ }
+    return true;
+  },
+  key(v) { const cf = planCf(v); return v && cf?.on ? comfortKey(cf.model, cf.g[cf.model], planPeople(v)) : ''; },
+};
+
+// Colour by: each mode's own gradient, kept as it is changed. Categories (type, zone, assembly, face
+// material) each take their own colour, spread along the gradient; data (pressure, CO2, occupancy,
+// surface temperature) run over a range, with caps below and above it. A range not yet set is synced
+// to the first values shown (and holds after; Sync sets it again).
+const CB = {
+  type: { ramp: 'spectral' },
+  zone: { ramp: 'spectral' },
+  assembly: { ramp: 'spectral' },
+  material: { ramp: 'heat' },
+  pressure: { ramp: 'coolwarm', range: null, unit: 'Pa', digits: 1, per: 0.05 },
+  co2: { ramp: 'traffic', range: [400, 1600], unit: 'ppm', digits: 0, per: 2 },
+  people: { ramp: 'blues', range: null, unit: 'people/m²', digits: 2, per: 0.002 },
+  surftemp: { ramp: 'coolwarm', range: null, unit: '°C', digits: 1, per: 0.05 },
+};
+const PRESSURE_ENDS = [0.5, 1, 2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100];
+// the range Sync gives: the values shown now (every face's), rounded out; pressure even about 0
+function cbSynced(mode) {
+  const v = view.shownValues();
+  if (!v.length) return null;
+  const lo = Math.min(...v), hi = Math.max(...v);
+  if (mode === 'pressure') { const m = Math.max(0.1, Math.abs(lo), Math.abs(hi)), e = PRESSURE_ENDS.find((x) => x >= m) || Math.ceil(m); return [-e, e]; }
+  if (mode === 'surftemp') return surfaceRange(v);
+  if (mode === 'people') return [0, Math.max(0.05, Math.ceil(hi * 100) / 100)];
+  return niceRange('co2', lo, hi);
+}
+// The mode picked, its gradient given to the view (and the settings and legend redrawn)
+function applyCB() {
+  const mode = $('color-by').value, g = CB[mode];
+  if (g && 'range' in g && !g.range) g.range = (view.colorBy = mode, cbSynced(mode)); // (synced at once where values are shown)
+  view.gradient = g ? { ...g, cap: g.cap && { ...CAP_DEFAULT, ...g.cap } } : null;
+  view.setColorBy(mode);
+  cbMenu();
+  legend();
+}
+// new values in the mode shown: a range not set yet takes them
+view.onValues = (mode) => {
+  const g = CB[mode];
+  if (g && 'range' in g && !g.range && (g.range = cbSynced(mode))) applyCB();
+  else legend();
+};
+// The settings beside Colour by: the gradient (picked from a list showing each; the swatch flips it),
+// and for data its range (typed or dragged; Sync) and caps
+function cbMenu() {
+  const mode = $('color-by').value, g = CB[mode], dd = $('cb-grp');
+  dd.hidden = !g;
+  if (!g) return;
+  const pick = Object.entries(RAMPS).map(([k, r]) => `<button type="button" class="ramppick${k === g.ramp ? ' on' : ''}" data-cb-ramp="${k}"><i class="rampsw" style="background:${rampCss(k, g.flip)}"></i>${r.name}</button>`).join('');
+  const f = (v) => (v === null || v === undefined ? '' : String(+Number(v).toFixed(g.digits)));
+  const cats = CATEGORICAL.has(mode);
+  let h = `<div class="layrow"><span class="tipped" title="${cats ? 'The colours the categories take, spread evenly along it, first to last as the legend lists them' : 'The colours the values run through, low to high'}. Click the swatch to run it the other way.">Gradient</span><span><details class="dd rampdd"><summary>${RAMPS[g.ramp].name}</summary><div class="ddmenu rampmenu">${pick}</div></details> <button type="button" class="rampsw flipsw" data-cb-flip style="background:${rampCss(g.ramp, g.flip)}" title="Flip the gradient: ${g.flip ? 'as it was' : 'the other way'}">⇄</button></span></div>`;
+  if (!cats) {
+    h += `<div class="layrow"><span class="tipped" title="The values at the two ends of the gradient: drag them left or right, type them, or Sync to set them once to the lowest and highest shown now, rounded (they then hold as the hour changes)${mode === 'pressure' ? '. Pressure runs on a square-root scale either side of 0.' : ''}">Range</span><span><input class="popnum short" data-cb-end="0" data-per="${g.per}" data-digits="${g.digits}" value="${f(g.range?.[0])}" title="Drag left or right, or type"> – <input class="popnum short" data-cb-end="1" data-per="${g.per}" data-digits="${g.digits}" value="${f(g.range?.[1])}" title="Drag left or right, or type"> <span class="muted">${g.unit}</span> <button type="button" class="pbtn" data-cb-sync title="Set the range to the lowest and highest shown now, once">Sync</button></span></div>`;
+    h += `<div class="layrow">${capRow(g.cap, 'cb', 'data-cbcap').replace(/^<span class="popkv">|<\/span>$/g, '')}</div>`;
+  }
+  $('cb-menu').innerHTML = h;
+}
+$('color-by').addEventListener('change', applyCB);
+$('cb-menu').addEventListener('click', (e) => {
+  const g = CB[$('color-by').value], b = e.target.closest('[data-cb-ramp], [data-cb-flip], [data-cb-sync]');
+  if (!g || !b) return;
+  if (b.dataset.cbRamp) g.ramp = b.dataset.cbRamp;
+  else if ('cbFlip' in b.dataset) g.flip = !g.flip;
+  else { const r = cbSynced($('color-by').value); if (r) g.range = r; }
+  applyCB();
+});
+$('cb-menu').addEventListener('change', (e) => {
+  const g = CB[$('color-by').value], t = e.target;
+  if (!g) return;
+  if (t.dataset.cbcap !== undefined) { g.cap = { ...CAP_DEFAULT, ...g.cap, on: t.checked }; applyCB(); return; }
+  if (t.dataset.cbEnd === undefined) return;
+  const v = Number(String(t.value).replace(',', '.'));
+  if (Number.isFinite(v)) { g.range = [...(g.range || [v, v])]; g.range[Number(t.dataset.cbEnd)] = v; if (g.range[0] > g.range[1]) g.range.reverse(); }
+  applyCB();
+});
+// a range's end dragged left or right: the colours follow as it moves
+$('cb-menu').addEventListener('pointerdown', (e) => {
+  const t = e.target.closest('input[data-cb-end]'), g = CB[$('color-by').value];
+  if (!t || !g?.range || e.button !== 0) return;
+  const x0 = e.clientX, v0 = Number(t.value), per = Number(t.dataset.per), digits = Number(t.dataset.digits), k = Number(t.dataset.cbEnd);
+  let moved = false;
+  const move = (m) => {
+    if (!moved && Math.abs(m.clientX - x0) < 3) return;
+    if (!moved) { moved = true; t.blur(); }
+    m.preventDefault();
+    t.value = String(+(v0 + (m.clientX - x0) * per).toFixed(digits));
+    g.range[k] = Number(t.value);
+    view.gradient = { ...view.gradient, range: [...g.range] };
+    view.setColorBy($('color-by').value);
+  };
+  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); if (moved) { if (g.range[0] > g.range[1]) g.range.reverse(); applyCB(); } };
+  addEventListener('pointermove', move); addEventListener('pointerup', up);
+});
 $('show-shading').addEventListener('change', (e) => view.setShadingVisible(e.target.checked));
 // The thickness switch: off, the thin surfaces as modelled; on, the location line chosen.
 const wallMode = () => ($('wall-thick').checked ? $('walls').value : 'thin');
@@ -3346,7 +3951,7 @@ function playStatus() {
 // keyframes changes only what is shown until the hour moves, unless it is kept as a keyframe.
 let keyframes = [], kfHour = null;
 function windowState() {
-  return { windows: $('windows').value, doors: $('doors').value, sash: $('sash-type').value,
+  return { windows: $('windows').value, doors: $('doors').value,
     windowSet: [...windowSet], roomSet: [...roomSet], sashSet: [...sashSet].map(([k, v]) => [k, { ...v }]), amountSet: [...amountSet] };
 }
 const sameState = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -3360,7 +3965,7 @@ function followKeyframes(hour) {
   if (!k || kfHour === k.hour) return;
   kfHour = k.hour;
   const s = k.state;
-  $('windows').value = s.windows; $('doors').value = s.doors; $('sash-type').value = s.sash;
+  $('windows').value = s.windows; $('doors').value = s.doors;
   windowSet.clear(); roomSet.clear(); sashSet.clear(); amountSet.clear();
   for (const [n, v] of s.windowSet) windowSet.set(n, v);
   for (const [n, v] of s.roomSet) roomSet.set(n, v);
@@ -3438,11 +4043,12 @@ $('tuck').addEventListener('click', () => {
   const on = document.body.classList.toggle('bartucked');
   $('tuck').textContent = on ? '▾' : '▴';
   $('tuck').title = on ? 'Show all the settings' : 'Fold the settings to one line';
+  dispatchEvent(new Event('resize')); // the views take the height it frees or needs (workspace.js sizes their rows)
 });
 new ResizeObserver(() => document.documentElement.style.setProperty('--cbh', `${$('drop').offsetHeight}px`)).observe($('drop'));
 // A menu in a view's bar closes on a click anywhere outside it.
 document.addEventListener('pointerdown', (e) => {
-  for (const d of document.querySelectorAll('details.dd[open]')) if (!d.contains(e.target)) d.open = false;
+  for (const d of document.querySelectorAll('details.dd[open]')) if (!d.contains(e.target) && !d.classList.contains('keep')) d.open = false;
 });
 
 // The model's details below the view: summary, checks, zones, surfaces and constructions.
@@ -3511,7 +4117,7 @@ function render(m) {
   queueMicrotask(() => { ensureLevelPlans(); vbar.render(); levelEdits.select(null); });
   fillDetails(m);
   winEdit.stop();
-  undoStack.length = 0; redoStack.length = 0; modelEdited = false; axisCache = null; schedCache.clear();
+  undoStack.length = 0; redoStack.length = 0; modelEdited = false; runBase = modelPrint(); lastRerun = 0; axisCache = null; schedCache.clear();
   edits = 0;
   keyframes = []; kfHour = null;
   $('lib-open').disabled = false;
@@ -3528,7 +4134,21 @@ function render(m) {
   $('restart-air').disabled = false;
   updateRun();
   air.setGrid(rooms.g, Object.values(m.zones).reduce((s, z) => s + z.volume.value, 0));
-  occ = { ...newOccupancy(), lib: occ.lib }; occCache.clear(); occView.update(occ, occFigures, null); occLit = null; // another model: the library kept
+  occ = { ...newOccupancy(), lib: occ.lib }; occCache.clear(); occLit = null; kfShown = {}; kcal.sel = new Set(); kcal.day = null; // another model: the library kept
+  const saved = m.epjson[POPULATE_TYPE]?.Populate; // its people, furniture and lights, if it keeps them
+  if (saved) {
+    for (const k of ['crowds', 'lights', 'furniture']) occ[k] = occClone(saved[k] || []);
+    occ.configs = occClone(saved.configs || []); occ.zoneCfg = occClone(saved.zoneCfg || {}); occ.keys = occClone(saved.keys || []);
+    for (const it of [...occ.lights, ...occ.furniture]) {
+      const b = it.box;
+      if (!it.confine?.shape && !it.confine?.zones?.length && b.bw > 0 && b.bh > 0) it.confine = { ...(it.confine || {}), shape: { kind: 'rect', c: [...b.c], u: [...b.u], hw: b.bw / 2, hh: b.bh / 2 } };
+      if ('seats' in it) it.seed ??= it.id;
+    }
+    queueMicrotask(() => { for (const L of occ.lights) if (!L.zone) { const z = occParentZone(L); if (z) L.zone = z; } }); // (once the floors can be read)
+    occ.next = Math.max(saved.next || 1, ...['crowds', 'lights', 'furniture', 'configs', 'keys'].flatMap((k) => occ[k].map((x) => x.id + 1)));
+    delete m.epjson[POPULATE_TYPE];
+  }
+  occView.update(occ, occFigures, null);
   $('results-file').value = '';
   windowSet.clear(); roomSet.clear(); sashSet.clear(); amountSet.clear();
   const a = ((footprintAxis(m).azimuth - m.site.northAxis) * Math.PI) / 180;
@@ -3539,7 +4159,7 @@ function render(m) {
   setResults(null); // results belong to the previous model; this also solves the network
   queueMicrotask(airCorner);
   if ($('show-air').checked) air.play();
-  view.setColorBy($('color-by').value);
+  applyCB(); // (Colour by, with its gradient)
   view.setShadingVisible($('show-shading').checked);
   view.select(null);
   legend();
@@ -3552,7 +4172,23 @@ function isDoor(n) { return n.endsWith(':door') || !!model?.doors?.[n]; }
 // drawn and solved is rebuilt, keeping the camera, the cuts, the selection and the results (which
 // are then stale: their room temperatures were recorded for the model as it was).
 const undoStack = [], redoStack = [];
-let modelEdited = false;
+// modelEdited: the model differs from the one the results were run with (runBase, its print): undone
+// back to it, or changed back by hand (an assembly changed and changed back), it no longer does.
+let modelEdited = false, runBase = '', lastRerun = 0;
+// (its print: keys in order and empty types left out, as an undone edit may leave them reordered or empty)
+function modelPrint() {
+  const canon = (v) => {
+    if (Array.isArray(v)) return v.map(canon);
+    if (!v || typeof v !== 'object') return v;
+    const o = {};
+    for (const k of Object.keys(v).sort()) o[k] = canon(v[k]);
+    return o;
+  };
+  const ep = model?.epjson || {}, s = JSON.stringify(Object.keys(ep).sort().filter((t) => !(ep[t] && typeof ep[t] === 'object' && !Array.isArray(ep[t]) && !Object.keys(ep[t]).length)).map((t) => [t, canon(ep[t])]));
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return `${s.length}:${(h >>> 0).toString(36)}`;
+}
 // geometry: the edit moves or resizes something, so the room air's cells are laid out again (about a
 // second for Example_02); settings and assemblies keep them.
 function applyEdit(change, what, { geometry = false } = {}) {
@@ -3831,6 +4467,11 @@ let cmdLine = null;
     { name: 'Merge zones', run: tool('merge') },
     { name: 'Merge surfaces', also: ['Merge walls'], run: tool('mergefaces') },
     { name: 'Remove seam', run: tool('seam') },
+    { name: 'Keyframe configurations', also: ['Keyframe all', 'Keyframes'], run: () => kfAll(), title: 'Keyframe every zone in the active view at this hour to the configuration it holds (saved as it is)' },
+    { name: 'Next keyframe', also: ['Keyframe next'], run: () => kfJump(1), title: 'To the next keyframe (of the zones selected, else of all)' },
+    { name: 'Previous keyframe', also: ['Keyframe previous'], run: () => kfJump(-1), title: 'To the keyframe before (of the zones selected, else of all)' },
+    { name: 'Calendar', also: ['Keyframe calendar'], run: () => { $('kcal-dd').open = true; kcalRender(); }, title: 'The calendar of the keyframes' },
+    { name: 'Save configurations', also: ['Save all configurations', 'Configurations'], run: () => { const n = cfgUnsaved().length; if (!n) { popMessage('Every zone in this view is saved as it is.'); return; } occLib.api.onConfigSaveAll(''); }, title: 'Save every zone in the active view that is not saved as it is (a plan: the zones on its level; 3D: all) as a new configuration each' },
     { name: 'Populate', also: ['Library', 'People', 'Furniture', 'Lights'], run: () => { occLibReveal('populate'); occLibShow(); }, title: 'Open the Populate library: people, furniture and lights to draw' },
     { name: 'Delete', run: key('Delete') },
     { name: 'Undo', run: () => undo() },
@@ -3897,6 +4538,25 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-cap]');
   if (!b) return;
   const [which, end] = b.dataset.cap.split(':');
+  if (which === 'pcf') {
+    const id = Number(b.closest('[data-pcf-view]')?.dataset.pcfView), v = namedViews().find((x) => x.id === id), cf = planCf(v);
+    if (!cf) return;
+    const g = cf.g[cf.model], cap = (g.cap = { ...CAP_DEFAULT, ...g.cap });
+    openColorPicker(b, cap[end], (hex) => { cap[end] = hex; b.style.background = hex; planHexCache.delete(id); ws.selection(); ws.keys(); });
+    return;
+  }
+  if (which === 'cf') {
+    const g = COMFORT.g[COMFORT.model], cap = (g.cap = { ...CAP_DEFAULT, ...g.cap });
+    openColorPicker(b, cap[end], (hex) => { cap[end] = hex; b.style.background = hex; comfortTint(); legend(); });
+    return;
+  }
+  if (which === 'cb') {
+    const g = CB[$('color-by').value];
+    if (!g) return;
+    const cap = (g.cap = { ...CAP_DEFAULT, ...g.cap });
+    openColorPicker(b, cap[end], (hex) => { cap[end] = hex; b.style.background = hex; applyCB(); });
+    return;
+  }
   if (which === 'air') {
     const cap = (air.gradient.cap = { ...CAP_DEFAULT, ...air.gradient.cap });
     openColorPicker(b, cap[end], (hex) => { cap[end] = hex; b.style.background = hex; legend(); });
@@ -3917,7 +4577,7 @@ document.addEventListener('click', (e) => {
 let popBefore = null;
 const popSnap = () => ({ win: windowState(), planes: view.sections.selected ? view.sections.state() : null, viewAir: airRecord() ? { rec: airRecord(), air: structuredClone(airRecord().air) } : null });
 function setWindowState(s) {
-  $('windows').value = s.windows; $('doors').value = s.doors; $('sash-type').value = s.sash;
+  $('windows').value = s.windows; $('doors').value = s.doors;
   windowSet.clear(); roomSet.clear(); sashSet.clear(); amountSet.clear();
   for (const [n, v] of s.windowSet) windowSet.set(n, v);
   for (const [n, v] of s.roomSet) roomSet.set(n, v);
@@ -3950,7 +4610,7 @@ function popCommit() {
     redoStack.length = 0;
   }
 }
-for (const el of [$('info'), $('windows'), $('doors'), $('sash-type'), $('windows-reset')]) {
+for (const el of [$('info'), $('windows'), $('doors'), $('windows-reset')]) {
   el.addEventListener('pointerdown', () => { popBefore = popSnap(); }, true);
   el.addEventListener('keydown', () => { popBefore ??= popSnap(); }, true);
   for (const ev of ['change', 'click']) el.addEventListener(ev, () => setTimeout(popCommit), false);
@@ -3967,8 +4627,8 @@ view.sections.onCommit = (before, after, what) => {
 };
 // A message: at the head of the selection's pop-up when it is open, else a notice over the view for a
 // few seconds.
-function popMessage(text) {
-  const body = !$('info').hidden && $('info').querySelector('.popbody');
+function popMessage(text, float = false) {
+  const body = !float && !$('info').hidden && $('info').querySelector('.popbody');
   if (body) { body.insertAdjacentHTML('afterbegin', `<div class="error-text popmsg">${esc(text)}</div>`); return; }
   let t = document.querySelector('.notice');
   if (!t) { t = document.createElement('div'); t.className = 'notice'; document.body.appendChild(t); }
@@ -3985,7 +4645,7 @@ function refreshModel(geometry = true) {
   queueMicrotask(markFloating);
   const m = importEpJSON(model.epjson, { fileName: model.source.fileName });
   model = m;
-  modelEdited = true;
+  modelEdited = modelPrint() !== runBase;
   edits++;
   axisCache = null; schedCache.clear();
   queueMicrotask(refreshScheduleEditor); // an occupancy schedule open in its editor: as it is now
@@ -4002,7 +4662,7 @@ function refreshModel(geometry = true) {
   air.setGrid(rooms.g, Object.values(m.zones).reduce((s, z) => s + z.volume.value, 0));
   for (const map of [windowSet, sashSet, amountSet]) for (const k of [...map.keys()]) if (!m.windows[k] && !isDoor(k)) map.delete(k);
   view.cube.setNorth(-m.site.northAxis, buildingNorth(m));
-  view.setColorBy($('color-by').value);
+  applyCB();
   view.setShadingVisible($('show-shading').checked);
   applyHour(); // solves the air with the model as it is now
   if ($('show-air').checked) air.play();
@@ -4634,6 +5294,8 @@ $('info').addEventListener('click', (e) => {
 // ----- zone templates (zonetemplates.js): an assembly set and a space use, each on its tab's first line -----
 // The zones a template goes to: the selected zones, else the one in the pop-up.
 const tplZones = (zone) => { const zs = [...selection].filter((n) => model.zones[n]); return zs.length > 1 && zs.includes(zone) ? zs : [zone]; };
+// the zones selected (not the zone of a surface or array selected)
+const tplSelZones = () => (model ? [...new Set([selected, ...selection])].filter((n) => n && model.zones[n]) : []);
 const tplDensity = (zone) => model.zones[zone]?.people?.density?.value ?? null;
 // the template's line: its list (Custom while the zone no longer matches its own, "changed from" it),
 // and under it Save (Custom: a name, then saved as the model's own), or the name to rename it, Duplicate
@@ -4695,8 +5357,8 @@ function zoneAssemblyRows(name) {
   return rows;
 }
 // a template given to the zone (or the selected zones), one undo step
-function zoneTemplateGive(kind, key, zone) {
-  const sp = kind === 'space', zs = tplZones(zone), label = name0(key), start = undoStack.length;
+function zoneTemplateGive(kind, key, zone, only = null) {
+  const sp = kind === 'space', zs = only || tplZones(zone), label = name0(key), start = undoStack.length;
   applyEdit((tx, m) => (sp ? ZT.applySpaceUse(tx, zs, key, (types, n) => freeEpName(tx.epjson, types, n)) : ZT.applyZoneSet(tx, m, zs, key)), `${zs.length === 1 ? zone : `${zs.length} zones`}: ${label}`);
   if (sp) for (const z of zs) if (model.epjson[USE_TYPE]?.[z]) applyEdit((tx) => tx.remove(USE_TYPE, z), `${z}: Typical from ${label}`);
   groupUndo(start, label);
@@ -4771,23 +5433,21 @@ const ws = workspace({
   views: namedViews,
   levels: () => levelsNow(),
   planeOf: (id) => planeById(namedViews().find((v) => v.id === id)?.plane),
-  onCut3d: cut3d,
   setCut: (id, cut) => viewsChange((x) => { const v = x.views.find((y) => y.id === id); if (v) v.cut = cut; }, `plan cut ${fmt(cut, 2)} m above its level`),
-  // a view's Air: the clipping plane linked to it (made, if it has none), its settings in the pop-up;
-  // the view shows that plane's own cut of the air
-  onAirSettings: (id, button, host) => {
-    // its pop-up opens over this view, under the button (the 3D view may be off the page)
-    const r = button.getBoundingClientRect();
-    drawnPick = { el: host, x: 0, y: 0, cx: r.left, cy: r.bottom, time: performance.now() };
-    if (planeById(namedViews().find((v) => v.id === id)?.plane)) popKey = null; // picked again: placed again
-    cut3d(id);
-  },
+  planAir: { rows: planAirRows, on: planAirOn },
   slices,
   busy: () => !!tools.tool || !!placing,
   norths: () => view.cube.norths || null,
   defaultNorth: () => 'building', // plans: the building's own north up (its walls square to the view) unless a plan chooses another
   // under each zone's name in plans: its peak occupancy, the zone's people at their most (its target)
-  zoneNote: (zn) => { const t = occTargetPeople(zn), m = occMaxPeople(zn); return t > 0 ? `typical ${+t.toFixed(1)}${m != null ? ` · max ${+m.toFixed(1)}` : ''} people` : ''; },
+  airKey: (q, v) => viewKeys(q) + (v?.kind === 'plan' ? planComfort.key(v) : ''), planComfort,
+  // the people there now (those without a place counted), then its Typical and Max
+  zoneNote: (zn) => {
+    const t = occTargetPeople(zn), m = occMaxPeople(zn);
+    if (!(t > 0)) return '';
+    const pr = zoneNowPeople()[zn], now = pr ? `now ${+pr.n.toFixed(1)}${pr.short > 0.05 ? ` of ${+(pr.n + pr.short).toFixed(1)} expected (places full)` : pr.unplaced ? ` (${pr.unplaced} not placed)` : ''} · ` : '';
+    return `${now}typical ${+t.toFixed(1)}${m != null ? ` · max ${+m.toFixed(1)}` : ''} people`;
+  },
   wind: () => (weather ? { speed: Number($('wind').value) || 0, dir: Number($('wind-dir').value) || 0 } : null),
   // a plan edited as the 3D view is: its zones, walls and windows picked and pushed, the tools at work
   editorFor: (d) => (d.host.addEventListener('pointerdown', (e) => {
@@ -4795,7 +5455,7 @@ const ws = workspace({
     if (getComputedStyle(d.host).position === 'static') d.host.style.position = 'relative';
     drawnPick = { el: d.host, x: e.clientX - r.left, y: e.clientY - r.top, cx: e.clientX, cy: e.clientY, time: performance.now() };
   }, true), new PlanEdit(d, {
-    view, tools, massing: () => massing, selected: () => selected,
+    view, tools, massing: () => massing, selected: () => selected, openPlane: (p) => openPlaneView(p),
     occupancyAt: (pe, e) => occAt(pe, e), occupancyAll: (pe, e) => occAllAt(pe, e), occupancyHover: (pe, name) => { const it = occFind(name); return it ? occItemDrawn(pe, it, 'hover') : ''; }, occupancyDrawn: (pe, sel) => occDrawnIn(pe, sel), occupancyDown: (pe, e) => occDown(pe, e), occDragging: () => !!occDrag, libDragging: () => !!libDrag,
     roofs: () => roofList(), levelZ: (L) => levelsNow()?.[L]?.z,
     roofMove: (id, which, k, p) => roofMovePoint(id, which, k, p),
@@ -4849,6 +5509,17 @@ const ws = workspace({
 });
 // the building drawn again (a new model, an edit, walls drawn otherwise): the plans and sections cut again
 ws.setTools(tools);
+// A level's plan view (its id), made where it has none.
+function levelPlan(L) {
+  let id = namedViews().find((v) => v.kind === 'plan' && v.level === L)?.id;
+  if (id === undefined) {
+    const taken = new Set(namedViews().map((v) => v.name)), base = `${levelsNow()[L].name} plan`;
+    let name = base;
+    for (let k = 2; taken.has(name); k++) name = `${base} ${k}`;
+    viewsChange((x) => { x.views ||= []; id = Math.max(0, ...x.views.map((v) => v.id + 1)); x.views.push({ id, kind: 'plan', name, level: L, cut: 1.2 }); }, `plan view ${name} created`);
+  }
+  return id;
+}
 // Levels in the views (levels.js): markers in 3D and in sections, a pop-up for the level picked.
 const levelHost = () => massing || (model?.levels ? { levels: importedLevels(), imported: true } : null);
 const levelEdits = new LevelEdits({
@@ -4856,16 +5527,7 @@ const levelEdits = new LevelEdits({
   moveImported: (moves, what) => applyEdit((tx, m) => moveLevels(tx, m, moves), what, { geometry: true }),
   renameImported: (L, name) => { impNames[L] = name; levelMarks.draw(); levelEdits.render(); vbar.render(); ws.redraw(); },
   planOf: (L) => namedViews().find((v) => v.kind === 'plan' && v.level === L)?.id ?? null,
-  openPlan: (L) => {
-    let id = namedViews().find((v) => v.kind === 'plan' && v.level === L)?.id;
-    if (id === undefined) {
-      const taken = new Set(namedViews().map((v) => v.name)), base = `${levelsNow()[L].name} plan`;
-      let name = base;
-      for (let k = 2; taken.has(name); k++) name = `${base} ${k}`;
-      viewsChange((x) => { x.views ||= []; id = Math.max(0, ...x.views.map((v) => v.id + 1)); x.views.push({ id, kind: 'plan', name, level: L, cut: 1.2 }); }, `plan view ${name} created`);
-    }
-    ws.swapIn(id);
-  },
+  openPlan: (L) => ws.swapIn(levelPlan(L)),
   onSelect: (L) => { if (L !== null && (selected || view.sections.selected)) { view.sections.select(null); view.select(null); } levelMarks.draw(); ws.redraw(); },
 });
 levelMarks = new LevelMarks3D(view, levelEdits, levelHost);
@@ -5285,7 +5947,55 @@ function cut3d(id, on) {
     p = view.sections.add('section', new THREE.Vector3(f.o[0] - o3[0], f.o[1] - o3[1], f.o[2] - o3[2]), new THREE.Vector3(1, 0, 0).applyQuaternion(q), f.flip);
     if (p) { p.q.copy(q); p.b = [...f.b]; p.flip = f.flip; view.sections.changed(); }
   }
+  // (made from the view's Air: its air shown there, the 3D view left whole until Cut in 3D is ticked)
+  if (p && on === undefined) { p.off = true; view.sections.changed(); }
   if (p) { viewsChange((x) => { x.views.find((y) => y.id === id).plane = p.id; }, `${v.name} linked to ${p.name}`); showInfo(current()); }
+}
+// A plan's or section's Display settings ▸ Data plane: its linked clipping plane's Clip in 3D, Show data
+// and air settings, as the plane's pop-up has them in 3D; where it has no plane, ticking either makes
+// one at its cut, linked to it (Show data alone: the 3D view left whole).
+function planAirRows(v) {
+  const p = planeById(v.plane);
+  const head = `<div class="laygrp"><div class="layhd"><span><b class="tipped" title="The air on this view's cut, from the clipping plane linked to it: the same plane, and the same settings, as in 3D (moving either moves the other)">Data plane</b>${p ? ` <span class="muted">${esc(p.name)}</span>` : ''}</span></div>`;
+  const was = airPanel;
+  airPanel = p; // (the rows read their plane as the pop-up's do)
+  let rows;
+  try { rows = p ? [...planeShowRows(p, true), ...airRows(p, true)] : planeShowRows({ off: true, dataOff: true }, true); } finally { airPanel = was; }
+  return `${head}<div class="pairbody">${rows.map((r) => (r.startsWith('<div') ? r : `<div>${r}</div>`)).join('')}</div></div>`;
+}
+function planAirOn(v, e) {
+  const p = planeById(v.plane), t = e.target;
+  if (!p) {
+    if (e.type !== 'change' || !t.checked) return false;
+    cut3d(v.id, t.dataset.air === 'on' ? true : undefined);
+    const made = planeById(namedViews().find((x) => x.id === v.id)?.plane);
+    if (made && view.sections.selected === made) view.sections.select(null); // (its settings here, not in a pop-up)
+    return true;
+  }
+  // the pop-up's own handlers, with this plane as theirs (kept a moment for a cap's colour picked)
+  airPanel = p;
+  setTimeout(() => { if (airPanel === p) airPanel = null; });
+  if (e.type === 'change' || e.type === 'input') onAir(e);
+  else if (e.type === 'pointerdown') onScrub(e);
+  else if (e.type === 'click') { onAirClick(e); return !!t.closest('[data-ramp-pick], [data-air-flip], [data-air-sync]'); }
+  return e.type === 'change';
+}
+// A plan or section view brought forward (made to take a full screen's place) and the selection's
+// pop-up opened over it, beside its middle.
+async function popOverView(id, at = null) {
+  ws.open(id);
+  let pe = null;
+  for (let k = 0; k < 30 && !pe; k++) {
+    await new Promise((r) => setTimeout(r, 50));
+    pe = [...planEdits].find((q) => q.d.pin === id && q.d.host.isConnected && q.d.host.getClientRects().length);
+  }
+  if (!pe) return null;
+  const r = pe.d.host.getBoundingClientRect(), c = at && [...tools.contexts].find((x) => pe.d.host.contains(x.el));
+  let [x, y] = c ? c.P([...occPlanPt(at), 0]) : [r.width / 2, r.height / 2];
+  if (!(x >= 0 && x <= r.width && y >= 0 && y <= r.height)) [x, y] = [r.width / 2, r.height / 2];
+  drawnPick = { el: pe.d.host, x, y, cx: r.left + x, cy: r.top + y, time: performance.now() };
+  popKey = null;
+  return pe;
 }
 // A view made from a clipping plane's pop-up, named there; linked to the plane.
 // a name for a view of a plane's cut, not yet taken
@@ -5307,7 +6017,9 @@ function levelUnder(z) {
   for (let L = lv.length - 2; L >= 0; L--) if (z >= lv[L].z - 1e-6) return z < lv[L + 1].z + 1e-6 ? L : null;
   return null;
 }
-function viewFromPlane(p, name) {
+// A view of plane p's cut, named name and linked to it; shown in the active view's place unless show
+// is false (made only: listed under the plane and in Views).
+function viewFromPlane(p, name, show = true) {
   const host = viewsHost(), o3 = view.origin || [0, 0, 0];
   let made = null;
   viewsChange((x) => {
@@ -5320,7 +6032,17 @@ function viewFromPlane(p, name) {
     x.views.push(made);
   }, `${p.kind} view ${name} created`);
   void host;
-  if (made) { showInfo(current()); ws.swapIn(made.id); }
+  if (made) { showInfo(current()); if (show) ws.swapIn(made.id); else vbar.render(); }
+  return made;
+}
+// An upright clipping plane drawn: its section view made with it (not shown: double-click its line in
+// a plan, or pick it from the plane's View, to show it).
+view.sections.onDrawn = (p) => { if (p.kind === 'section') viewFromPlane(p, planeViewName(p), false); };
+// A section line double-clicked in a plan: its view shown in that plan's place (made first where it has
+// none).
+function openPlaneView(p) {
+  const v = namedViews().find((x) => x.plane === p.id);
+  if (v) ws.swapIn(v.id); else viewFromPlane(p, planeViewName(p));
 }
 // The airflow paths in 3D: each curve at 1.2 m over its level, in the building's axes.
 function showPaths() {
@@ -5674,12 +6396,13 @@ function occCommit(what, fn, from = null) {
   fn();
   const after = occClone(occ);
   // (the air solved again: the people and lights populated give the room air its heat and CO2)
-  const set = (s) => { occ = occClone(s); occCache.clear(); if (!occFind(selected)) { selectNames([]); showInfo(null); } else showInfo(current()); occDraw(); occLib.refresh(); solveAir(); };
+  const set = (s) => { occ = occClone(s); occCache.clear(); kfSync(); if (!occFind(selected)) { selectNames([]); showInfo(null); } else showInfo(current()); occDraw(); occLib.refresh(); kcalRender(); solveAir(); };
   undoStack.push({ undo: () => set(before), redo: () => set(after), what, view: true });
   if (undoStack.length > 100) undoStack.shift();
   redoStack.length = 0;
   occDraw();
   occLib.refresh();
+  kcalRender();
   solveAir();
 }
 tools.crowdMode = () => ({ shape: $('crowd-draw').querySelector('[aria-pressed="true"]')?.dataset.draw || (tools.crowdLine?.select || tools.crowdLine?.op ? 'select' : 'rect'), chain: $('crowd-chain').checked, centre: $('crowd-centre').checked, three: $('crowd-3pt').checked, snap: $('crowd-snap').checked });
@@ -5749,9 +6472,9 @@ function occDraftCrowd(shape, level) {
   const z = occLevelZ(level), c = centreOf(shape), floors = occFloors(z);
   // as many people as the room's own density gives for the boundary's area (ASHRAE's office density, 5 per 100 m2, without one)
   const room = floors.find((f) => insidePoly(f.poly, c) && insideShape(shape, c)) || floors.find((f) => f.poly.some((q) => insideShape(shape, q)) || loopsOf(shape)[0].some((q) => insidePoly(f.poly, q)));
-  // the library's settings for them (Density blank: the zone's)
+  // the library's settings for them (their spacing, buffer and activity)
   const set = occPeopleSet[occPeopleNext] || occPeopleSet.seated, dens = model.zones[room?.zone]?.people?.density.value || 0.05;
-  const cr = { id: 0, level, z, shape, count: Math.max(2, Math.ceil(shapeArea(shape) * (set.density ?? Math.max(dens, 0.05)))), posture: occPeopleNext, activity: set.activity, seed: occSeedNext, buffer: set.buffer };
+  const cr = { id: 0, level, z, shape, count: Math.max(2, Math.ceil(shapeArea(shape) * Math.max(dens, 0.05))), posture: occPeopleNext, activity: set.activity, seed: occSeedNext, buffer: set.buffer, spacing: set.spacing };
   cr.zone = room?.zone ?? occParentZone(cr); // its parent zone: kept within it, filled by its people
   return cr;
 }
@@ -5762,13 +6485,15 @@ function occNewCrowd(shape, level) {
   occCommit('people drawn', () => occ.crowds.push(cr));
   selectNames([`crowd:${cr.id}`]);
 }
-// The boundary's settings (the People bar): shown for People, Light and Furniture, titled for which;
-// One (a light or piece placed alone) only for Light and Furniture.
+// The boundary's settings (the People bar): shown for People, Light and Furniture, and Draw zone (an
+// imported model's), titled for which; One (a light or piece placed alone) only for Light and Furniture;
+// Ellipse and Zone not for a zone (its walls straight; zones taken are Merge zones' work).
 function occBoundaryBar(tool = tools.tool) {
-  const on = tool === 'crowd' || tool === 'light' || tool === 'furniture';
+  const on = tool === 'crowd' || tool === 'light' || tool === 'furniture' || tool === 'room';
   crowdGroup.hidden = !on;
-  crowdGroup.querySelector('.ribttl').textContent = tool === 'crowd' ? 'People' : 'Boundary';
+  crowdGroup.querySelector('.ribttl').textContent = tool === 'crowd' ? 'People' : tool === 'room' ? 'Zone' : 'Boundary';
   $('crowd-draw').querySelector('[data-draw="one"]').hidden = tool !== 'light' && tool !== 'furniture';
+  for (const k of ['ellipse', 'zone']) $('crowd-draw').querySelector(`[data-draw="${k}"]`).hidden = tool === 'room';
   queueMicrotask(placeToolset);
 }
 // Light and Furniture: 'one' (One pressed: a click places one alone), else 'boundary' (an array laid in
@@ -5885,7 +6610,8 @@ function occDraftArray(cat, box, level, confine = null) {
   const ax = (len, sp) => ({ by, n: layoutAxis(len, { by: 'spacing', sp, just: 'centre' }).n, sp, just: 'centre' });
   const it = applyPreset({ id: 0, level, z: occLevelZ(level), box: b, arr: { x: ax(b.bw, cat === 'light' ? p.spacing : p.spX ?? p.w), y: ax(b.bh, cat === 'light' ? p.spacing : p.spY ?? p.d) } }, p);
   if (confine) it.confine = confine;
-  if (cat === 'furniture') it.zone = occParentZone(it); // its parent zone: kept within it, filled by its people
+  it.zone = occParentZone(it); // its parent zone: kept within it (furniture: filled by its people; lights: lighting it)
+  if (cat === 'furniture') it.seed = Math.floor(Math.random() * 1e6); // who sits where: its own, kept by its copies
   return it;
 }
 function occNewArray(cat, box, level, confine = null) {
@@ -5906,6 +6632,16 @@ function occEdited() {
   const e = tools.tool ? tools.crowdLine?.editing : null;
   return e == null ? null : typeof e === 'string' ? occFind(e) : occ.crowds.find((x) => x.id === e) || null;
 }
+// Furniture being drawn (or its boundary edited): the zone's seats with it, against its Typical people,
+// to draw the boundary to the seats Typical expects ('' for lights, or a zone with no Typical)
+function occSeatNote(it, ed = null) {
+  if (occKind(it) !== 'furn' || !it.zone) return '';
+  const t = occTargetPeople(it.zone);
+  if (t == null) return '';
+  const seats = (x) => fittings(x).length * seatsOf(x).length;
+  const total = Math.max(0, (occPlacesBy()[it.zone] || 0) - (ed ? seats(ed) : 0)) + seats(it);
+  return `${total} of ${Math.round(t)} seats (Typical)`;
+}
 tools.arrayPreview = (cat, { box, shape }, level) => {
   let it;
   const ed = shape && occEdited();
@@ -5917,14 +6653,14 @@ tools.arrayPreview = (cat, { box, shape }, level) => {
     // overlapping more of the others than it does now: not kept (occCapped), so shown red
     let n = 0;
     for (const o of [...occ.lights, ...occ.furniture]) if (o !== ed && o.level === it.level && layerOf(o) === layerOf(it)) n += overlapCount(it, o);
-    return { pts: fittings(it).map(occPlanPt), u: occPlanDir(it.box.u), spec: presetOf(occ, it.preset) || it, overlaps: n > occOverlaps(ed), zone: it.zone, zoneLoops };
+    return { pts: fittings(it).map(occPlanPt), u: occPlanDir(it.box.u), spec: presetOf(occ, it.preset) || it, overlaps: n > occOverlaps(ed), zone: it.zone, zoneLoops, seats: occSeatNote(it, ed) };
   }
   if (shape) {
     const sh = occModelShape(shape), b = boxIn(sh);
     if (!(b.bw > 0.3 && b.bh > 0.3)) return null;
     it = occDraftArray(cat, { c: occPlanPt(b.c), u: occPlanDir(b.u), bw: b.bw, bh: b.bh }, level, { shape: sh });
   } else it = occDraftArray(cat, box, level);
-  return { pts: fittings(it).map(occPlanPt), u: occPlanDir(it.box.u), spec: presetOf(occ, it.preset), overlaps: occOverlaps(it) > 0, zone: it.zone, zoneLoops: it.zone ? tools.zoneLoops(level, [it.zone]) : null };
+  return { pts: fittings(it).map(occPlanPt), u: occPlanDir(it.box.u), spec: presetOf(occ, it.preset), overlaps: occOverlaps(it) > 0, zone: it.zone, zoneLoops: it.zone ? tools.zoneLoops(level, [it.zone]) : null, seats: occSeatNote(it) };
 };
 tools.crowdPreview = (shape, level) => {
   const ed = occEdited(), cr = ed && occKind(ed) === 'crowd' ? { ...occClone(ed), shape: occModelShape(shape) } : occDraftCrowd(occModelShape(shape), level);
@@ -5946,10 +6682,10 @@ const occNameOf = (it) => `${occKind(it)}:${it.id}`;
 
 // ----- the library (objlib.js) -----
 // The people the library offers to draw (their posture), and the one drawn next
-const OCC_PEOPLE = [{ id: 'seated', name: 'Seated', note: '0.85 m apart' }, { id: 'standing', name: 'Standing', note: '0.65 m apart' }];
+const OCC_PEOPLE = [{ id: 'seated', name: 'Seated' }, { id: 'standing', name: 'Standing' }];
 let occPeopleNext = 'seated';
-// each one's settings for the people drawn next (the library's People pane): density per m2, null: the zone's
-const occPeopleSet = { seated: { activity: 'typing', buffer: 0, density: null }, standing: { activity: 'standing', buffer: 0, density: null } };
+// each one's settings for the people drawn next (the library's People pane): spacing (m, the least between them)
+const occPeopleSet = { seated: { activity: 'typing', buffer: 0, spacing: SPACING.seated }, standing: { activity: 'standing', buffer: 0, spacing: SPACING.standing } };
 // always there with a model (folded to the side or open: its own ‹ and ›, remembered in this browser)
 const occLibOpen = true;
 // opened at a tab: a tool with things in it started (Window, Door: Openings; People, Furniture, Lights:
@@ -6072,6 +6808,7 @@ function libAsmIn(v, cat) {
 function dropOnto(x, y, cat) {
   const e = { clientX: x, clientY: y, button: 0, buttons: 0, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
   const fits = (kind, name) => {
+    if (cat === 'space' || cat === 'zset') return kind === 'zone' && !!model?.zones[name];
     if (cat === 'window' || cat === 'asm-glazing') return kind === 'window' && !!model?.windows[name];
     if (cat === 'door') return kind === 'door';
     if (cat.startsWith('asm-')) return (kind === 'surface' && !!model?.surfaces[name]?.zone) || (kind === 'wall' && !!massing);
@@ -6110,6 +6847,7 @@ let dropXY = [0, 0];
 // array or crowd the preset (as clicking the tile with it selected does)
 function dropGive(t, cat, id) {
   const { kind, name } = t;
+  if (cat === 'space' || cat === 'zset') { zoneTemplateGive(cat, id, name); occLibShow(); return; }
   if (cat === 'window' || cat === 'door') { openActive[cat] = id; occLib.focus = { cat, id }; openSetType([name], id); return; }
   if (cat === 'asm-glazing') { openGiveAsm([name], id); occLibShow(); return; }
   if (cat.startsWith('asm-')) {
@@ -6122,7 +6860,7 @@ function dropGive(t, cat, id) {
   if (!it) return;
   if (cat === 'people') {
     const set = occPeopleSet[id];
-    if (it.posture !== id) occCommit(`people ${id}`, () => { it.posture = id; if (set) it.activity = set.activity; });
+    if (it.posture !== id) occCommit(`people ${id}`, () => { it.posture = id; if (set) { it.activity = set.activity; it.spacing = set.spacing; } });
   } else {
     const p = presetOf(occ, id);
     occActive[cat] = id; occBarNames();
@@ -6152,12 +6890,428 @@ function libStart(cat, id) {
   else if (tools.last) tools.preview(tools.last);
   occLibShow();
 }
+// ----- zone configurations (occupancy.js: saveConfig, openConfig...; the library's Populate ▸ Configurations) -----
+// the zone an item belongs to: its parent zone; a light array's, the zone it is mostly over
+const cfgZoneOf = (it) => it.zone ?? (occKind(it) === 'light' ? occParentZone(it) : null);
+// the zones the selection is in: zones selected, or the zones of the surfaces, people, furniture or lights selected
+function cfgFocusZones() {
+  const out = [];
+  for (const n of selection.size ? selection : selected ? [selected] : []) {
+    const it = occFind(n), z = model?.zones[n] ? n : it ? cfgZoneOf(it) : model?.surfaces[n]?.zone ?? null;
+    if (z && !out.includes(z)) out.push(z);
+  }
+  return out;
+}
+// what a configuration holds, in a few words: its places (seats, and a crowd's people) and lights
+function cfgFig(items) {
+  const places = items.furniture.reduce((s, F) => s + fittings(F).length * seatsOf(F).length, 0) + items.crowds.reduce((s, c) => s + (c.count || 0), 0);
+  const lights = items.lights.reduce((s, L) => s + fittings(L).length, 0);
+  const parts = [places && `${places} place${places === 1 ? '' : 's'}`, lights && `${lights} light${lights === 1 ? '' : 's'}`].filter(Boolean);
+  return parts.join(' · ') || 'empty';
+}
+// a configuration in plan, fitted to a tile: its zone's floor, the furniture's and lights' places, the crowds' boundaries
+function cfgPic(c) {
+  const W = 64, H = 44, zo = model?.zones[c.zone];
+  const zs = (zo?.surfaces || []).flatMap((n) => model.surfaces[n]?.vertices.map((v) => v[2]) || []);
+  const z = zs.length ? Math.min(...zs) : 0, polys = occFloors(z).filter((f) => f.zone === c.zone).map((f) => f.poly);
+  const fur = c.items.furniture.flatMap((F) => fittings(F)), lit = c.items.lights.flatMap((L) => fittings(L)), cro = c.items.crowds.flatMap((cr) => loopsOf(cr.shape));
+  const all = [...polys.flat(), ...fur, ...lit, ...cro.flat()];
+  if (!all.length) return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"></svg>`;
+  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]), x0 = Math.min(...xs), y1 = Math.max(...ys);
+  const k = Math.min((W - 8) / (Math.max(...xs) - x0 || 1), (H - 8) / (y1 - Math.min(...ys) || 1));
+  const ox = (W - (Math.max(...xs) - x0) * k) / 2, oy = (H - (y1 - Math.min(...ys)) * k) / 2;
+  const P = (p) => `${(ox + (p[0] - x0) * k).toFixed(1)},${(oy + (y1 - p[1]) * k).toFixed(1)}`;
+  let g = polys.map((L) => `<polygon points="${L.map(P).join(' ')}" fill="none" stroke="var(--ink3)" stroke-width="1"/>`).join('');
+  g += cro.map((L) => `<polygon points="${L.map(P).join(' ')}" fill="#1FA39C" fill-opacity="0.2" stroke="#1FA39C" stroke-width="0.8"/>`).join('');
+  g += fur.map((p) => { const [x, y] = P(p).split(',').map(Number); return `<rect x="${(x - 1.3).toFixed(1)}" y="${(y - 1.3).toFixed(1)}" width="2.6" height="2.6" fill="#4A4A4A"/>`; }).join('');
+  g += lit.map((p) => { const [x, y] = P(p).split(','); return `<circle cx="${x}" cy="${y}" r="1.3" fill="#B8860B"/>`; }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true">${g}</svg>`;
+}
+function cfgItem(c, st) {
+  const H = nowH(), k = keyAt(occ, c.zone, H);
+  return { cat: 'config', id: String(c.id), name: c.name, zone: c.zone, fig: cfgFig(c.items), current: st.id === c.id, changed: st.id === c.id && st.changed,
+    when: kfWhen(H), keyNow: !!(k && k.h === H && k.cfg === c.id), keys: keysOf(occ, c.zone).filter((x) => x.cfg === c.id).map((x) => kfWhen(x.h)) };
+}
+// a zone's New: what it holds now, with the name it would be saved under
+const cfgNewItem = (zone) => ({ cat: 'config', id: `new:${zone}`, isNew: true, zone, name: `Configuration ${(occ.configs || []).filter((c) => c.zone === zone).length + 1}`, fig: cfgFig(zoneItems(occ, zone, cfgZoneOf)) });
+// the zone selected alone (the library opens at its configuration)
+const cfgZoneSel = () => { const n = principalOf(selection.size ? selection : new Set(selected ? [selected] : [])); return n.length === 1 && model?.zones[n[0]] ? n[0] : null; };
+// The zones in the active view: a plan's, those on its level; the 3D view's (or any other), all
+function cfgViewZones() {
+  if (!model) return [];
+  const el = ws.active(), c = [...tools.contexts].find((x) => el?.contains(x.el)), L = c?.level?.();
+  if (Number.isInteger(L)) return [...new Set(occFloors(occLevelZ(L)).map((f) => f.zone))];
+  return Object.keys(model.zones);
+}
+// of those, the ones not saved as they are: holding something, on no configuration or changed since
+const cfgUnsaved = () => cfgViewZones().filter((z) => { const st = configStatus(occ, z, cfgZoneOf), it = zoneItems(occ, z, cfgZoneOf); return (st.id == null || st.changed) && (it.crowds.length || it.furniture.length || it.lights.length); });
+// New: the zone saved as it is now (under the name given, else its next Configuration n), its name box ready
+function cfgNew(zone, name = '') {
+  let made = null;
+  occCommit(`configuration of ${zone} saved`, () => { made = saveConfig(occ, zone, name, cfgZoneOf); });
+  occLibShow();
+  if (made != null) occLib.rename(made);
+}
+// a configuration's tile clicked: opened in its zone (unless it is open there as saved); New: the zone saved as one
+function cfgPick(id) {
+  if (String(id).startsWith('new:')) { cfgNew(String(id).slice(4)); return; }
+  const c = occ.configs?.find((x) => x.id === Number(id));
+  if (!c) return;
+  occLib.focus = { cat: 'config', id: String(c.id) };
+  const st = configStatus(occ, c.zone, cfgZoneOf);
+  if (st.id !== c.id || st.changed) {
+    occCommit(`${c.name} opened in ${c.zone}`, () => openConfig(occ, c.id, cfgZoneOf));
+    // what was selected in the zone is gone (its copies have new ids): the zone selected instead
+    if ((selected && !occFind(selected) && /^(crowd|light|furn):/.test(selected)) || [...selection].some((n) => /^(crowd|light|furn):/.test(n) && !occFind(n))) selectNames([c.zone]);
+  }
+  occLibShow();
+}
+const cfgFind = (id) => occ.configs?.find((x) => x.id === Number(id));
+// ----- zone keyframes (occupancy.js keyAt...; PLAN.md, Zone configurations and keyframes) -----
+// Each zone's own track: from a keyframe's hour it holds the keyframe's configuration (or what the zone
+// held when it was keyframed, not saved) until its next. As the hour reaches another keyframe, the zone
+// is put to it; what it held that is kept nowhere (no configuration, not the keyframe it was at) goes as
+// one undo step, and a notice says so. kfShown: the keyframe each zone was last put to (or found at), so
+// changes made since stay until the hour reaches another.
+let kfShown = {};
+const nowH = () => hourIndex(Number($('day').value), hourEnding());
+const kfWhen = (h) => `${dateOf(Math.floor(h / 24) + 1).label} ${pad2(h % 24)}:00`;
+const kfZones = () => [...new Set((occ.keys || []).map((k) => k.zone))].filter((z) => model?.zones[z]);
+function kfHolds(zone) { const it = zoneItems(occ, zone, cfgZoneOf); return it.crowds.length + it.furniture.length + it.lights.length > 0; }
+const kfNowKey = (zone) => itemsKey(zoneItems(occ, zone, cfgZoneOf));
+const kfName = (k) => (k.cfg != null ? cfgFind(k.cfg)?.name ?? '?' : 'as keyframed');
+// the keyframes each zone is at now taken as shown (after an undo, or one made here: nothing to open)
+function kfSync(h = nowH()) { kfShown = {}; for (const z of kfZones()) kfShown[z] = keyAt(occ, z, h)?.id; }
+// The zones put to the keyframes they are at, hour h. inCommit: within an undo step being made (put
+// as part of it). Returns 'committed' when it made its own undo step (the air then solved), else whether
+// any zone changed.
+function followKeys(h, inCommit = false) {
+  if (!model || !occ.keys?.length) return false;
+  kfTie();
+  const todo = [];
+  for (const zone of kfZones()) {
+    const k = keyAt(occ, zone, h);
+    if (!k || kfShown[zone] === k.id) continue;
+    const prev = occ.keys.find((x) => x.id === kfShown[zone]);
+    kfShown[zone] = k.id;
+    const items = keyItems(occ, k), now = kfNowKey(zone);
+    if (!items || itemsKey(items) === now) continue;
+    const pi = prev && keyItems(occ, prev);
+    const kept = !kfHolds(zone) || (occ.configs || []).some((c) => c.zone === zone && itemsKey(c.items) === now) || (pi && itemsKey(pi) === now);
+    todo.push({ zone, k, items, lost: !kept });
+  }
+  if (!todo.length) return false;
+  const open = () => { for (const t of todo) { openItems(occ, t.zone, t.items, cfgZoneOf); if (t.k.cfg != null) occ.zoneCfg[t.zone] = t.k.cfg; else delete occ.zoneCfg[t.zone]; } };
+  const gone = () => { if ((selected && /^(crowd|light|furn):/.test(selected) && !occFind(selected)) || [...selection].some((n) => /^(crowd|light|furn):/.test(n) && !occFind(n))) { selectNames([]); showInfo(null); } };
+  if (inCommit) { open(); return true; }
+  const lost = todo.filter((t) => t.lost);
+  if (lost.length) {
+    occCommit(`${lost.map((t) => t.zone).join(', ')} put to ${lost.length === 1 ? 'its keyframe' : 'their keyframes'}`, open);
+    popMessage(`${lost.map((t) => t.zone).join(', ')} had changes kept nowhere (no configuration, no keyframe): put to ${lost.length === 1 ? 'its keyframe' : 'their keyframes'} here. Ctrl+Z puts the changes back.`, true);
+    gone();
+    return 'committed';
+  }
+  open(); occCache.clear(); gone(); occDraw(); occLib.refresh(); kcalRender();
+  return true;
+}
+// A zone keyframed at hour H to what it holds: its configuration where it holds one as saved, else its
+// items as they are (kept with the keyframe only)
+function kfSetZone(zone, H) {
+  const st = configStatus(occ, zone, cfgZoneOf);
+  if (st.id != null && !st.changed) setKey(occ, zone, H, st.id);
+  else setKey(occ, zone, H, null, zoneItems(occ, zone, cfgZoneOf));
+}
+// is a zone keyframed at H to what it holds?
+const kfKeyedNow = (zone, H = nowH()) => { const k = keyAt(occ, zone, H), it = k && keyItems(occ, k); return !!(k && k.h === H && it && itemsKey(it) === kfNowKey(zone)); };
+// Zones keyframed at the hour shown to what they hold: one undo step
+function kfKeyZones(zones, what = '') {
+  const H = nowH();
+  zones = zones.filter((z) => !kfKeyedNow(z, H));
+  if (!zones.length) { popMessage(what ? `${what} already keyframed at ${kfWhen(H)} to what ${what === 'Every zone in this view' ? 'each holds' : 'they hold'}.` : 'Nothing to keyframe here.'); return; }
+  occCommit(`${zones.length === 1 ? zones[0] : `${zones.length} zones`} keyframed at ${kfWhen(H)}`, () => { for (const z of zones) kfSetZone(z, H); });
+  kfSync(H);
+  popMessage(`${zones.length === 1 ? zones[0] : `${zones.length} zones`} keyframed at ${kfWhen(H)}.`);
+  kcalRender(); occLibShow();
+}
+// A configuration keyframed now in its zone: what the zone holds, where it holds this one; else this one,
+// opened there (one undo step)
+function kfMake(id) {
+  const c = cfgFind(id), H = nowH();
+  if (!c) return;
+  if (configStatus(occ, c.zone, cfgZoneOf).id === c.id) { kfKeyZones([c.zone]); return; }
+  occCommit(`${c.name} keyframed at ${kfWhen(H)}`, () => { setKey(occ, c.zone, H, c.id); followKeys(H, true); });
+  kfSync(H);
+  kcalRender(); occLibShow();
+}
+// the zones in the view to keyframe: those holding anything, or keyframed before, not keyframed here to what they hold
+const kfKeyable = (H = nowH()) => cfgViewZones().filter((z) => (kfHolds(z) || keysOf(occ, z).length) && !kfKeyedNow(z, H));
+const kfAll = () => kfKeyZones(kfKeyable(), 'Every zone in this view');
+const kfSelected = () => kfKeyZones(cfgFocusZones().filter((z) => model?.zones[z]), 'The zones selected are');
+// to hour h of the year (its day and hour, as the sliders would)
+function kfGo(h) {
+  if (play) setPlaying(false);
+  kcal.day = null;
+  $('day').value = Math.floor(h / 24) + 1;
+  $('hour').value = (h % 24) * 60;
+  $('day').dispatchEvent(new Event('input', { bubbles: true }));
+  $('hour').dispatchEvent(new Event('input', { bubbles: true }));
+}
+// the zones whose keyframes show (in the calendar, and for the jumps): those selected, else every one keyframed
+const kfShownZones = () => { const f = cfgFocusZones(); return f.length ? f : kfZones(); };
+const kfShownKeys = () => { const zs = kfShownZones(); return (occ.keys || []).filter((k) => zs.includes(k.zone)); };
+function kfJump(dir) {
+  const hs = [...new Set(kfShownKeys().map((k) => k.h))].sort((a, b) => a - b);
+  if (!hs.length) return;
+  const H = nowH(), to = dir > 0 ? hs.find((h) => h > H) ?? hs[0] : [...hs].reverse().find((h) => h < H) ?? hs[hs.length - 1];
+  kfGo(to);
+}
+// ----- what EnergyPlus and the CO2 balance take from the keyframes (loads.js, through the year) -----
+// A keyframed zone's spans through the year, each with what it holds: [{ from, to, items }] (the last on
+// to the first, the year round), or null
+function kfSpans(zone) {
+  kfTie();
+  const ks = keysOf(occ, zone).filter((k) => keyItems(occ, k));
+  return ks.length ? ks.map((k, i) => ({ from: k.h, to: (ks[i + 1] ?? ks[0]).h, items: keyItems(occ, k) })) : null;
+}
+const kfInSpan = (s, h, n) => n === 1 || (s.from <= s.to ? h >= s.from && h < s.to : h >= s.from || h < s.to);
+// what items give a zone: its places, and its light fittings
+function occMeasure(zone, items) {
+  const S = { ...occ, crowds: items.crowds || [], furniture: items.furniture || [], lights: items.lights || [] }, fl = (z) => floorsAt(model, z);
+  return { places: placesOf(S, peopleOf, fl).filter((p) => p.zone === zone).length, fits: lightFittings(S, fl).filter((f) => f.zone === zone) };
+}
+// a zone's lights for EnergyPlus from its fittings: the watts at 1.0, and (switched) the fraction lit at each schedule value
+function occLightsOf(zone, fits) {
+  const r = occLightsRec(zone), L = occLightsFull(zone, fits.reduce((s, f) => s + f.watts, 0));
+  if (!(L > 0)) return { watts: 0, map: null };
+  const memo = new Map();
+  return { watts: L, map: r.dim ? null : (v) => { if (!memo.has(v)) memo.set(v, (lightsAt(fits, () => ({ watts: L * v, dim: false })).zones[zone]?.on || 0) / L); return memo.get(v); } };
+}
+// each keyframed zone's places through the year: { zone: [{ from, to, places }] }
+const kfPlaces = () => Object.fromEntries(kfZones().map((z) => [z, kfSpans(z).map((s) => ({ from: s.from, to: s.to, places: occMeasure(z, s.items).places }))]));
+// ----- beside the keyframes in the calendar: the occupancy schedules' events and the people expected
+// against the places (each a toggle in its header) -----
+const kcalOpt = { events: localStorage.getItem('nvv.kcal.events') !== '0', people: localStorage.getItem('nvv.kcal.people') === '1' };
+// the zones they are shown for: those selected, else every zone
+const kcalZones = () => { const f = cfgFocusZones().filter((z) => model?.zones[z]); return f.length ? f : Object.keys(model?.zones || {}); };
+// an event's runs of days now (schedrules.js), or null when it is gone
+const eventRuns = (s, r) => rulesOf(model.epjson, s)?.rules.find((x) => x.id === r && !x.repeats)?.dates || null;
+// keyframes tied to an event moved to its dates now (an edit to the schedule, or its undo)
+function kfTie() { if (model && occ.keys?.some((k) => k.tie)) followTies(occ, (t) => eventRuns(t.s, t.r)); }
+const kcalRunWords = ([a, b]) => (a === b ? dateOf(a + 1).label : `${dateOf(a + 1).label} – ${dateOf(b + 1).label}`);
+// The events of the zones' occupancy schedules: [{ s, r, name, runs, zones, col }], each its own colour
+// spread along a gradient (categories)
+function kcalEvents(zones) {
+  const by = new Map();
+  for (const z of zones) {
+    const s = model.zones[z]?.people?.schedule, rs = s && rulesOf(model.epjson, s);
+    if (!rs) continue;
+    for (const r of rs.rules) {
+      if (r.repeats || !r.dates?.length) continue;
+      const key = `${s}|${r.id}`;
+      if (!by.has(key)) by.set(key, { s, r: r.id, name: r.name || 'Event', runs: r.dates, zones: [] });
+      by.get(key).zones.push(z);
+    }
+  }
+  const out = [...by.values()];
+  out.forEach((e, i) => { e.col = `#${rampAt('spectral', out.length > 1 ? i / (out.length - 1) : 0.15).getHexString()}`; });
+  return out;
+}
+// Each hour's people expected (schedule × Typical, to Max) against the places then (its keyframes'), the
+// zones' worst: above 1 more people than places (the most short), below 1 places spare (the emptiest);
+// null where no zone expects a person and has places drawn
+function kcalRatio(zones) {
+  const kp = kfPlaces(), by = occPlacesBy();
+  return (h) => {
+    let w = null;
+    for (const z of zones) {
+      const p = model.zones[z]?.people, t = occTargetPeople(z);
+      if (!p || t == null) continue;
+      const want = peopleAt(t, occMaxPeople(z), p.schedule ? scheduleValues(p.schedule)?.[h] ?? 1 : 1, 0);
+      const sp = kp[z], places = sp ? sp.find((s) => kfInSpan(s, h, sp.length))?.places ?? 0 : by[z] || 0;
+      if (want < 1 || !places) continue;
+      w = kcalWorse(w, want / places);
+    }
+    return w;
+  };
+}
+const kcalWorse = (w, r) => (r == null ? w : w == null ? r : r > 1 ? (w <= 1 || r > w ? r : w) : w < 1 && r < w ? r : w);
+// half the places filled: the gradient's cool end; twice as many people as places: its warm end
+const kcalRatioCol = (r) => `#${rampAt('coolwarm', Math.max(0, Math.min(1, 0.5 + Math.log2(r) / 2))).getHexString()}`;
+// ----- the calendar (Environment, beside the date): week, month and year -----
+// The zones shown keyframed at the same hour are one mark: moved, copied (Alt) and deleted together; a
+// zone's alone, with it selected. Marks picked: click (Shift adds, Ctrl takes out), or a box dragged
+// over them (Shift adds, Ctrl takes out). kcal.sel: the hours picked.
+const kcal = { mode: 'week', day: null, sel: new Set(), drag: null, box: null, lay: null, marks: [] };
+var kcalReady = false; // eslint-disable-line no-var -- (the hour is set before these lines run)
+const MDAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31], MSTART = MDAYS.map((_, m) => MDAYS.slice(0, m).reduce((s, n) => s + n, 1));
+const MNAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const kfDow = (d) => { const w = model ? weekdayOn(model.epjson, d - 1) : null; return w ? ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].indexOf(w) : (d - 1) % 7; }; // 0: Monday
+function kcalRender() {
+  const box = $('kcal');
+  kfTie();
+  kfNavButtons();
+  if (!box || !$('kcal-dd').open) return;
+  if (!model) { box.innerHTML = '<span class="muted">Open a model first.</span>'; return; }
+  const H = nowH(), nowD = Math.floor(H / 24) + 1, anchor = kcal.day ?? nowD, zones = kfShownZones(), focus = cfgFocusZones().length > 0;
+  const keys = kfShownKeys(), byH = new Map();
+  for (const k of keys) (byH.get(k.h) || byH.set(k.h, []).get(k.h)).push(k);
+  const hours = [...byH.keys()].sort((a, b) => a - b), shade = 'var(--ink3)';
+  // the spans between the marks shaded in turn
+  const parity = (h) => { let i = -1; for (let j = 0; j < hours.length; j++) if (hours[j] <= h) i = j; return (i < 0 ? hours.length - 1 : i) % 2; };
+  kcal.marks = [];
+  const zs = kcalZones(), evs = kcalOpt.events ? kcalEvents(zs) : [], ratio = kcalOpt.people ? kcalRatio(zs) : null;
+  kcal.evs = evs;
+  const dayRatio = (d) => { let w = null; for (let hr = 0; hr < 24; hr++) w = kcalWorse(w, ratio((d - 1) * 24 + hr)); return w; };
+  const dayEvs = (d) => evs.map((e, n) => ({ e, n, i: e.runs.findIndex(([a, b]) => d - 1 >= a && d - 1 <= b) })).filter((x) => x.i >= 0);
+  // an event's bar (its name in it where there is room); clicked: keyframe the zones over it
+  const evBar = (n, i, x, y, w, h, named) => {
+    const e = evs[n], tip = `${e.name}: ${e.runs.map(kcalRunWords).join(', ')} (the occupancy schedule of ${e.zones.join(', ')}). Click to keyframe over it`;
+    return `<g class="kev" data-ev="${n}.${i}"><rect x="${x}" y="${y}" width="${Math.max(2, w)}" height="${h}" rx="1.5" fill="${e.col}"/>${named && w > 24 ? `<text x="${x + 3}" y="${y + h - 1.6}" class="kevt">${esc(e.name.slice(0, Math.floor((w - 6) / 5)))}</text>` : ''}<title>${esc(tip)}</title></g>`;
+  };
+  const tint = (x, y, w, h, col, op) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${col}" fill-opacity="${op}" pointer-events="none"/>`;
+  // a mark: one diamond for the zones' keyframes at those hours (their names: below, and in its tip)
+  const mark = (hs, x, y, r = 4.5) => {
+    kcal.marks.push({ hs, x, y });
+    const tip = hs.map((h) => `${kfWhen(h)}: ${byH.get(h).map((k) => `${k.zone} ${kfName(k)}${k.tie ? ` (${k.tie.end ? 'after' : 'for'} an event: follows its dates)` : ''}`).join(', ')}`).join('\n');
+    const sel = hs.some((h) => kcal.sel.has(h));
+    return `<g class="kmark${sel ? ' sel' : ''}" data-hs="${hs.join(',')}"><path class="kdia" d="M${x} ${y - r}L${x + r} ${y}L${x} ${y + r}L${x - r} ${y}Z"/><rect x="${x - r - 3}" y="${y - r - 9}" width="${2 * r + 14}" height="${2 * r + 12}" fill="transparent"/><title>${esc(`${tip}\nDrag to move (Alt: copy); double-click to go there`)}</title></g>`;
+  };
+  let g = '', W = 0, Ht = 0, title = '';
+  if (kcal.mode === 'week') {
+    const start = anchor - kfDow(anchor), wev = evs.map((e, n) => n).filter((n) => evs[n].runs.some(([a, b]) => a + 1 <= start + 6 && b + 1 >= start)).slice(0, 3);
+    const x0 = 30, y0 = 26 + wev.length * 9, cw = 52, ch = 7;
+    W = x0 + 7 * cw + 2; Ht = y0 + 24 * ch + 2;
+    kcal.lay = { mode: 'week', x0, y0, cw, ch, start };
+    title = `${dateOf(Math.max(1, start)).label} – ${dateOf(Math.min(365, start + 6)).label}`;
+    for (let i = 0; i < 7; i++) {
+      const d = start + i, x = x0 + i * cw, ok = d >= 1 && d <= 365;
+      g += `<text x="${x + cw / 2}" y="9" class="kax" text-anchor="middle">${['M', 'T', 'W', 'T', 'F', 'S', 'S'][i]}</text><text x="${x + cw / 2}" y="20" class="kax kdn${d === nowD ? ' now' : ''}" text-anchor="middle">${ok ? dateOf(d).day : ''}</text>`;
+      if (ok && hours.length > 1) {
+        let from = 0, p = parity((d - 1) * 24);
+        for (let hr = 1; hr <= 24; hr++) {
+          const q = hr < 24 ? parity((d - 1) * 24 + hr) : null;
+          if (q !== p) { g += `<rect x="${x}" y="${y0 + from * ch}" width="${cw}" height="${(hr - from) * ch}" fill="${shade}" fill-opacity="${p ? 0.22 : 0.08}"/>`; from = hr; p = q; }
+        }
+      }
+      g += `<rect x="${x}" y="${y0}" width="${cw}" height="${24 * ch}" class="kday${d === nowD ? ' now' : ''}${ok ? '' : ' off'}"/>`;
+    }
+    wev.forEach((n, li) => evs[n].runs.forEach(([a, b], i) => {
+      const d0 = Math.max(a + 1, start), d1 = Math.min(b + 1, start + 6);
+      if (d0 > d1) return;
+      const x = x0 + (d0 - start) * cw, w = (d1 - d0 + 1) * cw;
+      g += tint(x, y0, w, 24 * ch, evs[n].col, 0.12) + evBar(n, i, x + 1, 27 + li * 9, w - 2, 8, true);
+    }));
+    if (ratio) for (let i = 0; i < 7; i++) { const d = start + i; if (d >= 1 && d <= 365) for (let hr = 0; hr < 24; hr++) { const r = ratio((d - 1) * 24 + hr); if (r != null) g += tint(x0 + i * cw + 1, y0 + hr * ch, 6, ch, kcalRatioCol(r), 1); } }
+    for (const hr of [0, 6, 12, 18]) g += `<text x="${x0 - 4}" y="${y0 + hr * ch + 4}" class="kax" text-anchor="end">${pad2(hr)}</text><line x1="${x0}" x2="${x0 + 7 * cw}" y1="${y0 + hr * ch}" y2="${y0 + hr * ch}" class="kgrid"/>`;
+    if (nowD >= start && nowD < start + 7) g += `<rect x="${x0 + (nowD - start) * cw}" y="${y0 + (H % 24) * ch}" width="${cw}" height="${ch}" class="know"/>`;
+    for (const h of hours) { const d = Math.floor(h / 24) + 1; if (d >= start && d < start + 7) g += mark([h], x0 + (d - start) * cw + cw / 2, y0 + ((h % 24) + 0.5) * ch); }
+  } else if (kcal.mode === 'month') {
+    const m = dateOf(anchor).month - 1, first = MSTART[m], lead = kfDow(first), rows = Math.ceil((lead + MDAYS[m]) / 7), x0 = 2, y0 = 16, cw = 54, ch = 30;
+    W = x0 + 7 * cw + 2; Ht = y0 + rows * ch + 2;
+    kcal.lay = { mode: 'month', x0, y0, cw, ch, first, lead, n: MDAYS[m] };
+    title = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][m];
+    ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach((w, i) => { g += `<text x="${x0 + i * cw + cw / 2}" y="11" class="kax" text-anchor="middle">${w}</text>`; });
+    for (let i = 0; i < MDAYS[m]; i++) {
+      const d = first + i, c = lead + i, x = x0 + (c % 7) * cw, y = y0 + Math.floor(c / 7) * ch, hs = hours.filter((h) => Math.floor(h / 24) + 1 === d);
+      g += `<rect x="${x}" y="${y}" width="${cw}" height="${ch}" class="kday${d === nowD ? ' now' : ''}"/><text x="${x + 3}" y="${y + 10}" class="kax">${i + 1}</text>`;
+      const dr = ratio && dayRatio(d);
+      if (dr) g += tint(x, y, cw, ch, kcalRatioCol(dr), 0.45);
+      dayEvs(d).slice(0, 3).forEach(({ n, i: ri }, li) => { g += evBar(n, ri, x + 2, y + ch - 4 - li * 4, cw - 4, 3, false); });
+      if (hs.length) g += mark(hs, x + cw / 2, y + 19, 4);
+    }
+  } else {
+    const x0 = 28, y0 = 14, cw = 11.6, ch = 13;
+    W = x0 + 31 * cw + 2; Ht = y0 + 12 * ch + 2;
+    kcal.lay = { mode: 'year', x0, y0, cw, ch };
+    title = 'The year';
+    for (const dd of [1, 10, 20, 31]) g += `<text x="${x0 + (dd - 0.5) * cw}" y="10" class="kax" text-anchor="middle">${dd}</text>`;
+    for (let m = 0; m < 12; m++) {
+      const y = y0 + m * ch;
+      g += `<text x="${x0 - 4}" y="${y + 9}" class="kax" text-anchor="end">${MNAMES[m]}</text>`;
+      for (let i = 0; i < MDAYS[m]; i++) {
+        const d = MSTART[m] + i, x = x0 + i * cw, hs = hours.filter((h) => Math.floor(h / 24) + 1 === d);
+        g += `<rect x="${x}" y="${y}" width="${cw}" height="${ch}" class="kday${d === nowD ? ' now' : ''}"/>`;
+        const dr = ratio && dayRatio(d);
+        if (dr) g += tint(x, y, cw, ch, kcalRatioCol(dr), 0.55);
+        const de = dayEvs(d)[0];
+        if (de) g += evBar(de.n, de.i, x + 1, y + ch - 3, cw - 2, 2.5, false);
+        if (hs.length) g += mark(hs, x + cw / 2, y + ch / 2, 3.6);
+      }
+    }
+  }
+  const mode = (m, w, tip) => `<button type="button" class="seg" data-kc="mode" data-m="${m}" aria-pressed="${kcal.mode === m}" title="${tip}">${w}</button>`;
+  // the zones keyframed now (a week: at this hour; a month or the year: on this day)
+  const nowZs = [...new Set(keys.filter((k) => (kcal.mode === 'week' ? k.h === H : Math.floor(k.h / 24) + 1 === nowD)).map((k) => k.zone))];
+  const legend = nowZs.length ? `<span title="${esc(`Keyframed ${kcal.mode === 'week' ? `at ${kfWhen(H)}` : `on ${dateOf(nowD).label}`}`)}">${nowZs.map(esc).join(', ')}</span>` : '';
+  box.innerHTML = `<div class="kchead"><span class="segs">${mode('week', 'Week', 'Each day a column, the hours down it')}${mode('month', 'Month', 'The month\'s days, their keyframes in each')}${mode('year', 'Year', 'Every day of the year, by month')}</span>`
+    + `<span class="segs ktog"><button type="button" class="seg" data-kc="tog" data-t="events" aria-pressed="${kcalOpt.events}" title="The events of the zones' occupancy schedules (the zones selected, else every zone), as bars over their days. Click one to keyframe the zones over it: its layout from its first day, and back at its end">Events</button><button type="button" class="seg" data-kc="tog" data-t="people" aria-pressed="${kcalOpt.people}" title="The people expected (schedule × Typical, to Max) against the places drawn then, the zones' worst: warm where more people are expected than there are places, cool where places are spare (hours with nobody expected left blank)">People</button></span>`
+    + `<button type="button" class="pbtnx" data-kc="page" data-dir="-1" title="Back a ${kcal.mode}">‹</button><span class="kctitle">${esc(title)}</span><button type="button" class="pbtnx" data-kc="page" data-dir="1" title="On a ${kcal.mode}">›</button></div>`
+    + `<svg class="kcsvg" width="${W}" height="${Ht}" viewBox="0 0 ${W} ${Ht}"><title>Keyframes of ${focus ? 'the zones selected' : 'every zone'} (select one zone to change its own alone). Drag a keyframe to another ${kcal.mode === 'week' ? 'day or hour' : 'day (it keeps its hour)'}, Alt to copy it; click to pick, Shift to add, Ctrl to take out, or drag a box; Delete takes them out; double-click to go there</title>${g}<rect id="kc-hl" class="khl" x="-99" y="-99" width="0" height="0"/><rect id="kc-box" class="kbox" x="-99" y="-99" width="0" height="0"/></svg>`
+    + `<div class="kclegend">${legend}${ratio ? `<span class="kcratio" title="People expected against places: half the places filled at the cool end, as many as places in the middle, twice as many at the warm end">Places spare <i style="background:${rampCss('coolwarm')}"></i> more people</span>` : ''}</div><div id="kc-foot"></div>`;
+  kcalFoot();
+}
+// under the calendar: Keyframe (the zones selected; all in view), and the keyframes picked (Delete)
+function kcalFoot() {
+  const el = $('kc-foot');
+  if (!el) return;
+  for (const m of $('kcal').querySelectorAll('.kmark')) m.classList.toggle('sel', m.dataset.hs.split(',').some((h) => kcal.sel.has(Number(h))));
+  const keys = kfShownKeys(), picked = keys.filter((k) => kcal.sel.has(k.h)), hs = [...new Set(picked.map((k) => k.h))].sort((a, b) => a - b);
+  const fz = cfgFocusZones().filter((z) => model?.zones[z]), nAll = kfKeyable().length, H = nowH();
+  const kb = (act, word, n, tip) => `<button type="button" class="pbtn" data-kc="${act}"${n ? '' : ' disabled'} title="${esc(tip)}">${word}</button>`;
+  el.innerHTML = `<div class="poprow kfbtns">${kb('key-sel', `◆ Keyframe ${fz.length === 1 ? esc(fz[0]) : 'selected'}`, fz.length && fz.some((z) => !kfKeyedNow(z, H)), fz.length ? `${fz.join(', ')} keyframed at ${kfWhen(H)} to what ${fz.length === 1 ? 'it holds' : 'they hold'} (saved or not)` : 'Select a zone (or what is in it) to keyframe it')}${kb('key-all', `◆ Keyframe all in view${nAll ? ` (${nAll})` : ''}`, nAll, nAll ? `Every zone in the active view that holds anything, keyframed at ${kfWhen(H)} to what it holds (saved or not): ${nAll}` : 'Every zone in the active view is keyframed here to what it holds')}</div>`
+    + (hs.length ? `<div class="poprow kfsel"><span>◆ ${picked.length} keyframe${picked.length === 1 ? '' : 's'}: ${esc(hs.slice(0, 3).map(kfWhen).join(', '))}${hs.length > 3 ? '…' : ''}</span><button type="button" class="pbtn danger" data-kc="del" title="Take the keyframes picked out (Delete): each zone holds the one before until its next">Delete</button></div>`
+      : `<div class="muted kfhint">${keys.length ? `${keys.length} keyframe${keys.length === 1 ? '' : 's'}${fz.length ? ' of the zones selected' : ''}` : 'No keyframes yet'}</div>`);
+}
+// the day (and hour, in a week) under the pointer, or null
+function kcalCell(svg, ev) {
+  const L = kcal.lay, r = svg.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+  if (!L) return null;
+  if (L.mode === 'week') { const i = Math.floor((x - L.x0) / L.cw), hr = Math.floor((y - L.y0) / L.ch), d = L.start + i; return i >= 0 && i < 7 && hr >= 0 && hr < 24 && d >= 1 && d <= 365 ? { d, hr, rect: [L.x0 + i * L.cw, L.y0 + hr * L.ch, L.cw, L.ch] } : null; }
+  if (L.mode === 'month') { const ci = Math.floor((x - L.x0) / L.cw), ri = Math.floor((y - L.y0) / L.ch), i = ri * 7 + ci - L.lead; return ci >= 0 && ci < 7 && ri >= 0 && i >= 0 && i < L.n ? { d: L.first + i, rect: [L.x0 + ci * L.cw, L.y0 + ri * L.ch, L.cw, L.ch] } : null; }
+  const i = Math.floor((x - L.x0) / L.cw), m = Math.floor((y - L.y0) / L.ch);
+  return m >= 0 && m < 12 && i >= 0 && i < MDAYS[m] ? { d: MSTART[m] + i, rect: [L.x0 + i * L.cw, L.y0 + m * L.ch, L.cw, L.ch] } : null;
+}
+kcalReady = true;
+function kfNavButtons() {
+  const n = kfShownKeys().length;
+  for (const id of ['kf-prev', 'kf-next']) { const b = $(id); if (b) b.disabled = !model || !n; }
+}
 const occLib = new ObjLibrary($('objlib'), {
+  configs: () => {
+    if (!model) return null;
+    const focus = cfgFocusZones(), all = occ.configs || [];
+    const zones = focus.length ? focus : [...new Set(all.map((c) => c.zone))];
+    const groups = zones.map((zone) => {
+      const st = configStatus(occ, zone, cfgZoneOf);
+      const tiles = all.filter((c) => c.zone === zone).map((c) => ({ ...cfgItem(c, st), id: c.id, pic: cfgPic(c) }));
+      if (focus.length === 1) tiles.push({ id: `new:${zone}`, isNew: true, zone });
+      return { zone, tiles };
+    }).filter((g) => g.tiles.length);
+    return { groups, empty: focus.length > 1 ? 'None saved for these zones yet: select one zone to save what it holds.' : 'Select a zone to save what it holds (its people, furniture and lights) as a configuration.' };
+  },
+  configItem: (id) => { if (String(id).startsWith('new:')) return cfgNewItem(String(id).slice(4)); const c = cfgFind(id); return c ? cfgItem(c, configStatus(occ, c.zone, cfgZoneOf)) : null; },
+  onConfigNew: (zone, name = '') => cfgNew(zone, name),
+  onConfigKey: (id) => kfMake(id),
+  viewKeyable: () => kfKeyable().length,
+  onKeyAll: () => kfAll(),
+  onConfigFocus: () => {},
+  viewZones: () => cfgUnsaved().length,
+  // every zone in the view not saved as it is: each a new configuration, one undo step
+  onConfigSaveAll: (name) => {
+    const zones = cfgUnsaved();
+    if (!zones.length) { occLibShow(); return; }
+    occCommit(`${zones.length} configuration${zones.length === 1 ? '' : 's'} saved`, () => { for (const z of zones) { const taken = new Set((occ.configs || []).filter((c) => c.zone === z).map((c) => c.name)); let nm = name; for (let k = 2; nm && taken.has(nm); k++) nm = `${name} ${k}`; saveConfig(occ, z, nm, cfgZoneOf); } });
+    popMessage(`${zones.length === 1 ? `${zones[0]} saved as a configuration` : `${zones.length} zones saved as configurations`}${name ? ` (${name})` : ''}.`);
+    occLibShow();
+  },
+  onConfigSet: (id, key, v) => { const c = cfgFind(id); if (c && key === 'name' && v !== c.name) occCommit('configuration renamed', () => { c.name = v; }); occLibShow(); },
+  onConfigSave: (id) => { const c = cfgFind(id); if (c) occCommit(`${c.name} saved`, () => overwriteConfig(occ, c.id, cfgZoneOf)); occLibShow(); },
+  onConfigDelete: (id) => { const c = cfgFind(id); if (c) occCommit(`${c.name} deleted`, () => deleteConfig(occ, c.id)); occLib.focus = null; occLibShow(); },
   lib: () => [...occ.lib, ...OPEN_TYPES.filter((t) => t.cat === 'window'), openNew('window'), ...OPEN_TYPES.filter((t) => t.cat === 'door'), openNew('door'), ...asmItems()],
   asmPane: (id) => asmPane(id),
   openAsm: (q) => (model ? openAsmSelect(q) : ''),
   tabFoot: (tab) => (tab === 'assemblies' && model ? `<div class="poprow"><button type="button" class="pbtn" data-act="asm-new" title="A new assembly of one layer, to build up below and give to surfaces">New assembly</button></div><div class="poprow">${tplSearch('asm-tpl', "An assembly or glazing from the library's templates, brought into the model with its materials and type: ASHRAE 90.1-2019 and NECB 2020 by climate zone, and the US DOE reference buildings' by climate zone. Type any part of a name, its set or its type")}</div>` : ''),
-  people: () => OCC_PEOPLE,
+  people: () => OCC_PEOPLE.map((q) => ({ ...q, note: `${fmt(occPeopleSet[q.id].spacing, 2)} m apart` })),
   peopleSet: (id) => { const q = OCC_PEOPLE.find((x) => x.id === id); return q && occPeopleSet[id] ? { ...q, cat: 'people', ...occPeopleSet[id] } : null; },
   onPeopleSet: (id, key, v) => { if (!occPeopleSet[id]) return; occPeopleSet[id][key] = v; occLib.refresh(); if (tools.last) tools.preview(tools.last); },
   uses: (id) => (openTypeOf(id) ? openUses(id) : asmItems().find((x) => x.id === id)?.uses ?? [...occ.lights, ...occ.furniture].filter((x) => x.preset === id).length),
@@ -6171,13 +7325,34 @@ const occLib = new ObjLibrary($('objlib'), {
     if (newAsked && newAsked.key === libSelKey(newAsked.cat) && byCat[newAsked.cat]) byCat[newAsked.cat].ids = [`new-${newAsked.cat}`];
     const one = Object.keys(byCat).length === 1 && Object.values(byCat)[0].ids.length === 1 ? { cat: Object.keys(byCat)[0], id: Object.values(byCat)[0].ids[0] } : null;
     if (principal.length > 1) return { drawing, selected: null, many: { n: principal.length, byCat, same: one } };
+    const zsel = occLib.tab === 'populate' && !t && cfgZoneSel();
+    if (zsel) {
+      const f = occLib.focus, mine = f?.cat === 'config' && (cfgFind(f.id)?.zone === zsel || f.id === `new:${zsel}`), cur = configStatus(occ, zsel, cfgZoneOf).id;
+      return { drawing, selected: mine ? f : { cat: 'config', id: cur != null ? String(cur) : `new:${zsel}` } };
+    }
     const selItem = sels.length ? one : !sel && !t ? asmSelected() : null;
     return { drawing, selected: selItem };
   },
   onTab: () => occLibShow(),
+  // the Templates tab: the space uses and assembly sets (zonetemplates.js), the selected zones' outlined
+  templates: (cat) => {
+    if (!model) return null;
+    const zs = tplSelZones(), ep = model.epjson;
+    const items = (cat === 'space' ? ZT.spaceUses(ep) : ZT.zoneSets(ep)).map((t) => ({ key: t.key, name: t.name, group: t.group }));
+    const current = zs.map((z) => { const st = cat === 'space' ? ZT.spaceUseState(ep, z, tplDensity(z)) : ZT.zoneSetState(ep, model, z); return st.matches ? st.key : null; }).filter(Boolean);
+    return { items, current, n: zs.length };
+  },
   // a tile clicked: its draw command started (or the item it draws switched); on the one being drawn, stopped
   onPick: (cat, id) => {
     if (!massing && !model) return;
+    if (cat === 'config') { cfgPick(id); return; }
+    if (cat === 'space' || cat === 'zset') {
+      const zs = tplSelZones();
+      if (!zs.length) { popMessage('Select zones to give it to, or drag it onto a zone.', true); return; }
+      zoneTemplateGive(cat, id, zs[0], zs);
+      occLibShow();
+      return;
+    }
     const idle = !tools.tool && !placing;
     if (cat.startsWith('asm-')) {
       // an assembly clicked: opened below; walls being drawn are drawn of it (any opaque one); else given
@@ -6215,7 +7390,7 @@ const occLib = new ObjLibrary($('objlib'), {
     if (its.length && cat === 'people') {
       const set = occPeopleSet[id], to = its.filter((x) => x.posture !== id);
       occPeopleNext = id;
-      if (to.length) occCommit(`people ${id}`, () => { for (const x of to) { x.posture = id; if (set) x.activity = set.activity; } });
+      if (to.length) occCommit(`people ${id}`, () => { for (const x of to) { x.posture = id; if (set) { x.activity = set.activity; x.spacing = set.spacing; } } });
       for (const x of its) occCache.delete(x.id);
       occDraw(); showInfo(current()); occLibShow();
       return;
@@ -6242,12 +7417,12 @@ const occLib = new ObjLibrary($('objlib'), {
     if (!el?.closest('main#results > .views') || el.closest('.pick-info, .popover, .lvpop, .zset')) { dropLit(null); return false; }
     const t = dropOnto(x, y, cat);
     dropXY = [x, y]; dropLit(t);
-    return t ? 'onto' : !(cat === 'asm-glazing' || /^new-/.test(String(cat)) || (cat.startsWith('asm-') && cat !== 'asm-facade' && cat !== 'asm-partition'));
+    return t ? 'onto' : !(cat === 'space' || cat === 'zset' || cat === 'asm-glazing' || /^new-/.test(String(cat)) || (cat.startsWith('asm-') && cat !== 'asm-facade' && cat !== 'asm-partition'));
   },
   // the drag begun: its command started (a wall assembly's walls, a type placed, a preset drawn), its
   // preview following the pointer
   dragStart: (cat, id) => {
-    const can = !(cat === 'asm-glazing' || /^new-/.test(String(cat)) || (cat.startsWith('asm-') && cat !== 'asm-facade' && cat !== 'asm-partition'));
+    const can = !(cat === 'space' || cat === 'zset' || cat === 'asm-glazing' || /^new-/.test(String(cat)) || (cat.startsWith('asm-') && cat !== 'asm-facade' && cat !== 'asm-partition'));
     libDrag = { cat, id, started: can && (!!massing || !!model) };
     if (libDrag.started) libStart(cat, id);
   },
@@ -6344,10 +7519,10 @@ const PEOPLE_COLOR = '#C65D3B', LIGHT_COLOR = '#B8860B', FURN_COLOR = '#4A4A4A';
 const FIGURE_COLOR = '#1FA39C', FIGURE_EDGE = '#10302D';
 // A person seen from above in a plan: torso and shoulders as a pill across the way they face, the head
 // a circle on it. at: the model point; yaw as in 3D (they face (-sin yaw, cos yaw)); seated: lighter.
-function occPersonSvg(pe, at, yaw, c, seated) {
+function occPersonSvg(pe, at, yaw, c, seated, solid = false) {
   const k = occPxPerM(pe), [x, y] = occPx(pe, at), f = occPx(pe, [at[0] - Math.sin(yaw), at[1] + Math.cos(yaw)]);
   const deg = (Math.atan2(f[1] - y, f[0] - x) * 180) / Math.PI - 90, w = Math.max(6, 0.46 * k), d = Math.max(3, 0.24 * k), r = Math.max(1.8, 0.1 * k);
-  return `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) rotate(${deg.toFixed(0)})"><rect x="${(-w / 2).toFixed(1)}" y="${(-d / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${d.toFixed(1)}" rx="${(d / 2).toFixed(1)}" fill="${c}" fill-opacity="${seated ? 0.45 : 0.7}" stroke="${FIGURE_EDGE}" stroke-width="1"/><circle cx="0" cy="${(0.03 * k).toFixed(1)}" r="${r.toFixed(1)}" fill="${c}" stroke="${FIGURE_EDGE}" stroke-width="1"/></g>`;
+  return `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) rotate(${deg.toFixed(0)})"><rect x="${(-w / 2).toFixed(1)}" y="${(-d / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${d.toFixed(1)}" rx="${(d / 2).toFixed(1)}" fill="${c}" fill-opacity="${solid ? 1 : seated ? 0.45 : 0.7}" stroke="${FIGURE_EDGE}" stroke-width="1"/><circle cx="0" cy="${(0.03 * k).toFixed(1)}" r="${r.toFixed(1)}" fill="${c}" stroke="${FIGURE_EDGE}" stroke-width="1"/></g>`;
 }
 const planEdits = new Set();
 let occLastPe = null, occPaste = null, occDrag = null;
@@ -6404,7 +7579,8 @@ function occItemDrawn(pe, it, look) {
         const bx = x - Math.cos(p.yaw + Math.PI / 2) * rad * 1.1, by = y + Math.sin(p.yaw + Math.PI / 2) * rad * 1.1;
         g += `<rect x="${(bx - rad * 0.9).toFixed(1)}" y="${(by - rad * 0.9).toFixed(1)}" width="${(rad * 1.8).toFixed(1)}" height="${(rad * 1.8).toFixed(1)}" fill="none" stroke="${c}" stroke-width="0.8" opacity="0.6"/>`;
       }
-      g += occPersonSvg(pe, [p.x, p.y], p.yaw, col || FIGURE_COLOR, p.seated);
+      const feel = !look && planComfortHex(pe.d.item)?.get(`c${it.id}.${i}`); // (their comfort, the plan's Display settings ▸ People ▸ Comfort)
+      g += occPersonSvg(pe, [p.x, p.y], p.yaw, col || feel || FIGURE_COLOR, p.seated, !!feel);
     }
     const top = P.reduce((m, q) => (q[1] < m[1] ? q : m), P[0]);
     if (look === 'sel') g += svgLabel(top[0] + 4, top[1] - 6, occPresent ? `${here} of ${r.fitted} here now` : `${r.fitted}${r.fitted < it.count ? ` of ${it.count}` : ''} people`, { size: 9, fill: c, anchor: 'start' });
@@ -6427,7 +7603,8 @@ function occItemDrawn(pe, it, look) {
       // the people seated: everyone (Full), or those present by the schedule
       if (look !== 'ghost') seats.forEach((s, j) => {
         if (occPresent && !occPresent.has(`f${it.id}.${fi}.${j}`)) return;
-        g += occPersonSvg(pe, [q[0] + s.x * ux - s.y * uy, q[1] + s.x * uy + s.y * ux], Math.atan2(uy, ux) + s.a - Math.PI / 2, FIGURE_COLOR, true);
+        const feel = !look && planComfortHex(pe.d.item)?.get(`f${it.id}.${fi}.${j}`);
+        g += occPersonSvg(pe, [q[0] + s.x * ux - s.y * uy, q[1] + s.x * uy + s.y * ux], Math.atan2(uy, ux) + s.a - Math.PI / 2, feel || FIGURE_COLOR, true, !!feel);
       });
     }
     return g;
@@ -6626,10 +7803,14 @@ function occDrawnIn(pe, sel) {
   const selIt = occFind(sel), ed = occEdited();
   for (const it of [...occ.crowds, ...occ.furniture, ...occ.lights]) {
     if (it.level !== L || !occShownIn(pe, it)) continue;
+    // Alt held, moving it by its gumball: it stays, a copy (ghosted) goes with the pointer
+    if (occDrag?.copy && occDrag.it === it) { g += occItemDrawn(pe, occDrag.start, 'sel') + occItemDrawn(pe, { ...it, id: -1 }, 'ghost'); continue; }
     const d = occItemDrawn(pe, it, it === selIt ? 'sel' : null);
     g += it === ed ? `<g opacity="0.25">${d}</g>` : d; // its boundary being edited: faint, the preview over it
   }
-  if (occPaste?.pe === pe && occPaste.at) for (const it of occPasteItems(pe)) g += occItemDrawn(pe, it, 'ghost');
+  if (occPaste?.pe === pe && occPaste.at) for (const it of occPasteItems(pe)) if (it.level === L) g += occItemDrawn(pe, it, 'ghost');
+  // a drag over another array: its members that would overlap lit red
+  if (occDrag?.clash && occDrag.it.level === L) for (const P of occClashRects(occDrag.it, occDrag.copy ? [occDrag.start] : [])) g += `<path d="M${P.map((q) => occPx(pe, q).map((v) => v.toFixed(1)).join(',')).join('L')}Z" fill="${PEOPLE_COLOR}" fill-opacity="0.35" stroke="${PEOPLE_COLOR}" stroke-width="1.4"/>`;
   pe.occGrips = null;
   if (occDims && occDims !== sel) occDims = null;
   if (selIt && selIt.level === L && occShownIn(pe, selIt) && !tools.tool && !occPaste && handlesOn()) { const r = occGrips(pe, selIt); pe.occGrips = r.grips; g += r.g; }
@@ -6756,19 +7937,29 @@ function occDown(pe, e) {
   e.preventDefault(); e.stopPropagation();
   if (gp && /^dim/.test(gp.key)) { occDimDrag(pe, e, it, gp.key); return true; }
   const { C, u } = occGumAxes(pe, it);
-  occDrag = { pe, it, start: occClone(it), key: gp ? gp.key : 'member', member, q0: occAtPx(pe, x, y), gu: u, gv: [-u[1], u[0]], O: C, moved: false, ev0: e, over0: occKind(it) === 'crowd' ? 0 : occOverlaps(it) };
+  const key = gp ? gp.key : 'member';
+  occDrag = { pe, it, start: occClone(it), key, moves: ['move', 'gx', 'gy'].includes(key), member, q0: occAtPx(pe, x, y), gu: u, gv: [-u[1], u[0]], O: C, moved: false, ev0: e, over0: occKind(it) === 'crowd' ? 0 : occOverlaps(it) };
   pe.d.host.setPointerCapture?.(e.pointerId);
   const move = (ev) => {
     const q = occAtPx(pe, ...pe.px(ev)), d = [q[0] - occDrag.q0[0], q[1] - occDrag.q0[1]];
     if (!occDrag.moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
     occDrag.moved = true;
+    occDrag.copy = ev.altKey && occDrag.moves;
     occDragTo(occDrag, q, d, ev);
-    // an array stops where it would overlap another on its layer: held as it last was clear
-    if (occKind(it) !== 'crowd') {
+    if (occKind(it) !== 'crowd' && occDrag.moves) {
+      // moved or copied (Alt): it goes where the pointer does, over other arrays; its members that would
+      // overlap another's lit red; let go there, it settles where it was last clear (a copy: on the one
+      // it was copied from too)
+      const n = occOverlaps(it), nc = n + overlapCount(it, occDrag.start);
+      if (n <= occDrag.over0) occDrag.okMove = occClone(it);
+      if (!nc) occDrag.okCopy = occClone(it);
+      occDrag.clash = occDrag.copy ? nc > 0 : n > occDrag.over0;
+    } else if (occKind(it) !== 'crowd') {
+      // resized or turned: it stops where it would overlap another on its layer, held as it last was clear
       // overlapping no more than the least so far in this drag (none, unless it began overlapping: then
       // it may only come clear)
       const n = occOverlaps(it);
-      if (n > (occDrag.okOver ?? occDrag.over0)) { Object.assign(it, occClone(occDrag.ok || occDrag.start)); if (!occDrag.capped) popMessage('Stopped where it would overlap another array.'); occDrag.capped = true; }
+      if (n > (occDrag.okOver ?? occDrag.over0)) { Object.assign(it, occClone(occDrag.ok || occDrag.start)); if (!occDrag.capped) popMessage(ownOverlap(it) ? 'Stopped where its members would meet.' : 'Stopped where it would overlap another array.'); occDrag.capped = true; }
       else { occDrag.ok = occClone(it); occDrag.okOver = n; }
     }
     occCache.delete(it.id);
@@ -6791,6 +7982,25 @@ function occDown(pe, e) {
     }
     const after = occClone(it);
     occRestore(it, dr.start);
+    if (dr.copy) {
+      // Alt: a copy where it was let go (or last clear), the one moved left as it was
+      occCache.delete(-1);
+      const at = dr.clash ? dr.okCopy : after;
+      if (!at) { occDraw(); popMessage('Not copied: wherever it went, it overlapped another array.'); return; }
+      if (dr.clash) popMessage('Let go over another array: copied where it was last clear.');
+      const cp = { ...at, id: occ.next };
+      cp.zone ??= occParentZone(cp);
+      occ.next++;
+      occCommit(`${occWhat([cp]).toLowerCase()} copied`, () => occListOf(occKind(cp)).push(cp));
+      selectNames([occNameOf(cp)]);
+      showInfo(current());
+      return;
+    }
+    if (dr.clash) {
+      if (!dr.okMove) { occDraw(); showInfo(current()); popMessage('Not moved: wherever it went, it overlapped another array.'); return; }
+      Object.keys(after).forEach((k) => delete after[k]); Object.assign(after, occClone(dr.okMove));
+      popMessage('Let go over another array: left where it was last clear.');
+    }
     occCommit({ move: 'moved', gx: 'moved', gy: 'moved', turn: 'turned', member: 'array spacing changed', corner: 'resized' }[dr.key] || (dr.key.endsWith('.n') ? 'array renumbered' : dr.key.endsWith('.sp') ? 'array spacing changed' : 'resized'), () => Object.assign(it, after));
     showInfo(current());
   };
@@ -6850,7 +8060,7 @@ function occTypeTurn(pe, e, it, O) {
 // Arrays may not overlap another on their layer (occupancy.js layerOf: overhead lights; furniture and
 // floor lamps): the members of it that overlap others now.
 function occOverlaps(it) {
-  let n = 0;
+  let n = ownOverlap(it); // (and its own members may not run into each other)
   for (const o of [...occ.lights, ...occ.furniture]) if (o !== it && o.level === it.level && layerOf(o) === layerOf(it)) n += overlapCount(it, o);
   return n;
 }
@@ -6863,18 +8073,31 @@ function occCapped(it, fn, nAx = null) {
   if (occOverlaps(it) <= n0) return;
   if (nAx) {
     for (let n = layoutAxis(nAx === 'x' ? it.box.bw : it.box.bh, it.arr[nAx]).n - 1; n >= 1 && occOverlaps(it) > n0; n--) occSetFigure(it, nAx, 'n', n);
-    if (occOverlaps(it) <= n0) { popMessage('Fewer than asked: more would overlap another array.'); return; }
+    if (occOverlaps(it) <= n0) { popMessage('Fewer than asked: more would run into each other or another array.'); return; }
   }
+  const own = ownOverlap(it);
   Object.assign(it, before);
-  popMessage('Not changed: it would overlap another array.');
+  popMessage(own ? 'Not changed: its members would run into each other.' : 'Not changed: it would overlap another array.');
 }
 // A grip dragged: the item as the drag makes it (from its state at the press).
+// Moved: its parent zone the one its middle is now over, once that is another (members are kept over
+// their parent's floor, so it is not emptied crossing a wall); one with none keeps none.
+function occFollowZone({ it, start }) {
+  if (!start.zone) return;
+  const c = occKind(it) === 'crowd' ? centreOf(it.shape) : it.box.c, z = occFloors(it.z).find((f) => insidePoly(f.poly, c))?.zone;
+  it.zone = z || start.zone;
+}
+// The members of an array that overlap another's on its layer (also: more to test against), as outlines
+function occClashRects(it, also = []) {
+  const RB = [...occ.lights, ...occ.furniture, ...also].filter((o) => o !== it && o.level === it.level && layerOf(o) === layerOf(it)).flatMap(memberRects);
+  return memberRects(it).filter((P) => RB.some((Q) => convexOverlap(P, Q)));
+}
 function occDragTo(dr, q, d, ev) {
   const { it, start, key } = dr;
   const crowd = occKind(it) === 'crowd';
   occRestore(it, start);
-  if (key === 'move') { occMoved(it, [snap(d[0]), snap(d[1])]); return; }
-  if (key === 'gx' || key === 'gy') { const ax = key === 'gx' ? dr.gu : dr.gv, s = snap(dot(d, ax)); occMoved(it, [s * ax[0], s * ax[1]]); return; }
+  if (key === 'move') { occMoved(it, [snap(d[0]), snap(d[1])]); occFollowZone(dr); return; }
+  if (key === 'gx' || key === 'gy') { const ax = key === 'gx' ? dr.gu : dr.gv, s = snap(dot(d, ax)); occMoved(it, [s * ax[0], s * ax[1]]); occFollowZone(dr); return; }
   if (key === 'turn') {
     const a0 = Math.atan2(dr.q0[1] - dr.O[1], dr.q0[0] - dr.O[0]), a1 = Math.atan2(q[1] - dr.O[1], q[0] - dr.O[0]);
     const step = (ev.shiftKey ? 15 : 5) * (Math.PI / 180);
@@ -7016,9 +8239,11 @@ function occDragLight(dr, d, ev) {
       const a0 = start.arr[ax], len = ax === 'x' ? b0.bw : b0.bh, L0 = layoutAxis(len, a0);
       if (!(len > 0) || L0.n < 2) continue;
       const pos = L0.first + i * L0.pitch + t, last = L0.first + (L0.n - 1) * L0.pitch;
-      const pitch = i > 0 ? (pos - L0.first) / i : (last - pos) / (L0.n - 1);
-      if (!(pitch > 0.1)) continue;
-      it.arr[ax] = a0.by === 'number' ? { ...a0, n: Math.max(1, Math.round(len / pitch)) } : { ...a0, sp: Math.max(0.3, snap(pitch)) };
+      // no closer than the members' own size that way (dragged past the next one, or past the far end:
+      // as close as they go, not back to where they began)
+      const f = footprintOf(start), w = Math.max(0.1, ax === 'x' ? f.x1 - f.x0 : f.y1 - f.y0);
+      const pitch = Math.max(w, i > 0 ? (pos - L0.first) / i : (last - pos) / (L0.n - 1));
+      it.arr[ax] = a0.by === 'number' ? { ...a0, n: Math.max(1, Math.min(Math.floor(len / w + 1e-9), Math.round(len / pitch))) } : { ...a0, sp: Math.max(0.3, Math.ceil(w / 0.05 - 1e-9) * 0.05, snap(pitch)) };
     }
     return;
   }
@@ -7076,12 +8301,24 @@ function occSetFigure(it, ax, what, x) {
 
 // ----- copy and paste -----
 let occClip = null;
-function occCopy() { const it = occFind(selected); if (!it) return false; occClip = { kind: occKind(it), item: occClone(it) }; popMessage(`${occClip.kind === 'crowd' ? 'People' : 'Light'} copied: Ctrl+V to paste.`); return true; }
+// what of Populate is selected (people, furniture, lights): copied together, as they lie to each other
+const occSelected = () => [...new Set([selected, ...selection])].map(occFind).filter(Boolean);
+const occWhat = (its) => { const k = new Set(its.map(occKind)); return k.size > 1 ? `${its.length} things` : its.length > 1 ? `${its.length} ${{ crowd: 'crowds', furn: 'furniture arrays', light: 'light arrays' }[[...k][0]]}` : { crowd: 'People', furn: 'Furniture', light: 'Lights' }[[...k][0]]; };
+function occCopy() {
+  const its = occSelected();
+  if (!its.length) return false;
+  occClip = { items: its.map(occClone) };
+  popMessage(`${occWhat(its)} copied: Ctrl+V to place ${its.length > 1 ? 'them' : 'it'}.`);
+  return true;
+}
+// the middle of what is copied (their middles' box), carried by the pointer
+const occMid = (it) => ('shape' in it ? centreOf(it.shape) : it.box.c);
+function occClipMid() { const C = occClip.items.map(occMid), xs = C.map((c) => c[0]), ys = C.map((c) => c[1]); return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]; }
 function occPasteStart() {
   if (!occClip) return false;
   tools.stop();
   occPaste = { pe: null, at: null };
-  popMessage('Click in a plan to put it there (any level); Enter or a right click pastes it in place; Esc stops.');
+  popMessage(`Click in a plan to place ${occClip.items.length > 1 ? 'them' : 'it'} (any level); Enter or a right click pastes in place; Esc stops.`);
   addEventListener('contextmenu', occPasteRight, true);
   return true;
 }
@@ -7100,30 +8337,40 @@ function occShifted(src, d, level) {
     else if (it.confine && (d[0] || d[1] || level !== src.level)) delete it.confine;
   }
   // its parent zone: where it lands (a crowd or furniture)
-  if (('shape' in it || 'seats' in it) && (d[0] || d[1] || level !== src.level)) it.zone = occParentZone(it);
+  if (d[0] || d[1] || level !== src.level) it.zone = occParentZone(it);
   return it;
 }
+// the copies as they would land: d from where they were, on a level (the first copied's level the one
+// given, the others as far above or below it as they were)
+function occPasteSet(d, level) {
+  const L0 = occClip.items[0].level;
+  return occClip.items.map((src) => occShifted(src, d, level + src.level - L0));
+}
+// an array among them overlapping another on its layer (those already drawn, or another of them)
+const occSetOverlaps = (its) => its.some((it, i) => occKind(it) !== 'crowd' && (occOverlaps(it) || its.some((o, j) => j > i && o.level === it.level && occKind(o) !== 'crowd' && layerOf(o) === layerOf(it) && overlapCount(it, o))));
 function occPasteItems(pe) {
-  const src = occClip.item, c = 'shape' in src ? centreOf(src.shape) : src.box.c, at = occPaste.at, next = occ.next;
-  const it = occShifted(src, [at[0] - c[0], at[1] - c[1]], pe.ctx.level());
+  const c = occClipMid(), at = occPaste.at, next = occ.next;
+  const its = occPasteSet([snap(at[0] - c[0]), snap(at[1] - c[1])], pe.ctx.level());
   occ.next = next;
-  return [it];
+  return its;
+}
+function occPasteDone(its, what) {
+  occCommit(`${occWhat(its).toLowerCase()} ${what}`, () => { for (const it of its) occListOf(occKind(it)).push(it); });
+  selectNames(its.map(occNameOf));
 }
 function occPasteAt(pe, e) {
-  const at = occAtPx(pe, ...pe.px(e)), src = occClip.item, c = 'shape' in src ? centreOf(src.shape) : src.box.c;
-  const it = occShifted(src, [snap(at[0] - c[0]), snap(at[1] - c[1])], pe.ctx.level());
-  if (occKind(it) !== 'crowd' && occOverlaps(it)) { popMessage('Not here: it would overlap another array. Click somewhere clear, or Esc.'); return; }
+  const at = occAtPx(pe, ...pe.px(e)), c = occClipMid(), next = occ.next;
+  const its = occPasteSet([snap(at[0] - c[0]), snap(at[1] - c[1])], pe.ctx.level());
+  if (occSetOverlaps(its)) { occ.next = next; popMessage('Not here: it would overlap another array. Click somewhere clear, or Esc.'); return; }
   occPasteStop();
-  occCommit('pasted', () => occListOf(occKind(it)).push(it));
-  selectNames([`${occKind(it)}:${it.id}`]);
+  occPasteDone(its, 'pasted');
 }
 function occPasteInPlace() {
-  const level = Number.isInteger(occLastPe?.ctx.level()) ? occLastPe.ctx.level() : occClip.item.level;
-  const it = occShifted(occClip.item, [0, 0], level);
+  const level = Number.isInteger(occLastPe?.ctx.level()) ? occLastPe.ctx.level() : occClip.items[0].level, next = occ.next;
+  const its = occPasteSet([0, 0], level);
   occPasteStop();
-  if (occKind(it) !== 'crowd' && occOverlaps(it)) { popMessage('Not pasted: in place it would overlap another array (paste it on another level, or click somewhere clear).'); return; }
-  occCommit('pasted in place', () => occListOf(occKind(it)).push(it));
-  selectNames([`${occKind(it)}:${it.id}`]);
+  if (occSetOverlaps(its)) { occ.next = next; popMessage('Not pasted: in place it would overlap another array (paste it on another level, or click somewhere clear).'); return; }
+  occPasteDone(its, 'pasted in place');
 }
 addEventListener('pointermove', (e) => {
   let over = null;
@@ -7140,37 +8387,52 @@ const occFillArrays = (zone, level) => [...occ.crowds, ...occ.furniture].filter(
 const occPriorityOf = (it) => it.priority ?? (occKind(it) === 'crowd' ? 2 : 1);
 // Its parent zone (the zones on its level to choose from) and its fill priority there (1 to the number
 // of arrays in that zone): rows for a crowd's or a piece of furniture's pop-up.
-function occZoneRows(it) {
+// People, furniture or lights selected in 3D (not picked in a plan): their pop-up without what is only
+// set in a plan (array, set out, boundary, zone, sizes), Open plan view in its place.
+const occIn3d = (kind) => /^(crowd|light|furn)$/.test(kind) && !popInPlan;
+const occOpenPlanRow = (name) => `<div class="poprow"><button type="button" class="pbtn" data-occ-act="openplan" data-name="${esc(name)}" title="Its level's plan, beside the 3D view (made where there is none), with it selected there: its array, set out, boundary and zone are set in a plan">Open plan view</button></div>`;
+// Open plan view: its level's plan shown, it selected there, its pop-up over that plan.
+async function occOpenPlan(name) {
+  const it = occFind(name);
+  if (!it) return;
+  const at = occKind(it) === 'crowd' ? (() => { const P = loopsOf(it.shape).flat(); return [0, 1].map((k) => P.reduce((s, q) => s + q[k], 0) / P.length); })() : it.box.c;
+  await popOverView(levelPlan(it.level), at);
+  selectNames([name]);
+}
+function occZoneRows(it, in3d = false) {
   const pr = occPriorityOf(it), picking = occZonePick?.name === occNameOf(it);
   const n = Math.max(1, it.zone ? occFillArrays(it.zone, it.level).length : 1, pr);
-  const zTip = `The zone it belongs to: it is kept within that zone's floor (any ${occKind(it) === 'crowd' ? 'people' : 'pieces'} over its edge are left out), and that zone's people fill it. Drawn, it takes the zone under it; Pick, then click a zone in a plan or in 3D to change it.`;
+  const zTip = `The zone it belongs to: it is kept within that zone's floor (any ${occKind(it) === 'crowd' ? 'people' : occKind(it) === 'light' ? 'fittings' : 'pieces'} over its edge are left out), and ${occKind(it) === 'light' ? 'it lights that zone' : "that zone's people fill it"}. Drawn, it takes the zone under it; Pick, then click a zone in a plan or in 3D to change it.`;
   const pTip = "Fill priority among the arrays in its zone: 1 fills first. Arrays at the same priority fill together, each equally full; the next priority takes people only once they are full.";
   return [
-    `<span class="popkv"><span class="tipped" title="${esc(zTip)}">Zone</span><span class="popv"><span>${esc(it.zone || 'none')}</span> <button type="button" class="pbtn" data-occ-act="pickzone" data-name="${esc(occNameOf(it))}" aria-pressed="${picking}" title="${picking ? 'Click a zone in a plan or in 3D (Esc to stop)' : 'Choose its zone by clicking one in a plan or in 3D'}">${picking ? 'Picking…' : 'Pick'}</button></span></span>`,
+    ...(in3d ? [] : [`<span class="popkv"><span class="tipped" title="${esc(zTip)}">Zone</span><span class="popv"><span>${esc(it.zone || 'none')}</span> <button type="button" class="pbtn" data-occ-act="pickzone" data-name="${esc(occNameOf(it))}" aria-pressed="${picking}" title="${picking ? 'Click a zone in a plan or in 3D (Esc to stop)' : 'Choose its zone by clicking one in a plan or in 3D'}">${picking ? 'Picking…' : 'Pick'}</button></span></span>`]),
     `<span class="popkv"><span class="tipped" title="${esc(pTip)}">Priority</span><span class="popv"><select class="popsel" data-occ="priority" data-id="${it.id}">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${i + 1 === pr ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></span></span>`,
   ];
 }
 function occRows(kind, name) {
   const it = occFind(name);
   if (!it) return { title: kind === 'crowd' ? 'People' : kind === 'furn' ? 'Furniture' : 'Light', rows: [] };
+  const in3d = occIn3d(kind);
   const opt = (list, now) => list.map(([v, l]) => `<option value="${v}"${v === now ? ' selected' : ''}>${l}</option>`).join('');
   const num = (key, v, unit, tip, step = 1) => `<input class="popnum short" type="number" data-occ="${key}" data-id="${it.id}" value="${v}" step="${step}" min="0" title="${esc(tip)}"> ${unit}`;
-  const draft = '<span class="muted" title="What is drawn in a zone is its measured load: a rerun or an export gives EnergyPlus that, in place of the zone settings. The room air does not place it yet (its heat is spread through the room).">Counted for EnergyPlus; not yet placed in the room air</span>';
+  const draft = '<span class="muted" title="What is drawn caps its zone: a rerun or an export gives EnergyPlus each zone’s people and lights as averages, no more than the places and fittings drawn. In the room air, the people present and the lights on give their heat and CO₂ where they are.">Counted for EnergyPlus; placed in the room air</span>';
   const del = `<button type="button" class="pbtn danger" data-occ-act="del" data-kind="${kind}" data-id="${it.id}" title="Take ${kind === 'crowd' ? 'these people' : kind === 'furn' ? 'this furniture' : 'this light'} out (Delete); Ctrl+Z puts ${kind === 'crowd' ? 'them' : 'it'} back">Delete</button>`;
   if (kind === 'crowd') {
     const r = peopleOf(it), az = it.zone || r.people.find((p) => p.zone)?.zone, ar = az && occActRec(az), w = (az && occActNow(az)) ?? wattsOf(it.activity);
     return {
       title: `People · ${r.fitted}`,
       rows: [
-        `<span class="popkv"><span class="tipped" title="How many people within the boundary: drag the number left or right, or type it. They keep 600 mm from walls and 0.65 m (standing) or 0.85 m (seated) from each other; those that do not fit are left out.">People</span><span class="popv"><input class="popnum short scrubnum" data-occ="count" data-id="${it.id}" data-min="1" data-max="500" data-per="0.25" value="${it.count}" title="Drag left or right, or type">${r.fitted < it.count ? ` <span class="warn" title="The boundary holds no more at these spacings">${r.fitted} fit</span>` : ''}</span></span>`,
+        `<span class="popkv"><span class="tipped" title="How many people within the boundary: drag the number left or right, or type it. They are spread as evenly as the boundary allows, 600 mm from walls and at least their spacing apart; those that do not fit are left out.">People</span><span class="popv"><input class="popnum short scrubnum" data-occ="count" data-id="${it.id}" data-min="1" data-max="500" data-per="0.25" value="${it.count}" title="Drag left or right, or type">${r.fitted < it.count ? ` <span class="warn" title="The boundary holds no more at this spacing">${r.fitted} fit</span>` : ''}</span></span>`,
+        `<span class="popkv"><span class="tipped" title="The least distance between two people's centres: drag the figure left or right, or type it. Fewer than fit are spread further apart, as evenly as the boundary allows.">Spacing</span><span class="popv"><input class="popnum short scrubnum" data-occ="spacing" data-id="${it.id}" data-min="300" data-max="5000" data-per="10" value="${Math.round(spacingOf(it) * 1000)}" title="Drag left or right, or type (mm)"> mm min</span></span>`,
         `<span class="popkv"><span class="tipped" title="Seated on chairs, standing, or about half of each">Posture</span><span class="popv"><select class="popsel" data-occ="posture" data-id="${it.id}">${opt([['seated', 'Seated'], ['standing', 'Standing'], ['mixed', 'Mixed']], it.posture)}</select></span></span>`,
         `<span class="popkv"><span class="tipped" title="What they are doing is their zone's: its Activity, in its pop-up (Min, Typical and Max on a schedule)">Activity</span><span class="popv">${ar ? esc(`${ACTIVITIES[ar.typ].label} · ${ACTIVITIES[ar.typ].met} met`) : az ? "The model's" : 'No zone'}${az ? ` <span class="muted">(${esc(az)})</span>` : ''}</span></span>`,
         `<span class="popkv"><span class="tipped" title="How far in from the boundary they are kept (beyond the 600 mm they keep from walls): drag the figure left or right, or type it. It holds them in; none are taken away while they fit.">Buffer</span><span class="popv"><input class="popnum short scrubnum" data-occ="buffer" data-id="${it.id}" data-min="0" data-max="5000" data-per="10" value="${Math.round((it.buffer || 0) * 1000)}" title="Drag left or right, or type (mm)"> mm</span></span>`,
-        ...occZoneRows(it),
+        ...occZoneRows(it, in3d),
         `<span class="popkv"><span class="tipped" title="The scatter's variation: another number, another arrangement of the same people (the same number always gives the same one)">Seed</span><span class="popv">${num('seed', it.seed, '', 'Seed')} <button type="button" class="pbtn" data-occ-act="reshuffle" data-id="${it.id}" title="Another seed, at random">Shuffle</button></span></span>`,
         `<span title="Each person's heat at this activity, and the crowd's">${fmt(w, 0)} W each · ${fmt((w * r.fitted) / 1000, 2)} kW in all</span>`,
         ...occItemZones(it),
-        `<div class="poprow"><button type="button" class="pbtn" data-occ-act="editb" data-id="${it.id}" title="Draw the boundary again from its lines: take lines off (Delete, with the pointer on one), draw or pick more, and Enter">Edit boundary</button> ${del}</div>`, draft,
+        in3d ? occOpenPlanRow(name) : `<div class="poprow"><button type="button" class="pbtn" data-occ-act="editb" data-id="${it.id}" title="Draw the boundary again from its lines: take lines off (Delete, with the pointer on one), draw or pick more, and Enter">Edit boundary</button> ${del}</div>`,
+        ...(in3d ? [`<div class="poprow">${del}</div>`] : []), draft,
       ],
     };
   }
@@ -7188,17 +8450,18 @@ function occRows(kind, name) {
   const bound = { rect: 'Rectangle', ellipse: 'Ellipse', poly: 'Outline', region: 'Outline' }[it.confine?.shape?.kind] || (it.confine?.zones?.length ? esc(it.confine.zones.join(', ')) : 'Its box');
   // one placed alone: an Array switch; its set out, justification and boundary once it is an array
   const single = !(it.box.bw || it.box.bh);
-  const rows = [
+  const rows = in3d ? [occOpenPlanRow(name)] : [
     `<span class="popkv"><span class="tipped" title="Make it an array of ${word} (three along at the preset's spacing to start, to drag out or renumber on its brackets), or one alone again">Array</span><span class="popv"><button type="button" class="pbtn" data-occ-act="array" data-name="${kind}:${it.id}" aria-pressed="${!single}">${single ? 'Off' : 'On'}</button></span></span>`,
   ];
-  if (!single) rows.push(
+  if (!single && !in3d) rows.push(
     `<span class="popkv"><span class="tipped" title="Set out both ways by Number (the count kept, spread over the boundary as it changes) or by Spacing (the spacing kept: as many as fit). Switching keeps the layout: the count becomes the number, the spacing the spacing.">Set out</span><span class="popv">${segBtns('by', [['number', 'Number'], ['spacing', 'Spacing']], it.arr.x.by, 'Set out both ways by this')}</span></span>`,
     arrRow('x', 'along'), arrRow('y', 'across'),
     `<span class="popkv"><span class="tipped" title="The boundary the array fills: laid along its main direction, as many ${word} as fit both ways at its spacing or number, those over its edge or within the buffer of it left out. Selected, its grips change it in the view; Edit boundary draws it again from its lines (delete some, draw or pick more).">Boundary</span><span class="popv">${bound} <button type="button" class="pbtn" data-occ-act="editab" data-name="${kind}:${it.id}" title="Draw its boundary, or again from its lines: Delete takes off the line under the pointer, draw or pick more, or take zones; Enter keeps it (the array laid along it again), Esc turns to selecting lines, Esc again leaves it as it was">Edit boundary</button></span></span>`,
     ...(it.confine ? [`<span class="popkv"><span class="tipped" title="How far in from the boundary each ${furn ? 'piece (with its chairs)' : 'fitting'} must lie to be kept: drag the figure left or right, or type it.">Buffer</span><span class="popv"><input class="popnum short scrubnum" data-occ="buffer" data-id="${it.id}" data-min="0" data-max="3000" data-per="10" value="${Math.round((it.buffer || 0) * 1000)}" title="Drag left or right, or type (mm)"> mm</span></span>`] : []),
   );
-  if (furn) rows.push(...occZoneRows(it));
+  if (furn) rows.push(...occZoneRows(it, in3d), ...(in3d ? [] : [`<span class="popkv"><span class="tipped" title="Who sits where: the order its places fill in. Another number, another order (the same number always gives the same one); its copies (a configuration opened again) keep it">Seed</span><span class="popv">${num('seed', it.seed ?? it.id, '', 'Seed')} <button type="button" class="pbtn" data-occ-act="reshuffle" data-id="${it.id}" title="Another seed, at random">Shuffle</button></span></span>`]));
   else {
+    if (!in3d) rows.push(occZoneRows(it, in3d)[0]); // its zone (its On order below)
     const pr = it.priority ?? 1, n = Math.max(3, occ.lights.filter((L) => L.z === it.z).length, pr);
     const oTip = "On order among the lights in its zone: 1 comes on first, the next order only once it is fully on. With the zone's Dimming on, an order's arrays dim together; off, their fittings switch on one by one.";
     rows.push(`<span class="popkv"><span class="tipped" title="${esc(oTip)}">On order</span><span class="popv"><select class="popsel" data-occ="priority" data-id="${it.id}" title="${esc(oTip)}">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${i + 1 === pr ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></span></span>`);
@@ -7206,7 +8469,7 @@ function occRows(kind, name) {
   rows.push(
     furn ? `<span>${n} ${occWord(it, n)} · ${n * seatsOf(it).length} seat${n * seatsOf(it).length === 1 ? '' : 's'}</span>` : `<span>${n} fitting${n === 1 ? '' : 's'} · ${fmt(it.watts * n, 0)} W in all</span>`,
     ...occItemZones(it),
-    `<div class="poprow"><button type="button" class="pbtn" data-occ-act="dims" data-name="${kind}:${it.id}" aria-pressed="${occDims === `${kind}:${it.id}`}" title="Its sizes in the plan: grips on one ${furn ? 'piece' : 'fitting'}'s edges to drag, its figures to click and type (the preset's sizes, so every ${furn ? 'piece' : 'light'} made from it follows). Esc ends it.">Edit in view</button> ${del}</div>`, draft,
+    in3d ? `<div class="poprow">${del}</div>` : `<div class="poprow"><button type="button" class="pbtn" data-occ-act="dims" data-name="${kind}:${it.id}" aria-pressed="${occDims === `${kind}:${it.id}`}" title="Its sizes in the plan: grips on one ${furn ? 'piece' : 'fitting'}'s edges to drag, its figures to click and type (the preset's sizes, so every ${furn ? 'piece' : 'light'} made from it follows). Esc ends it.">Edit in view</button> ${del}</div>`, draft,
   );
   return { title: `${furn ? 'Furniture' : 'Light'} · ${esc(p?.name || it.type)}${n > 1 ? ` × ${n}` : ''}`, rows };
 }
@@ -7223,14 +8486,14 @@ function occBudget(zone, m = occMeasuredNow()[zone]) {
   const box = (cap, fig, unit = '', sub = '', cls = '', tip = '') => `<span class="bbox${cls}"${tip ? ` title="${esc(tip)}"` : ''}><span class="bcap">${cap}</span><span class="bfig">${fig}${unit ? `<small> ${unit}</small>` : ''}</span>${sub ? `<span class="bsub">${sub}</span>` : ''}</span>`;
   const line = (word, boxes, tip = '') => `<div class="budget"${tip ? ` title="${esc(tip)}"` : ''}><span class="bword">${word}</span>${boxes}</div>`;
   if (tp != null) {
-    const places = m?.people || 0, mx = occMaxPeople(zone), eff = occEffMax(zone, places), v = occFraction(zone), now = occPeopleAt(zone, v, places) ?? 0;
-    const pr = occPresentNow().zones[zone], unplaced = pr?.unplaced || 0, stand = places - (m?.seats || 0);
-    const chosen = mx ?? tp, over = places > chosen + 1e-9, drawnMax = places > 0 && places < chosen - 1e-9;
+    const places = m?.people || 0, mx = occMaxPeople(zone), v = occFraction(zone), now = occPeopleAt(zone, v, places) ?? 0;
+    const pr = occPresentNow().zones[zone], unplaced = pr?.unplaced || 0, stand = places - (m?.seats || 0), short = places ? Math.max(0, (occPeopleWanted(zone, v) ?? 0) - now) : 0;
+    const chosen = mx ?? tp, over = places > chosen + 1e-9;
     out.push(line('People',
-      box('Typical', fmt(Math.min(tp, eff ?? tp), 1), '', tp > (eff ?? tp) + 1e-9 ? `<span class="warn">${fmt(tp, 1)} set: held to Max</span>` : '1.0 on the schedule', '', 'A full normal day: the zone settings (held under Max)')
-      + box('Max', fmt(eff ?? tp, 0), '', drawnMax ? `as drawn · ${fmt(chosen, 0)} chosen` : mx == null ? 'not set: Typical' : '2.0 on the schedule', mx == null && !drawnMax ? ' bmuted' : '', drawnMax ? 'The places drawn: fewer than the Max chosen, so they are the most it holds (what EnergyPlus is given)' : 'The most it may hold')
-      + box('Now', fmt(now, 1), '', unplaced ? `<span class="warn">${unplaced} not placed</span>` : `${fmt(v, 2)} on the schedule`, unplaced ? ' bwarn' : '', 'The people at the hour shown (Full: Typical): what EnergyPlus is given then. Those beyond the places drawn are not placed.')
-      + box('Places', String(places), '', places ? `${m.seats} seated${stand ? `, ${stand} standing` : ''}${over ? ` · <span class="warn">${fmt(places - chosen, 0)} over Max: never filled</span>` : ''}` : 'none drawn', over ? ' bwarn' : '', 'Seats and crowds\' places drawn in the zone: where its people sit or stand. More than Max: the last in fill priority are never filled; fewer: they are the Max')));
+      box('Typical', fmt(Math.min(tp, chosen), 1), '', tp > chosen + 1e-9 ? `<span class="warn">${fmt(tp, 1)} set: held to Max</span>` : '1.0 on the schedule', '', 'A full normal day: the zone settings (held under Max)')
+      + box('Max', fmt(chosen, 0), '', mx == null ? 'not set: Typical' : '2.0 on the schedule', mx == null ? ' bmuted' : '', 'The most it may hold')
+      + box('Now', fmt(now, 1), '', short > 0.05 ? `<span class="warn">${fmt(short, 1)} more expected than places</span>` : unplaced ? `<span class="warn">${unplaced} not placed</span>` : `${fmt(v, 2)} on the schedule`, short > 0.05 || unplaced ? ' bwarn' : '', 'The people at the hour shown: Typical (towards Max above 1) on the schedule, no more than the places drawn: what EnergyPlus is given then. More expected than places: those are left out. No places drawn: all of them counted, none placed.')
+      + box('Places', String(places), '', places ? `${m.seats} seated${stand ? `, ${stand} standing` : ''}${over ? ` · <span class="warn">${fmt(places - chosen, 0)} over Max: never filled</span>` : ''}` : 'none drawn', over ? ' bwarn' : '', 'Seats and crowds\' places drawn in the zone: where its people sit or stand, and the most it holds at any hour. More than Max: the last in fill priority are never filled')));
   }
   if (tl != null) {
     const r = occLightsRec(zone), drawn = m?.lights || 0, full = occLightsFull(zone, drawn), v = occLightsFraction(zone), over = drawn - tl, mine = r.asDrawn && drawn > 0;
@@ -7263,6 +8526,7 @@ function occSetting(e) {
     if (key === 'count') it.count = Math.max(1, Math.min(500, Math.round(v)));
     else if (key === 'seed') it.seed = Math.max(0, Math.round(v));
     else if (key === 'buffer') it.buffer = Math.max(0, v / 1000);
+    else if (key === 'spacing') it.spacing = Math.max(0.3, v / 1000);
     else if (key === 'posture' || key === 'activity') it[key] = v;
     else if (key === 'zone') { if (v) it.zone = v; else delete it.zone; }
     else if (key === 'priority') it.priority = Math.max(1, Math.round(Number(v)));
@@ -7302,13 +8566,13 @@ function occScheduleMount(box) {
   if (!name) return;
   // what each hour's fraction gives: people, or watts of lighting or equipment (at the target, and as drawn)
   const counts = {
-    occ: () => ({ typical: occTargetPeople(zone), max: occEffMax(zone), people: (v) => occPeopleAt(zone, v), top: SCHED_TOP }),
+    occ: () => ({ typical: occTargetPeople(zone), max: occMaxPeople(zone), people: (v) => occPeopleAt(zone, v), top: SCHED_TOP }),
     lights: () => ({ target: occLightsFull(zone, occMeasuredNow()[zone]?.lights || 0), measured: 0, unit: 'W' }),
     act: () => { const r = occActRec(zone), w = r ? occActWatts(r) : [0, 0, 0]; return { top: SCHED_TOP, head: 'W/person', at: (v, axis) => `${Math.round(activityAt(w, v))} W${axis ? (v === 0 ? ' min' : v === 1 ? ' typical' : v === SCHED_TOP ? ' max' : '') : ' per person'}` }; },
     equip: () => { const e = zoneSettings(model.epjson, zone).equipmentPerArea; return { target: e == null ? null : e * model.zones[zone].floorArea.value, measured: 0, unit: 'W' }; },
   }[kind];
   mountScheduleEditor(el, {
-    epjson: () => model.epjson, zone, name, now: Number(el.dataset.now), day: Number(el.dataset.day),
+    epjson: () => model.epjson, zone, name, now: Number(el.dataset.now), day: Number(el.dataset.day), bar: box.querySelector('.schedtop .schedbtns'),
     label: { occ: 'occupancy', lights: 'lighting', equip: 'equipment', act: 'activity' }[kind],
     counts,
     commit: (fn, what) => { if (applyEdit((tx) => fn(tx), what)) { showInfo(current()); occDraw(); } },
@@ -7323,7 +8587,7 @@ $('info').addEventListener('click', (e) => {
   const b = e.target.closest('[data-occ-act]');
   if (!b) return;
   const id = Number(b.dataset.id);
-  if (b.dataset.occAct === 'reshuffle') { const c = occ.crowds.find((x) => x.id === id); if (c) occCommit('people shuffled', () => { c.seed = Math.floor(Math.random() * 1e6); }); showInfo(current()); }
+  if (b.dataset.occAct === 'reshuffle') { const c = [...occ.crowds, ...occ.furniture].find((x) => x.id === id); if (c) occCommit(occKind(c) === 'crowd' ? 'people shuffled' : 'seats shuffled', () => { c.seed = Math.floor(Math.random() * 1e6); }); showInfo(current()); }
   if (b.dataset.occAct === 'del') occDelete(`${b.dataset.kind}:${id}`);
   if (b.dataset.occAct === 'editab') occEditArrayBoundary(b.dataset.name);
   if (b.dataset.occAct === 'pickzone') occZonePickStart(occZonePick?.name === b.dataset.name ? null : b.dataset.name);
@@ -7339,6 +8603,7 @@ $('info').addEventListener('click', (e) => {
     showInfo(current());
   }
   if (b.dataset.occAct === 'editb') occEditBoundary(id);
+  if (b.dataset.occAct === 'openplan') occOpenPlan(b.dataset.name);
   if (b.dataset.occAct === 'dims') { occDims = occDims === b.dataset.name ? null : b.dataset.name; occDraw(); showInfo(current()); }
 });
 function occDelete(name) {
@@ -7358,10 +8623,172 @@ addEventListener('keydown', (e) => {
   if (occDims && e.key === 'Escape' && !tools.tool) { e.preventDefault(); e.stopImmediatePropagation(); occDims = null; occDraw(); showInfo(current()); return; }
   if (occPaste && (e.key === 'Escape' || e.key === 'Enter')) { e.preventDefault(); e.stopImmediatePropagation(); if (e.key === 'Enter') occPasteInPlace(); else occPasteStop(); return; }
   const ctrl = e.ctrlKey || e.metaKey;
-  if (ctrl && e.key.toLowerCase() === 'c' && occFind(selected)) { if (occCopy()) { e.preventDefault(); e.stopImmediatePropagation(); } return; }
+  if (ctrl && e.key.toLowerCase() === 'c' && occSelected().length) { if (occCopy()) { e.preventDefault(); e.stopImmediatePropagation(); } return; }
   if (ctrl && e.key.toLowerCase() === 'v' && occClip) { if (occPasteStart()) { e.preventDefault(); e.stopImmediatePropagation(); } return; }
   if (e.key === 'Delete' && occFind(selected) && !tools.tool) { e.preventDefault(); e.stopImmediatePropagation(); occDelete(selected); }
 }, true);
 
 // Test hooks (window.__seep), on this computer's server only: see devhooks.js
-installDevHooks({ tools, view, ws, undoStack, undo, redo, get model() { return model; }, get massing() { return massing; }, get occ() { return occ; }, occLib, openings: { types: OPEN_TYPES, typeSet, amountSet, get net() { return net; }, get open() { return airflow?.conditions?.open; } }, selected: () => selected, selection: () => selection });
+installDevHooks({ tools, view, ws, undoStack, undo, redo, get model() { return model; }, get massing() { return massing; }, get occ() { return occ; }, occLib, occView, openings: { types: OPEN_TYPES, typeSet, amountSet, get net() { return net; }, get open() { return airflow?.conditions?.open; } }, selected: () => selected, selection: () => selection, select: (names) => selectNames(names) });
+
+// ----- the calendar's events -----
+$('kf-prev').addEventListener('click', () => kfJump(-1));
+$('kf-next').addEventListener('click', () => kfJump(1));
+$('kcal-dd').addEventListener('toggle', () => { kcal.day = null; kcalRender(); });
+// An event's bar clicked: the zones keyframed over it (the zones selected that follow its schedule, else
+// the one zone that does): to a configuration of theirs, or to what they hold now, from its first day,
+// and back to what held before it the day after it ends. The keyframes stay tied to the event: changed
+// in the schedule, they follow; dragged by hand, they are let go.
+function kcalEventMenu(ev, i, x, y) {
+  document.querySelector('.kevmenu')?.remove();
+  const sel = cfgFocusZones().filter((z) => ev.zones.includes(z)), zs = sel.length ? sel : ev.zones.length === 1 ? ev.zones : [];
+  const a = (ev.runs[i] || ev.runs[0])[0];
+  const back = (z) => { const k = keyAt(occ, z, a * 24 - 1); return k && !(k.tie && k.tie.s === ev.s && k.tie.r === ev.r) ? (k.items ? { items: k.items } : { cfg: k.cfg }) : null; };
+  const now = (z) => { const st = configStatus(occ, z, cfgZoneOf); return st.id != null && !st.changed ? { cfg: st.id } : { items: zoneItems(occ, z, cfgZoneOf) }; };
+  const head = `<div class="kevhd">${esc(ev.name)}<span class="muted"> · ${esc(ev.runs.map(kcalRunWords).join(', '))}</span></div>`;
+  let items = '';
+  if (!zs.length) items = `<button type="button" disabled title="${esc(`${ev.zones.join(', ')} follow this schedule`)}">Select the zones to keyframe over it</button>`;
+  else {
+    const noBack = zs.filter((z) => !back(z)), who = zs.length === 1 ? zs[0] : `the ${zs.length} zones`;
+    const tipBack = noBack.length ? ` No keyframe before it to go back to for ${noBack.join(', ')}: the layout given holds on after it (keyframe the usual one first)` : ' Back to the layout before it the day after it ends';
+    items += `<button type="button" data-kev="now" title="${esc(`${who} keyframed over ${ev.name} to what ${zs.length === 1 ? 'it holds' : 'each holds'} now.${tipBack}`)}">◆ ${esc(who)} as ${zs.length === 1 ? 'it is' : 'they are'} now</button>`;
+    if (zs.length === 1) for (const c of (occ.configs || []).filter((q) => q.zone === zs[0])) items += `<button type="button" data-kev="cfg" data-id="${c.id}" title="${esc(`${zs[0]} keyframed to ${c.name} over ${ev.name}.${tipBack}`)}">◆ ${esc(c.name)}</button>`;
+  }
+  const m = document.createElement('div');
+  m.className = 'olmenu kevmenu';
+  m.innerHTML = head + items;
+  m.style.left = `${Math.min(x, innerWidth - 220)}px`; m.style.top = `${y + 6}px`;
+  document.body.appendChild(m);
+  const close = () => { m.remove(); removeEventListener('pointerdown', off, true); removeEventListener('keydown', esc1, true); };
+  const off = (e) => { if (!m.contains(e.target)) close(); };
+  const esc1 = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  addEventListener('pointerdown', off, true); addEventListener('keydown', esc1, true);
+  m.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-kev]');
+    if (!b || b.disabled) return;
+    close();
+    const to = (z) => (b.dataset.kev === 'cfg' ? { cfg: Number(b.dataset.id) } : now(z));
+    occCommit(`${zs.length === 1 ? zs[0] : `${zs.length} zones`} keyframed over ${ev.name}`, () => { for (const z of zs) keyOverEvent(occ, z, ev.s, ev.r, ev.runs, to(z), back(z)); followKeys(nowH(), true); });
+    kcalRender();
+  });
+}
+// the keyframes of the zones shown at the hours picked
+const kcalPicked = () => kfShownKeys().filter((k) => kcal.sel.has(k.h));
+function kcalDelete() {
+  const ks = kcalPicked();
+  if (!ks.length) return;
+  occCommit(`${ks.length} keyframe${ks.length === 1 ? '' : 's'} taken out`, () => { for (const k of ks) deleteKey(occ, k.id); followKeys(nowH(), true); });
+  kcal.sel = new Set();
+  kcalRender();
+}
+$('kcal').addEventListener('click', (e) => {
+  const ev = e.target.closest('.kev');
+  if (ev) { const [n, i] = ev.dataset.ev.split('.').map(Number); if (kcal.evs?.[n]) kcalEventMenu(kcal.evs[n], i, e.clientX, e.clientY); return; }
+  const b = e.target.closest('[data-kc]');
+  if (!b) return;
+  const act = b.dataset.kc;
+  if (act === 'tog') { const t = b.dataset.t; kcalOpt[t] = !kcalOpt[t]; localStorage.setItem(`nvv.kcal.${t}`, kcalOpt[t] ? '1' : '0'); kcalRender(); return; }
+  if (act === 'mode') { kcal.mode = b.dataset.m; kcalRender(); }
+  if (act === 'page') {
+    const d = kcal.day ?? Math.floor(nowH() / 24) + 1, dir = Number(b.dataset.dir);
+    if (kcal.mode === 'week') kcal.day = d + 7 * dir;
+    else if (kcal.mode === 'month') { const m = Math.max(0, Math.min(11, dateOf(Math.max(1, Math.min(365, d))).month - 1 + dir)); kcal.day = MSTART[m]; }
+    kcal.day = Math.max(1, Math.min(365, kcal.day ?? d));
+    kcalRender();
+  }
+  if (act === 'del') kcalDelete();
+  if (act === 'key-sel') kfSelected();
+  if (act === 'key-all') kfAll();
+});
+const kcalSvgPt = (svg, e) => { const r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+$('kcal').addEventListener('pointerdown', (e) => {
+  const svg = e.target.closest('svg.kcsvg');
+  if (!svg || e.button !== 0) return;
+  e.preventDefault();
+  $('kcal').focus({ preventScroll: true });
+  const m = e.target.closest('.kmark'), add = e.shiftKey, sub = e.ctrlKey || e.metaKey;
+  try { svg.setPointerCapture(e.pointerId); } catch { /* (a pointer already gone) */ }
+  if (m) {
+    const hs = m.dataset.hs.split(',').map(Number);
+    if (sub) { for (const h of hs) kcal.sel.delete(h); kcalFoot(); return; }
+    if (add) for (const h of hs) kcal.sel.add(h);
+    else if (!hs.every((h) => kcal.sel.has(h))) kcal.sel = new Set(hs);
+    kcalFoot();
+    kcal.drag = { h: hs[0], x: e.clientX, y: e.clientY, moved: false };
+    return;
+  }
+  // a box over the marks: they picked (Shift: added, Ctrl: taken out)
+  kcal.box = { p: kcalSvgPt(svg, e), mode: sub ? 'sub' : add ? 'add' : 'set', moved: false };
+});
+$('kcal').addEventListener('pointermove', (e) => {
+  const svg = $('kcal').querySelector('svg.kcsvg');
+  if (!svg) return;
+  const D = kcal.drag, B = kcal.box;
+  if (D) {
+    if (Math.hypot(e.clientX - D.x, e.clientY - D.y) > 3) D.moved = true;
+    const c = D.moved && kcalCell(svg, e), hl = svg.querySelector('#kc-hl'), [x, y, w, h] = c ? c.rect : [-99, -99, 0, 0];
+    hl.setAttribute('x', x); hl.setAttribute('y', y); hl.setAttribute('width', w); hl.setAttribute('height', h);
+    svg.style.cursor = D.moved ? (e.altKey ? 'copy' : 'grabbing') : '';
+  }
+  if (B) {
+    const q = kcalSvgPt(svg, e), r = svg.querySelector('#kc-box');
+    if (Math.hypot(q[0] - B.p[0], q[1] - B.p[1]) > 3) B.moved = true;
+    r.setAttribute('x', Math.min(q[0], B.p[0])); r.setAttribute('y', Math.min(q[1], B.p[1])); r.setAttribute('width', Math.abs(q[0] - B.p[0])); r.setAttribute('height', Math.abs(q[1] - B.p[1]));
+  }
+});
+$('kcal').addEventListener('pointerup', (e) => {
+  const svg = $('kcal').querySelector('svg.kcsvg'), D = kcal.drag, B = kcal.box;
+  kcal.drag = null; kcal.box = null;
+  if (!svg) return;
+  svg.style.cursor = '';
+  if (B) {
+    const q = kcalSvgPt(svg, e), [x0, x1] = [Math.min(q[0], B.p[0]), Math.max(q[0], B.p[0])], [y0, y1] = [Math.min(q[1], B.p[1]), Math.max(q[1], B.p[1])];
+    const inBox = B.moved ? kcal.marks.filter((m) => m.x >= x0 && m.x <= x1 && m.y >= y0 && m.y <= y1).flatMap((m) => m.hs) : [];
+    if (B.mode === 'set') kcal.sel = new Set(inBox);
+    else for (const h of inBox) { if (B.mode === 'add') kcal.sel.add(h); else kcal.sel.delete(h); }
+    const r = svg.querySelector('#kc-box'); r.setAttribute('width', 0); r.setAttribute('height', 0);
+    kcalFoot();
+    return;
+  }
+  if (!D || !D.moved) return;
+  const c = kcalCell(svg, e);
+  if (!c) { kcalRender(); return; }
+  // how far: in a week to the hour; in a month or the year by whole days (each keeps its hour)
+  const dh = c.hr != null ? (c.d - 1) * 24 + c.hr - D.h : (c.d - 1 - Math.floor(D.h / 24)) * 24, ks = kcalPicked(), copy = e.altKey;
+  if (!dh || !ks.length) { kcalRender(); return; }
+  occCommit(`${ks.length} keyframe${ks.length === 1 ? '' : 's'} ${copy ? 'copied' : 'moved'} to ${kfWhen(Math.max(0, Math.min(8759, D.h + dh)))}${ks.length > 1 ? '…' : ''}`, () => { shiftKeys(occ, ks.map((k) => k.id), dh, copy); followKeys(nowH(), true); });
+  kcal.sel = new Set([...new Set(ks.map((k) => k.h))].map((h) => Math.max(0, Math.min(8759, h + dh))));
+  kcalRender();
+});
+// The wheel over the calendar: the date moved by an hour (a week), a day (a month) or a month (the
+// year; the same day, or its last), the page following it into the next week or month
+let kcalWheelAcc = 0;
+$('kcal').addEventListener('wheel', (e) => {
+  if (!model || !e.target.closest('svg.kcsvg')) return;
+  e.preventDefault();
+  kcalWheelAcc += e.deltaY;
+  if (Math.abs(kcalWheelAcc) < 50) return; // (a touchpad's small steps added up)
+  const dir = Math.sign(kcalWheelAcc);
+  kcalWheelAcc = 0;
+  if (play) setPlaying(false);
+  const H = nowH();
+  if (kcal.mode === 'week') { kfGo(Math.max(0, Math.min(8759, H + dir))); return; }
+  let d = Math.floor(H / 24) + 1;
+  if (kcal.mode === 'month') d += dir;
+  else { const m = Math.max(0, Math.min(11, dateOf(d).month - 1 + dir)); d = MSTART[m] + Math.min(dateOf(d).day, MDAYS[m]) - 1; }
+  kcal.day = null;
+  $('day').value = Math.max(1, Math.min(365, d));
+  $('day').dispatchEvent(new Event('input', { bubbles: true }));
+}, { passive: false });
+$('kcal').addEventListener('dblclick', (e) => {
+  const m = e.target.closest('.kmark'), svg = e.target.closest('svg.kcsvg');
+  if (!svg) return;
+  if (m) { kfGo(Number(m.dataset.hs.split(',')[0])); return; }
+  const c = kcalCell(svg, e);
+  if (c) kfGo((c.d - 1) * 24 + (c.hr ?? nowH() % 24));
+});
+// Delete with keyframes picked in the calendar: taken out; Ctrl+A: all of them picked
+$('kcal').addEventListener('keydown', (e) => {
+  if ((e.key === 'Delete' || e.key === 'Backspace') && kcal.sel.size) { e.preventDefault(); e.stopPropagation(); kcalDelete(); }
+  if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); kcal.sel = new Set(kfShownKeys().map((k) => k.h)); kcalFoot(); }
+});

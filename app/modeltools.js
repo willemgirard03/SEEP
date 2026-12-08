@@ -42,7 +42,9 @@
 //    simplified to a smooth curve through a few control points (fewer, the smoother it is set). Where it
 //    crosses a zone's side it makes a door (a wall between rooms) or a window (outside), which belong to
 //    the path (src/model/airpath.js). The tool stays on for more paths.
-//  - Draw zone (an imported model): in a plan, click the zone's corners (snapping to the model's corners
+//  - Draw zone (an imported model): in a plan, its outline drawn as People's and the arrays' boundaries
+//    are (occtools.js: Rectangle, Lines, Pick walls, with Centre, 3 point, Snap and Chain). Before, it was:
+//    click the zone's corners (snapping to the model's corners
 //    and walls on that level; Shift holds 45° steps); click the first again, or Enter, to make it, from
 //    that level up to the next, its walls meeting the model's split and shared. Backspace takes the last
 //    corner back; Esc stops.
@@ -271,7 +273,7 @@ export class ModelTools {
     if (this.tool === 'path') { this.sketchStart(e); return; }
     if (this.tool === 'crowd') { this.crowdPress(e); return; }
     if (this.tool === 'light' || this.tool === 'furniture') { this.lightPress(e); return; }
-    if (this.tool === 'room') { this.roomClick(e); return; }
+    if (this.tool === 'room') { this.crowdPress(e); return; }
     if (this.tool === 'cut') { this.cutClick(e); return; }
     if (this.tool === 'roof') { this.roofClick(e); return; }
     if (this.tool === 'push' && this.imported?.isOn()) { this.pressPushImported(e); return; }
@@ -301,7 +303,7 @@ export class ModelTools {
     if (this.tool === 'path') return this.sketchAt(e);
     if (this.tool === 'crowd') return this.crowdAt(e);
     if (this.tool === 'light' || this.tool === 'furniture') return this.lightToolAt(e);
-    if (this.tool === 'room') return this.roomAt(e);
+    if (this.tool === 'room') return this.crowdAt(e);
     if (this.tool === 'cut') return this.cutAt(e);
     if (this.tool === 'roof') return this.roofAt(e);
     if (this.tool === 'push' && this.imported?.isOn()) return this.pushImportedAt(e);
@@ -901,14 +903,14 @@ export class ModelTools {
   // pressed in a plan: the stroke begins (on that plan's level)
   sketchStart(e) {
     const L = this.ctx?.level?.();
-    if (!Number.isInteger(L)) { this.onMessage(this.tool === 'crowd' ? 'Draw people in a plan view.' : 'Draw airflow paths in a plan view.'); return; }
+    if (!Number.isInteger(L)) { this.onMessage(this.tool === 'crowd' ? 'Draw people in a plan view.' : this.tool === 'room' ? 'Draw zones in a plan view: the zone stands on its level.' : 'Draw airflow paths in a plan view.'); return; }
     this.sketch = { raw: [this.ctx.pointAt(e)], level: L, el: this.ctx.el };
     this.sketch.el.setPointerCapture?.(e.pointerId);
     this.preview(e);
   }
   sketchTo(e) {
     const s = this.sketch, q = this.ctx?.pointAt(e), last = s.raw.at(-1);
-    if (this.tool === 'crowd' || this.tool === 'light' || this.tool === 'furniture') { if (q) s.raw[1] = q; this.preview(e); return; }
+    if (this.tool === 'crowd' || this.tool === 'light' || this.tool === 'furniture' || this.tool === 'room') { if (q) s.raw[1] = q; this.preview(e); return; }
     if (q && Math.hypot(q[0] - last[0], q[1] - last[1]) > 0.05) s.raw.push(q);
     this.preview(e);
   }
@@ -916,7 +918,7 @@ export class ModelTools {
     const s = this.sketch;
     this.sketch = null;
     s.el.releasePointerCapture?.(e.pointerId);
-    if (this.tool === 'crowd' || this.tool === 'light' || this.tool === 'furniture') { this.sketch = s; this.dragDone(e); this.sketch = null; this.preview(e); return; }
+    if (this.tool === 'crowd' || this.tool === 'light' || this.tool === 'furniture' || this.tool === 'room') { this.sketch = s; this.dragDone(e); this.sketch = null; this.preview(e); return; }
     const len = s.raw.reduce((t, p, i) => (i ? t + Math.hypot(p[0] - s.raw[i - 1][0], p[1] - s.raw[i - 1][1]) : 0), 0);
     if (len < 0.5) { this.preview(e); return; }
     this.onChange((x) => (addPath(x, { raw: s.raw, level: s.level, smooth: this.pathSmooth() }) ? undefined : false), 'airflow path drawn');

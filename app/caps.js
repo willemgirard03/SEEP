@@ -32,7 +32,7 @@ export class SectionCaps {
       const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
       return g.getAttribute('position').array;
     });
-    if (!solids.length && !glass.length) { v.render(); return; }
+    if (!solids.length && !glass.length) { this.onUpdate?.(); v.render(); return; }
     const dpr = v.renderer.getPixelRatio(), size = v.renderer.getDrawingBufferSize(new THREE.Vector2());
     v.sections.planes.forEach((p, i) => {
       if (p.off) return; // switched off: no cut to cap
@@ -84,6 +84,7 @@ if (mod((gl_FragCoord.x + gl_FragCoord.y) * 0.70710678, ${SPACING.toFixed(1)} * 
         this.group.add(lines);
       }
     });
+    this.onUpdate?.(); // (the people, furniture and lights cut: occupancy3d.js)
     v.render();
   }
 
@@ -153,7 +154,7 @@ export function chain(segs) {
 }
 
 // A polygon (u, v points) clipped to a rectangle [u0, u1, v0, v1] (Sutherland-Hodgman); [] or [polygon].
-function clipPolygon(poly, [u0, u1, v0, v1]) {
+export function clipPolygon(poly, [u0, u1, v0, v1]) {
   const edges = [[(p) => p.x - u0, 0, u0], [(p) => u1 - p.x, 0, u1], [(p) => p.y - v0, 1, v0], [(p) => v1 - p.y, 1, v1]];
   let out = poly;
   for (const [inside, axis, at] of edges) {
@@ -174,7 +175,7 @@ function clipPolygon(poly, [u0, u1, v0, v1]) {
 }
 
 // A segment clipped to a rectangle (Liang-Barsky); null if outside.
-function clipSegment(a, b, [u0, u1, v0, v1]) {
+export function clipSegment(a, b, [u0, u1, v0, v1]) {
   let t0 = 0, t1 = 1;
   const dx = b.x - a.x, dy = b.y - a.y;
   for (const [p, q] of [[-dx, a.x - u0], [dx, u1 - a.x], [-dy, a.y - v0], [dy, v1 - a.y]]) {

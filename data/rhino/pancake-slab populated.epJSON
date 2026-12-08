@@ -1,0 +1,3837 @@
+{
+ "Version": {
+  "Version 1": {
+   "version_identifier": "23.1"
+  }
+ },
+ "Building": {
+  "Building": {
+   "north_axis": 0,
+   "terrain": "Suburbs",
+   "loads_convergence_tolerance_value": 0.04,
+   "temperature_convergence_tolerance_value": 0.25,
+   "solar_distribution": "FullExterior",
+   "maximum_number_of_warmup_days": 25,
+   "minimum_number_of_warmup_days": 6
+  }
+ },
+ "GlobalGeometryRules": {
+  "GlobalGeometryRules 1": {
+   "starting_vertex_position": "LowerLeftCorner",
+   "vertex_entry_direction": "Counterclockwise",
+   "coordinate_system": "Relative"
+  }
+ },
+ "SimulationControl": {
+  "SimulationControl 1": {
+   "do_zone_sizing_calculation": "No",
+   "do_system_sizing_calculation": "No",
+   "do_plant_sizing_calculation": "No",
+   "run_simulation_for_sizing_periods": "No",
+   "run_simulation_for_weather_file_run_periods": "Yes"
+  }
+ },
+ "Timestep": {
+  "Timestep 1": {
+   "number_of_timesteps_per_hour": 6
+  }
+ },
+ "HeatBalanceAlgorithm": {
+  "HeatBalanceAlgorithm 1": {
+   "algorithm": "ConductionTransferFunction"
+  }
+ },
+ "SurfaceConvectionAlgorithm:Inside": {
+  "SurfaceConvectionAlgorithm:Inside 1": {
+   "algorithm": "TARP"
+  }
+ },
+ "SurfaceConvectionAlgorithm:Outside": {
+  "SurfaceConvectionAlgorithm:Outside 1": {
+   "algorithm": "DOE-2"
+  }
+ },
+ "ShadowCalculation": {
+  "ShadowCalculation 1": {
+   "shading_calculation_method": "PolygonClipping",
+   "shading_calculation_update_frequency_method": "Periodic",
+   "shading_calculation_update_frequency": 20
+  }
+ },
+ "RunPeriod": {
+  "Run Period 1": {
+   "begin_month": 1,
+   "begin_day_of_month": 1,
+   "end_month": 12,
+   "end_day_of_month": 31,
+   "day_of_week_for_start_day": "Sunday",
+   "use_weather_file_holidays_and_special_days": "No",
+   "use_weather_file_daylight_saving_period": "No",
+   "apply_weekend_holiday_rule": "No",
+   "use_weather_file_rain_indicators": "Yes",
+   "use_weather_file_snow_indicators": "Yes"
+  }
+ },
+ "Site:GroundTemperature:BuildingSurface": {
+  "Site:GroundTemperature:BuildingSurface 1": {
+   "january_ground_temperature": 18,
+   "february_ground_temperature": 18,
+   "march_ground_temperature": 18,
+   "april_ground_temperature": 18,
+   "may_ground_temperature": 18,
+   "june_ground_temperature": 18,
+   "july_ground_temperature": 18,
+   "august_ground_temperature": 18,
+   "september_ground_temperature": 18,
+   "october_ground_temperature": 18,
+   "november_ground_temperature": 18,
+   "december_ground_temperature": 18
+  }
+ },
+ "ZoneAirContaminantBalance": {
+  "ZoneAirContaminantBalance 1": {
+   "carbon_dioxide_concentration": "Yes",
+   "outdoor_carbon_dioxide_schedule_name": "Outdoor CO2"
+  }
+ },
+ "ScheduleTypeLimits": {
+  "Fraction": {
+   "lower_limit_value": 0,
+   "upper_limit_value": 1,
+   "numeric_type": "Continuous"
+  },
+  "Any Number": {},
+  "Temperature": {
+   "lower_limit_value": -60,
+   "upper_limit_value": 200,
+   "numeric_type": "Continuous"
+  },
+  "Control Type": {
+   "lower_limit_value": 0,
+   "upper_limit_value": 4,
+   "numeric_type": "Discrete"
+  }
+ },
+ "Schedule:Constant": {
+  "On": {
+   "schedule_type_limits_name": "Fraction",
+   "hourly_value": 1
+  },
+  "Off": {
+   "schedule_type_limits_name": "Fraction",
+   "hourly_value": 0
+  },
+  "Outdoor CO2": {
+   "schedule_type_limits_name": "Any Number",
+   "hourly_value": 400
+  },
+  "Activity": {
+   "schedule_type_limits_name": "Any Number",
+   "hourly_value": 125.28
+  },
+  "Work Efficiency": {
+   "schedule_type_limits_name": "Any Number",
+   "hourly_value": 0
+  },
+  "Air Speed": {
+   "schedule_type_limits_name": "Any Number",
+   "hourly_value": 0.1
+  },
+  "Heating Setpoint": {
+   "schedule_type_limits_name": "Temperature",
+   "hourly_value": 20
+  },
+  "Cooling Setpoint": {
+   "schedule_type_limits_name": "Temperature",
+   "hourly_value": 26
+  },
+  "Dual Setpoint Control": {
+   "schedule_type_limits_name": "Control Type",
+   "hourly_value": 4
+  },
+  "NatVentAvail": {
+   "schedule_type_limits_name": "Fraction",
+   "hourly_value": 1
+  }
+ },
+ "Schedule:Day:Hourly": {
+  "Office Occupancy weekday": {
+   "hour_1": 0,
+   "hour_2": 0,
+   "hour_3": 0,
+   "hour_4": 0,
+   "hour_5": 0,
+   "hour_6": 0,
+   "hour_7": 0.1,
+   "hour_8": 0.2,
+   "hour_9": 0.95,
+   "hour_10": 0.95,
+   "hour_11": 0.95,
+   "hour_12": 0.95,
+   "hour_13": 0.5,
+   "hour_14": 0.95,
+   "hour_15": 0.95,
+   "hour_16": 0.95,
+   "hour_17": 0.95,
+   "hour_18": 0.3,
+   "hour_19": 0.1,
+   "hour_20": 0.1,
+   "hour_21": 0.1,
+   "hour_22": 0.1,
+   "hour_23": 0.05,
+   "hour_24": 0.05,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "Office Occupancy saturday": {
+   "hour_1": 0,
+   "hour_2": 0,
+   "hour_3": 0,
+   "hour_4": 0,
+   "hour_5": 0,
+   "hour_6": 0,
+   "hour_7": 0.1,
+   "hour_8": 0.1,
+   "hour_9": 0.3,
+   "hour_10": 0.3,
+   "hour_11": 0.3,
+   "hour_12": 0.3,
+   "hour_13": 0.1,
+   "hour_14": 0.1,
+   "hour_15": 0.1,
+   "hour_16": 0.1,
+   "hour_17": 0.1,
+   "hour_18": 0.05,
+   "hour_19": 0.05,
+   "hour_20": 0,
+   "hour_21": 0,
+   "hour_22": 0,
+   "hour_23": 0,
+   "hour_24": 0,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "Office Occupancy sunday": {
+   "hour_1": 0,
+   "hour_2": 0,
+   "hour_3": 0,
+   "hour_4": 0,
+   "hour_5": 0,
+   "hour_6": 0,
+   "hour_7": 0,
+   "hour_8": 0,
+   "hour_9": 0,
+   "hour_10": 0,
+   "hour_11": 0,
+   "hour_12": 0,
+   "hour_13": 0,
+   "hour_14": 0,
+   "hour_15": 0,
+   "hour_16": 0,
+   "hour_17": 0,
+   "hour_18": 0,
+   "hour_19": 0,
+   "hour_20": 0,
+   "hour_21": 0,
+   "hour_22": 0,
+   "hour_23": 0,
+   "hour_24": 0,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "Office Lighting weekday": {
+   "hour_1": 0.05,
+   "hour_2": 0.05,
+   "hour_3": 0.05,
+   "hour_4": 0.05,
+   "hour_5": 0.05,
+   "hour_6": 0.1,
+   "hour_7": 0.1,
+   "hour_8": 0.3,
+   "hour_9": 0.9,
+   "hour_10": 0.9,
+   "hour_11": 0.9,
+   "hour_12": 0.9,
+   "hour_13": 0.8,
+   "hour_14": 0.9,
+   "hour_15": 0.9,
+   "hour_16": 0.9,
+   "hour_17": 0.9,
+   "hour_18": 0.5,
+   "hour_19": 0.3,
+   "hour_20": 0.3,
+   "hour_21": 0.2,
+   "hour_22": 0.2,
+   "hour_23": 0.1,
+   "hour_24": 0.05,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "Office Lighting saturday": {
+   "hour_1": 0.05,
+   "hour_2": 0.05,
+   "hour_3": 0.05,
+   "hour_4": 0.05,
+   "hour_5": 0.05,
+   "hour_6": 0.05,
+   "hour_7": 0.1,
+   "hour_8": 0.1,
+   "hour_9": 0.3,
+   "hour_10": 0.3,
+   "hour_11": 0.3,
+   "hour_12": 0.3,
+   "hour_13": 0.15,
+   "hour_14": 0.15,
+   "hour_15": 0.15,
+   "hour_16": 0.15,
+   "hour_17": 0.15,
+   "hour_18": 0.05,
+   "hour_19": 0.05,
+   "hour_20": 0.05,
+   "hour_21": 0.05,
+   "hour_22": 0.05,
+   "hour_23": 0.05,
+   "hour_24": 0.05,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "Office Lighting sunday": {
+   "hour_1": 0.05,
+   "hour_2": 0.05,
+   "hour_3": 0.05,
+   "hour_4": 0.05,
+   "hour_5": 0.05,
+   "hour_6": 0.05,
+   "hour_7": 0.05,
+   "hour_8": 0.05,
+   "hour_9": 0.05,
+   "hour_10": 0.05,
+   "hour_11": 0.05,
+   "hour_12": 0.05,
+   "hour_13": 0.05,
+   "hour_14": 0.05,
+   "hour_15": 0.05,
+   "hour_16": 0.05,
+   "hour_17": 0.05,
+   "hour_18": 0.05,
+   "hour_19": 0.05,
+   "hour_20": 0.05,
+   "hour_21": 0.05,
+   "hour_22": 0.05,
+   "hour_23": 0.05,
+   "hour_24": 0.05,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "Office Equipment weekday": {
+   "hour_1": 0.4,
+   "hour_2": 0.4,
+   "hour_3": 0.4,
+   "hour_4": 0.4,
+   "hour_5": 0.4,
+   "hour_6": 0.4,
+   "hour_7": 0.4,
+   "hour_8": 0.6,
+   "hour_9": 0.9,
+   "hour_10": 0.9,
+   "hour_11": 0.9,
+   "hour_12": 0.9,
+   "hour_13": 0.8,
+   "hour_14": 0.9,
+   "hour_15": 0.9,
+   "hour_16": 0.9,
+   "hour_17": 0.9,
+   "hour_18": 0.6,
+   "hour_19": 0.4,
+   "hour_20": 0.4,
+   "hour_21": 0.4,
+   "hour_22": 0.4,
+   "hour_23": 0.4,
+   "hour_24": 0.4,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "Office Equipment saturday": {
+   "hour_1": 0.3,
+   "hour_2": 0.3,
+   "hour_3": 0.3,
+   "hour_4": 0.3,
+   "hour_5": 0.3,
+   "hour_6": 0.3,
+   "hour_7": 0.3,
+   "hour_8": 0.3,
+   "hour_9": 0.5,
+   "hour_10": 0.5,
+   "hour_11": 0.5,
+   "hour_12": 0.5,
+   "hour_13": 0.35,
+   "hour_14": 0.35,
+   "hour_15": 0.35,
+   "hour_16": 0.35,
+   "hour_17": 0.35,
+   "hour_18": 0.3,
+   "hour_19": 0.3,
+   "hour_20": 0.3,
+   "hour_21": 0.3,
+   "hour_22": 0.3,
+   "hour_23": 0.3,
+   "hour_24": 0.3,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "Office Equipment sunday": {
+   "hour_1": 0.3,
+   "hour_2": 0.3,
+   "hour_3": 0.3,
+   "hour_4": 0.3,
+   "hour_5": 0.3,
+   "hour_6": 0.3,
+   "hour_7": 0.3,
+   "hour_8": 0.3,
+   "hour_9": 0.3,
+   "hour_10": 0.3,
+   "hour_11": 0.3,
+   "hour_12": 0.3,
+   "hour_13": 0.3,
+   "hour_14": 0.3,
+   "hour_15": 0.3,
+   "hour_16": 0.3,
+   "hour_17": 0.3,
+   "hour_18": 0.3,
+   "hour_19": 0.3,
+   "hour_20": 0.3,
+   "hour_21": 0.3,
+   "hour_22": 0.3,
+   "hour_23": 0.3,
+   "hour_24": 0.3,
+   "schedule_type_limits_name": "Fraction"
+  },
+  "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95": {
+   "schedule_type_limits_name": "Fraction",
+   "interpolate_to_timestep": "No",
+   "hour_1": 0,
+   "hour_2": 0,
+   "hour_3": 0,
+   "hour_4": 0,
+   "hour_5": 0,
+   "hour_6": 0,
+   "hour_7": 0.1,
+   "hour_8": 0.2,
+   "hour_9": 0.95,
+   "hour_10": 0.95,
+   "hour_11": 0.95,
+   "hour_12": 0.95,
+   "hour_13": 0.5,
+   "hour_14": 0.95,
+   "hour_15": 0.95,
+   "hour_16": 0.95,
+   "hour_17": 0.95,
+   "hour_18": 0.3,
+   "hour_19": 0.1,
+   "hour_20": 0.1,
+   "hour_21": 0.1,
+   "hour_22": 0.1,
+   "hour_23": 0.05,
+   "hour_24": 0.05
+  },
+  "OfficeMedium BLDG_OCC_SCH · 6–19 h, peak 0.3": {
+   "schedule_type_limits_name": "Fraction",
+   "interpolate_to_timestep": "No",
+   "hour_1": 0,
+   "hour_2": 0,
+   "hour_3": 0,
+   "hour_4": 0,
+   "hour_5": 0,
+   "hour_6": 0,
+   "hour_7": 0.1,
+   "hour_8": 0.1,
+   "hour_9": 0.3,
+   "hour_10": 0.3,
+   "hour_11": 0.3,
+   "hour_12": 0.3,
+   "hour_13": 0.1,
+   "hour_14": 0.1,
+   "hour_15": 0.1,
+   "hour_16": 0.1,
+   "hour_17": 0.1,
+   "hour_18": 0.05,
+   "hour_19": 0.05,
+   "hour_20": 0,
+   "hour_21": 0,
+   "hour_22": 0,
+   "hour_23": 0,
+   "hour_24": 0
+  },
+  "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78": {
+   "schedule_type_limits_name": "Fraction",
+   "interpolate_to_timestep": "No",
+   "hour_1": 0.05,
+   "hour_2": 0.05,
+   "hour_3": 0.05,
+   "hour_4": 0.05,
+   "hour_5": 0.05,
+   "hour_6": 0.1,
+   "hour_7": 0.0862,
+   "hour_8": 0.2587,
+   "hour_9": 0.7761,
+   "hour_10": 0.7761,
+   "hour_11": 0.7761,
+   "hour_12": 0.7761,
+   "hour_13": 0.7761,
+   "hour_14": 0.7761,
+   "hour_15": 0.7761,
+   "hour_16": 0.7761,
+   "hour_17": 0.7761,
+   "hour_18": 0.4312,
+   "hour_19": 0.2587,
+   "hour_20": 0.2587,
+   "hour_21": 0.1725,
+   "hour_22": 0.1725,
+   "hour_23": 0.0862,
+   "hour_24": 0.0431
+  },
+  "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.26": {
+   "schedule_type_limits_name": "Fraction",
+   "interpolate_to_timestep": "No",
+   "hour_1": 0.05,
+   "hour_2": 0.05,
+   "hour_3": 0.05,
+   "hour_4": 0.05,
+   "hour_5": 0.05,
+   "hour_6": 0.05,
+   "hour_7": 0.0862,
+   "hour_8": 0.0862,
+   "hour_9": 0.2587,
+   "hour_10": 0.2587,
+   "hour_11": 0.2587,
+   "hour_12": 0.2587,
+   "hour_13": 0.1293,
+   "hour_14": 0.1293,
+   "hour_15": 0.1293,
+   "hour_16": 0.1293,
+   "hour_17": 0.1293,
+   "hour_18": 0.0431,
+   "hour_19": 0.0431,
+   "hour_20": 0.05,
+   "hour_21": 0.05,
+   "hour_22": 0.05,
+   "hour_23": 0.05,
+   "hour_24": 0.05
+  },
+  "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86": {
+   "schedule_type_limits_name": "Fraction",
+   "interpolate_to_timestep": "No",
+   "hour_1": 0.3077,
+   "hour_2": 0.3077,
+   "hour_3": 0.3077,
+   "hour_4": 0.3077,
+   "hour_5": 0.3077,
+   "hour_6": 0.3077,
+   "hour_7": 0.3812,
+   "hour_8": 0.3812,
+   "hour_9": 0.8578,
+   "hour_10": 0.8578,
+   "hour_11": 0.8578,
+   "hour_12": 0.8578,
+   "hour_13": 0.7625,
+   "hour_14": 0.8578,
+   "hour_15": 0.8578,
+   "hour_16": 0.8578,
+   "hour_17": 0.8578,
+   "hour_18": 0.4765,
+   "hour_19": 0.3812,
+   "hour_20": 0.3812,
+   "hour_21": 0.3812,
+   "hour_22": 0.3812,
+   "hour_23": 0.3812,
+   "hour_24": 0.3812
+  },
+  "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.48": {
+   "schedule_type_limits_name": "Fraction",
+   "interpolate_to_timestep": "No",
+   "hour_1": 0.2308,
+   "hour_2": 0.2308,
+   "hour_3": 0.2308,
+   "hour_4": 0.2308,
+   "hour_5": 0.2308,
+   "hour_6": 0.2308,
+   "hour_7": 0.3812,
+   "hour_8": 0.3812,
+   "hour_9": 0.4765,
+   "hour_10": 0.4765,
+   "hour_11": 0.4765,
+   "hour_12": 0.4765,
+   "hour_13": 0.3336,
+   "hour_14": 0.3336,
+   "hour_15": 0.3336,
+   "hour_16": 0.3336,
+   "hour_17": 0.3336,
+   "hour_18": 0.2859,
+   "hour_19": 0.2859,
+   "hour_20": 0.2308,
+   "hour_21": 0.2308,
+   "hour_22": 0.2308,
+   "hour_23": 0.2308,
+   "hour_24": 0.2308
+  }
+ },
+ "Schedule:Week:Daily": {
+  "Office Occupancy week": {
+   "sunday_schedule_day_name": "Office Occupancy sunday",
+   "monday_schedule_day_name": "Office Occupancy weekday",
+   "tuesday_schedule_day_name": "Office Occupancy weekday",
+   "wednesday_schedule_day_name": "Office Occupancy weekday",
+   "thursday_schedule_day_name": "Office Occupancy weekday",
+   "friday_schedule_day_name": "Office Occupancy weekday",
+   "saturday_schedule_day_name": "Office Occupancy saturday",
+   "holiday_schedule_day_name": "Office Occupancy sunday",
+   "summerdesignday_schedule_day_name": "Office Occupancy weekday",
+   "winterdesignday_schedule_day_name": "Office Occupancy weekday",
+   "customday1_schedule_day_name": "Office Occupancy weekday",
+   "customday2_schedule_day_name": "Office Occupancy weekday"
+  },
+  "Office Lighting week": {
+   "sunday_schedule_day_name": "Office Lighting sunday",
+   "monday_schedule_day_name": "Office Lighting weekday",
+   "tuesday_schedule_day_name": "Office Lighting weekday",
+   "wednesday_schedule_day_name": "Office Lighting weekday",
+   "thursday_schedule_day_name": "Office Lighting weekday",
+   "friday_schedule_day_name": "Office Lighting weekday",
+   "saturday_schedule_day_name": "Office Lighting saturday",
+   "holiday_schedule_day_name": "Office Lighting sunday",
+   "summerdesignday_schedule_day_name": "Office Lighting weekday",
+   "winterdesignday_schedule_day_name": "Office Lighting weekday",
+   "customday1_schedule_day_name": "Office Lighting weekday",
+   "customday2_schedule_day_name": "Office Lighting weekday"
+  },
+  "Office Equipment week": {
+   "sunday_schedule_day_name": "Office Equipment sunday",
+   "monday_schedule_day_name": "Office Equipment weekday",
+   "tuesday_schedule_day_name": "Office Equipment weekday",
+   "wednesday_schedule_day_name": "Office Equipment weekday",
+   "thursday_schedule_day_name": "Office Equipment weekday",
+   "friday_schedule_day_name": "Office Equipment weekday",
+   "saturday_schedule_day_name": "Office Equipment saturday",
+   "holiday_schedule_day_name": "Office Equipment sunday",
+   "summerdesignday_schedule_day_name": "Office Equipment weekday",
+   "winterdesignday_schedule_day_name": "Office Equipment weekday",
+   "customday1_schedule_day_name": "Office Equipment weekday",
+   "customday2_schedule_day_name": "Office Equipment weekday"
+  },
+  "OfficeMedium BLDG_OCC_SCH week 1": {
+   "sunday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "monday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "tuesday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "wednesday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "thursday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "friday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "saturday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–19 h, peak 0.3",
+   "holiday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "customday1_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "customday2_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95"
+  },
+  "OfficeMedium BLDG_LIGHT_SCH_2013 week 1": {
+   "sunday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "monday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "tuesday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "wednesday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "thursday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "friday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "saturday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.26",
+   "holiday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "customday1_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "customday2_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78"
+  },
+  "OfficeMedium BLDG_EQUIP_SCH_2013 week 1": {
+   "sunday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "monday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "tuesday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "wednesday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "thursday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "friday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "saturday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.48",
+   "holiday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "customday1_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "customday2_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86"
+  }
+ },
+ "Schedule:Year": {
+  "Office Occupancy": {
+   "schedule_type_limits_name": "Fraction",
+   "schedule_weeks": [
+    {
+     "schedule_week_name": "Office Occupancy week",
+     "start_month": 1,
+     "start_day": 1,
+     "end_month": 12,
+     "end_day": 31
+    }
+   ]
+  },
+  "Office Lighting": {
+   "schedule_type_limits_name": "Fraction",
+   "schedule_weeks": [
+    {
+     "schedule_week_name": "Office Lighting week",
+     "start_month": 1,
+     "start_day": 1,
+     "end_month": 12,
+     "end_day": 31
+    }
+   ]
+  },
+  "Office Equipment": {
+   "schedule_type_limits_name": "Fraction",
+   "schedule_weeks": [
+    {
+     "schedule_week_name": "Office Equipment week",
+     "start_month": 1,
+     "start_day": 1,
+     "end_month": 12,
+     "end_day": 31
+    }
+   ]
+  },
+  "OfficeMedium BLDG_OCC_SCH": {
+   "schedule_type_limits_name": "Fraction",
+   "schedule_weeks": [
+    {
+     "schedule_week_name": "OfficeMedium BLDG_OCC_SCH week 1",
+     "start_month": 1,
+     "start_day": 1,
+     "end_month": 12,
+     "end_day": 31
+    }
+   ]
+  },
+  "OfficeMedium BLDG_LIGHT_SCH_2013": {
+   "schedule_type_limits_name": "Fraction",
+   "schedule_weeks": [
+    {
+     "schedule_week_name": "OfficeMedium BLDG_LIGHT_SCH_2013 week 1",
+     "start_month": 1,
+     "start_day": 1,
+     "end_month": 12,
+     "end_day": 31
+    }
+   ]
+  },
+  "OfficeMedium BLDG_EQUIP_SCH_2013": {
+   "schedule_type_limits_name": "Fraction",
+   "schedule_weeks": [
+    {
+     "schedule_week_name": "OfficeMedium BLDG_EQUIP_SCH_2013 week 1",
+     "start_month": 1,
+     "start_day": 1,
+     "end_month": 12,
+     "end_day": 31
+    }
+   ]
+  }
+ },
+ "Material": {
+  "Brick 100mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.1,
+   "conductivity": 0.89,
+   "density": 1920,
+   "specific_heat": 790,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Mineral wool 120mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.12,
+   "conductivity": 0.035,
+   "density": 30,
+   "specific_heat": 840,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Concrete 200mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.2,
+   "conductivity": 1.95,
+   "density": 2240,
+   "specific_heat": 900,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Gypsum board 13mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.013,
+   "conductivity": 0.16,
+   "density": 800,
+   "specific_heat": 1090,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Roof membrane 10mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.01,
+   "conductivity": 0.16,
+   "density": 1120,
+   "specific_heat": 1460,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Insulation board 200mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.2,
+   "conductivity": 0.035,
+   "density": 30,
+   "specific_heat": 1400,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Screed 60mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.06,
+   "conductivity": 1.4,
+   "density": 2100,
+   "specific_heat": 840,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Concrete 250mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.25,
+   "conductivity": 1.95,
+   "density": 2240,
+   "specific_heat": 900,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "XPS 100mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.1,
+   "conductivity": 0.034,
+   "density": 35,
+   "specific_heat": 1400,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Insulation board 150mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.15,
+   "conductivity": 0.035,
+   "density": 30,
+   "specific_heat": 1400,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Unspecified wall 300mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.3,
+   "conductivity": 0.1,
+   "density": 1000,
+   "specific_heat": 1000,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Unspecified partition 150mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.15,
+   "conductivity": 0.3,
+   "density": 1000,
+   "specific_heat": 1000,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Unspecified roof 300mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.3,
+   "conductivity": 0.06,
+   "density": 1000,
+   "specific_heat": 1000,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Unspecified floor 300mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.3,
+   "conductivity": 0.3,
+   "density": 1000,
+   "specific_heat": 1000,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Unspecified ground slab 300mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.3,
+   "conductivity": 0.15,
+   "density": 1000,
+   "specific_heat": 1000,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Unspecified exposed floor 300mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.3,
+   "conductivity": 0.1,
+   "density": 1000,
+   "specific_heat": 1000,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Concrete 102mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.1016,
+   "conductivity": 1.311,
+   "density": 2240,
+   "specific_heat": 836.8,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Carpet and pad 10mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.01,
+   "conductivity": 0.0462,
+   "density": 200,
+   "specific_heat": 1800,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Ceiling tile 13mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.0127,
+   "conductivity": 0.057,
+   "density": 288,
+   "specific_heat": 1339,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Brick 90mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.09,
+   "conductivity": 0.89,
+   "density": 1920,
+   "specific_heat": 790,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Rigid insulation 75mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.075,
+   "conductivity": 0.049,
+   "density": 265,
+   "specific_heat": 836.8,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Steel stud bay, insulated 54mm effective": {
+   "roughness": "MediumRough",
+   "thickness": 0.0539,
+   "conductivity": 0.049,
+   "density": 265,
+   "specific_heat": 836.8,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Roof insulation 125mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.1247,
+   "conductivity": 0.049,
+   "density": 265,
+   "specific_heat": 836.8,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Metal deck 1.5mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.0015,
+   "conductivity": 45.006,
+   "density": 7680,
+   "specific_heat": 418.4,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Door Wood": {
+   "roughness": "MediumSmooth",
+   "thickness": 0.04,
+   "conductivity": 0.15,
+   "density": 600,
+   "specific_heat": 1600,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "XPS Board 34.6mm": {
+   "roughness": "Rough",
+   "thickness": 0.034629,
+   "conductivity": 0.034,
+   "density": 35,
+   "specific_heat": 1400,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Concrete 203mm": {
+   "roughness": "Rough",
+   "thickness": 0.203,
+   "conductivity": 2,
+   "density": 2400,
+   "specific_heat": 950,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Carpet 20mm": {
+   "roughness": "MediumRough",
+   "thickness": 0.02,
+   "conductivity": 0.06,
+   "density": 288,
+   "specific_heat": 1380,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Acoustic Tile 5mm": {
+   "roughness": "MediumSmooth",
+   "thickness": 0.005,
+   "conductivity": 0.06,
+   "density": 368,
+   "specific_heat": 590,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Concrete 102mm 2": {
+   "roughness": "Rough",
+   "thickness": 0.102,
+   "conductivity": 2,
+   "density": 2400,
+   "specific_heat": 950,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Stucco 25mm": {
+   "roughness": "Smooth",
+   "thickness": 0.025,
+   "conductivity": 0.72,
+   "density": 1856,
+   "specific_heat": 840,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Mineral Wool 74.1mm": {
+   "roughness": "Rough",
+   "thickness": 0.074119,
+   "conductivity": 0.041,
+   "density": 155,
+   "specific_heat": 1130,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Plaster 13mm": {
+   "roughness": "Rough",
+   "thickness": 0.013,
+   "conductivity": 1,
+   "density": 2000,
+   "specific_heat": 1130,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Vaporpermeable Felt 3mm": {
+   "roughness": "Rough",
+   "thickness": 0.003,
+   "conductivity": 0.909091,
+   "density": 0.5,
+   "specific_heat": 1800,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "XPS Board 180.7mm": {
+   "roughness": "Rough",
+   "thickness": 0.180725,
+   "conductivity": 0.034,
+   "density": 35,
+   "specific_heat": 1400,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  },
+  "Mineral Wool 109.5mm": {
+   "roughness": "Rough",
+   "thickness": 0.109497,
+   "conductivity": 0.041,
+   "density": 155,
+   "specific_heat": 1130,
+   "thermal_absorptance": 0.9,
+   "solar_absorptance": 0.7,
+   "visible_absorptance": 0.7
+  }
+ },
+ "WindowMaterial:SimpleGlazingSystem": {
+  "Massing Double Glazing": {
+   "u_factor": 1.4,
+   "solar_heat_gain_coefficient": 0.4,
+   "visible_transmittance": 0.6
+  },
+  "90.1-2019 Nonresidential CZ 5 Glazing (Operable)": {
+   "u_factor": 2.555219,
+   "solar_heat_gain_coefficient": 0.33,
+   "visible_transmittance": 0.363
+  }
+ },
+ "Construction": {
+  "Massing Exterior Wall": {
+   "outside_layer": "Brick 100mm",
+   "layer_2": "Mineral wool 120mm",
+   "layer_3": "Concrete 200mm",
+   "layer_4": "Gypsum board 13mm"
+  },
+  "Massing Exterior Wall_FLIPPED": {
+   "outside_layer": "Gypsum board 13mm",
+   "layer_2": "Concrete 200mm",
+   "layer_3": "Mineral wool 120mm",
+   "layer_4": "Brick 100mm"
+  },
+  "Massing Roof": {
+   "outside_layer": "Roof membrane 10mm",
+   "layer_2": "Insulation board 200mm",
+   "layer_3": "Concrete 200mm"
+  },
+  "Massing Roof_FLIPPED": {
+   "outside_layer": "Concrete 200mm",
+   "layer_2": "Insulation board 200mm",
+   "layer_3": "Roof membrane 10mm"
+  },
+  "Massing Interior Slab": {
+   "outside_layer": "Screed 60mm",
+   "layer_2": "Concrete 250mm"
+  },
+  "Massing Interior Slab_FLIPPED": {
+   "outside_layer": "Concrete 250mm",
+   "layer_2": "Screed 60mm"
+  },
+  "Massing Ground Slab": {
+   "outside_layer": "XPS 100mm",
+   "layer_2": "Concrete 250mm",
+   "layer_3": "Screed 60mm"
+  },
+  "Massing Ground Slab_FLIPPED": {
+   "outside_layer": "Screed 60mm",
+   "layer_2": "Concrete 250mm",
+   "layer_3": "XPS 100mm"
+  },
+  "Massing Exposed Floor": {
+   "outside_layer": "Insulation board 150mm",
+   "layer_2": "Concrete 250mm",
+   "layer_3": "Screed 60mm"
+  },
+  "Massing Exposed Floor_FLIPPED": {
+   "outside_layer": "Screed 60mm",
+   "layer_2": "Concrete 250mm",
+   "layer_3": "Insulation board 150mm"
+  },
+  "Massing Interior Wall": {
+   "outside_layer": "Gypsum board 13mm",
+   "layer_2": "Mineral wool 120mm",
+   "layer_3": "Gypsum board 13mm"
+  },
+  "Massing Interior Wall_FLIPPED": {
+   "outside_layer": "Gypsum board 13mm",
+   "layer_2": "Mineral wool 120mm",
+   "layer_3": "Gypsum board 13mm"
+  },
+  "Generic Exterior Wall": {
+   "outside_layer": "Unspecified wall 300mm"
+  },
+  "Generic Exterior Wall_FLIPPED": {
+   "outside_layer": "Unspecified wall 300mm"
+  },
+  "Generic Roof": {
+   "outside_layer": "Unspecified roof 300mm"
+  },
+  "Generic Roof_FLIPPED": {
+   "outside_layer": "Unspecified roof 300mm"
+  },
+  "Generic Floor": {
+   "outside_layer": "Unspecified floor 300mm"
+  },
+  "Generic Floor_FLIPPED": {
+   "outside_layer": "Unspecified floor 300mm"
+  },
+  "Generic Ground Slab": {
+   "outside_layer": "Unspecified ground slab 300mm"
+  },
+  "Generic Ground Slab_FLIPPED": {
+   "outside_layer": "Unspecified ground slab 300mm"
+  },
+  "Generic Exposed Floor": {
+   "outside_layer": "Unspecified exposed floor 300mm"
+  },
+  "Generic Exposed Floor_FLIPPED": {
+   "outside_layer": "Unspecified exposed floor 300mm"
+  },
+  "Generic Interior Wall": {
+   "outside_layer": "Unspecified partition 150mm"
+  },
+  "Generic Interior Wall_FLIPPED": {
+   "outside_layer": "Unspecified partition 150mm"
+  },
+  "Massing Double Glazing": {
+   "outside_layer": "Massing Double Glazing"
+  },
+  "Massing Double Glazing_FLIPPED": {
+   "outside_layer": "Massing Double Glazing"
+  },
+  "Floor - Slab on Grade 102": {
+   "outside_layer": "Concrete 102mm",
+   "layer_2": "Carpet and pad 10mm"
+  },
+  "Floor - Slab on Grade 102_FLIPPED": {
+   "outside_layer": "Carpet and pad 10mm",
+   "layer_2": "Concrete 102mm"
+  },
+  "Floor - Concrete on Metal Deck 102, Carpet": {
+   "outside_layer": "Carpet and pad 10mm",
+   "layer_2": "Concrete 102mm",
+   "layer_3": "Ceiling tile 13mm"
+  },
+  "Floor - Concrete on Metal Deck 102, Carpet_FLIPPED": {
+   "outside_layer": "Ceiling tile 13mm",
+   "layer_2": "Concrete 102mm",
+   "layer_3": "Carpet and pad 10mm"
+  },
+  "Exterior - Brick on Steel Stud": {
+   "outside_layer": "Brick 90mm",
+   "layer_2": "Rigid insulation 75mm",
+   "layer_3": "Gypsum board 13mm",
+   "layer_4": "Steel stud bay, insulated 54mm effective",
+   "layer_5": "Gypsum board 13mm"
+  },
+  "Exterior - Brick on Steel Stud_FLIPPED": {
+   "outside_layer": "Gypsum board 13mm",
+   "layer_2": "Steel stud bay, insulated 54mm effective",
+   "layer_3": "Gypsum board 13mm",
+   "layer_4": "Rigid insulation 75mm",
+   "layer_5": "Brick 90mm"
+  },
+  "Interior - Steel Stud Partition": {
+   "outside_layer": "Gypsum board 13mm",
+   "layer_2": "Gypsum board 13mm"
+  },
+  "Interior - Steel Stud Partition_FLIPPED": {
+   "outside_layer": "Gypsum board 13mm",
+   "layer_2": "Gypsum board 13mm"
+  },
+  "Roof - Steel Joist, Metal Deck, Membrane": {
+   "outside_layer": "Roof membrane 10mm",
+   "layer_2": "Roof insulation 125mm",
+   "layer_3": "Metal deck 1.5mm"
+  },
+  "Roof - Steel Joist, Metal Deck, Membrane_FLIPPED": {
+   "outside_layer": "Metal deck 1.5mm",
+   "layer_2": "Roof insulation 125mm",
+   "layer_3": "Roof membrane 10mm"
+  },
+  "Floor - Concrete 102, Exposed, Insulated": {
+   "outside_layer": "Rigid insulation 75mm",
+   "layer_2": "Concrete 102mm",
+   "layer_3": "Carpet and pad 10mm"
+  },
+  "Floor - Concrete 102, Exposed, Insulated_FLIPPED": {
+   "outside_layer": "Carpet and pad 10mm",
+   "layer_2": "Concrete 102mm",
+   "layer_3": "Rigid insulation 75mm"
+  },
+  "Door": {
+   "outside_layer": "Door Wood"
+  },
+  "90.1-2019 Nonresidential CZ 5 Ground Slab (Mass)": {
+   "outside_layer": "XPS Board 34.6mm",
+   "layer_2": "Concrete 203mm",
+   "layer_3": "Carpet 20mm"
+  },
+  "Interior Slab (Mass)": {
+   "outside_layer": "Acoustic Tile 5mm",
+   "layer_2": "Concrete 102mm 2",
+   "layer_3": "Carpet 20mm"
+  },
+  "Interior Slab (Mass)_FLIPPED": {
+   "outside_layer": "Carpet 20mm",
+   "layer_2": "Concrete 102mm 2",
+   "layer_3": "Acoustic Tile 5mm"
+  },
+  "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)": {
+   "outside_layer": "Stucco 25mm",
+   "layer_2": "Concrete 203mm",
+   "layer_3": "Mineral Wool 74.1mm",
+   "layer_4": "Plaster 13mm"
+  },
+  "Interior Partition (Mass)": {
+   "outside_layer": "Plaster 13mm",
+   "layer_2": "Plaster 13mm"
+  },
+  "Interior Partition (Mass)_FLIPPED": {
+   "outside_layer": "Plaster 13mm",
+   "layer_2": "Plaster 13mm"
+  },
+  "90.1-2019 Nonresidential CZ 5 Exterior Roof (Mass)": {
+   "outside_layer": "Vaporpermeable Felt 3mm",
+   "layer_2": "XPS Board 180.7mm",
+   "layer_3": "Concrete 203mm",
+   "layer_4": "Acoustic Tile 5mm"
+  },
+  "90.1-2019 Nonresidential CZ 5 Exterior Floor (Mass)": {
+   "outside_layer": "Stucco 25mm",
+   "layer_2": "Mineral Wool 109.5mm",
+   "layer_3": "Concrete 102mm 2",
+   "layer_4": "Carpet 20mm"
+  },
+  "90.1-2019 Nonresidential CZ 5 Glazing (Operable)": {
+   "outside_layer": "90.1-2019 Nonresidential CZ 5 Glazing (Operable)"
+  }
+ },
+ "Zone": {
+  "Room A": {
+   "direction_of_relative_north": 0,
+   "x_origin": 0,
+   "y_origin": 0,
+   "z_origin": 0,
+   "multiplier": 1,
+   "zone_inside_convection_algorithm": "TARP",
+   "zone_outside_convection_algorithm": "DOE-2"
+  },
+  "Room B": {
+   "direction_of_relative_north": 0,
+   "x_origin": 0,
+   "y_origin": 0,
+   "z_origin": 0,
+   "multiplier": 1,
+   "zone_inside_convection_algorithm": "TARP",
+   "zone_outside_convection_algorithm": "DOE-2"
+  },
+  "Upper floor": {
+   "direction_of_relative_north": 0,
+   "x_origin": 0,
+   "y_origin": 0,
+   "z_origin": 0,
+   "multiplier": 1,
+   "zone_inside_convection_algorithm": "TARP",
+   "zone_outside_convection_algorithm": "DOE-2"
+  },
+  "Upper floor 2": {
+   "direction_of_relative_north": 0,
+   "x_origin": 0,
+   "y_origin": 0,
+   "z_origin": 0,
+   "multiplier": 1,
+   "zone_inside_convection_algorithm": "TARP",
+   "zone_outside_convection_algorithm": "DOE-2"
+  }
+ },
+ "BuildingSurface:Detailed": {
+  "Room A Floor 1": {
+   "surface_type": "Floor",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Ground Slab (Mass)",
+   "zone_name": "Room A",
+   "outside_boundary_condition": "Ground",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    }
+   ]
+  },
+  "Room A Roof 2": {
+   "surface_type": "Ceiling",
+   "construction_name": "Interior Slab (Mass)_FLIPPED",
+   "zone_name": "Room A",
+   "outside_boundary_condition": "Surface",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    }
+   ],
+   "outside_boundary_condition_object": "Upper floor Floor 1"
+  },
+  "Room A Wall 3": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Room A",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Room A Wall 4": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Room A",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    }
+   ]
+  },
+  "Room A Wall 5": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Room A",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    }
+   ]
+  },
+  "Room A Wall 6": {
+   "surface_type": "Wall",
+   "construction_name": "Interior Partition (Mass)_FLIPPED",
+   "zone_name": "Room A",
+   "outside_boundary_condition": "Surface",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    }
+   ],
+   "outside_boundary_condition_object": "Room B Wall 5"
+  },
+  "Room B Floor 1": {
+   "surface_type": "Floor",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Ground Slab (Mass)",
+   "zone_name": "Room B",
+   "outside_boundary_condition": "Ground",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    }
+   ]
+  },
+  "Room B Roof 2": {
+   "surface_type": "Ceiling",
+   "construction_name": "Interior Slab (Mass)_FLIPPED",
+   "zone_name": "Room B",
+   "outside_boundary_condition": "Surface",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    }
+   ],
+   "outside_boundary_condition_object": "Upper floor Floor 1 to Room B b"
+  },
+  "Room B Wall 3": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Room B",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Room B Wall 4": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Room B",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    }
+   ]
+  },
+  "Room B Wall 5": {
+   "surface_type": "Wall",
+   "construction_name": "Interior Partition (Mass)",
+   "zone_name": "Room B",
+   "outside_boundary_condition": "Surface",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    }
+   ],
+   "outside_boundary_condition_object": "Room A Wall 6"
+  },
+  "Room B Wall 6": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Room B",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 0
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Upper floor Floor 1": {
+   "surface_type": "Floor",
+   "construction_name": "Interior Slab (Mass)",
+   "zone_name": "Upper floor",
+   "outside_boundary_condition": "Surface",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    }
+   ],
+   "outside_boundary_condition_object": "Room A Roof 2"
+  },
+  "Upper floor Roof 2": {
+   "surface_type": "Roof",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Roof (Mass)",
+   "zone_name": "Upper floor",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    }
+   ]
+  },
+  "Upper floor Wall 3": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Upper floor",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    }
+   ]
+  },
+  "Upper floor Wall 4": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Upper floor",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Upper floor Wall 5": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Upper floor",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Upper floor Floor 1 part": {
+   "surface_type": "Floor",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Floor (Mass)",
+   "zone_name": "Upper floor",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 0,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Upper floor Floor 1 b": {
+   "surface_type": "Floor",
+   "construction_name": "Interior Slab (Mass)",
+   "zone_name": "Upper floor 2",
+   "outside_boundary_condition": "Surface",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    }
+   ],
+   "outside_boundary_condition_object": "Room A Roof 2 to Upper floor 2"
+  },
+  "Upper floor Roof 2 b": {
+   "surface_type": "Roof",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Roof (Mass)",
+   "zone_name": "Upper floor 2",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    }
+   ]
+  },
+  "Upper floor Wall 3 b": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Upper floor 2",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    }
+   ]
+  },
+  "Upper floor Wall 4 b": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Upper floor 2",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Upper floor Wall 6 b": {
+   "surface_type": "Wall",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)",
+   "zone_name": "Upper floor 2",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    }
+   ]
+  },
+  "Upper floor Floor 1 to Room B b": {
+   "surface_type": "Floor",
+   "construction_name": "Interior Slab (Mass)",
+   "zone_name": "Upper floor 2",
+   "outside_boundary_condition": "Surface",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    }
+   ],
+   "outside_boundary_condition_object": "Room B Roof 2"
+  },
+  "Upper floor Floor 1 part b": {
+   "surface_type": "Floor",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Exterior Floor (Mass)",
+   "zone_name": "Upper floor 2",
+   "outside_boundary_condition": "Outdoors",
+   "sun_exposure": "SunExposed",
+   "wind_exposure": "WindExposed",
+   "view_factor_to_ground": "Autocalculate",
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 24,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Upper floor cut": {
+   "surface_type": "Wall",
+   "construction_name": "Interior Partition (Mass)_FLIPPED",
+   "zone_name": "Upper floor",
+   "outside_boundary_condition": "Surface",
+   "outside_boundary_condition_object": "Upper floor 2 cut",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 5,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    }
+   ]
+  },
+  "Upper floor 2 cut": {
+   "surface_type": "Wall",
+   "construction_name": "Interior Partition (Mass)",
+   "zone_name": "Upper floor 2",
+   "outside_boundary_condition": "Surface",
+   "outside_boundary_condition_object": "Upper floor cut",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 5,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": -2,
+     "vertex_z_coordinate": 7
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 7
+    }
+   ]
+  },
+  "Room A Roof 2 to Upper floor 2": {
+   "surface_type": "Ceiling",
+   "construction_name": "Interior Slab (Mass)_FLIPPED",
+   "zone_name": "Room A",
+   "outside_boundary_condition": "Surface",
+   "sun_exposure": "NoSun",
+   "wind_exposure": "NoWind",
+   "view_factor_to_ground": 0,
+   "number_of_vertices": 4,
+   "vertices": [
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 0,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 12,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    },
+    {
+     "vertex_x_coordinate": 8,
+     "vertex_y_coordinate": 12,
+     "vertex_z_coordinate": 3.5
+    }
+   ],
+   "outside_boundary_condition_object": "Upper floor Floor 1 b"
+  }
+ },
+ "FenestrationSurface:Detailed": {
+  "Room A Wall 3 window": {
+   "surface_type": "Window",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Glazing (Operable)",
+   "building_surface_name": "Room A Wall 3",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 2,
+   "vertex_1_y_coordinate": 0,
+   "vertex_1_z_coordinate": 0.9,
+   "vertex_2_x_coordinate": 5,
+   "vertex_2_y_coordinate": 0,
+   "vertex_2_z_coordinate": 0.9,
+   "vertex_3_x_coordinate": 5,
+   "vertex_3_y_coordinate": 0,
+   "vertex_3_z_coordinate": 2.4,
+   "vertex_4_x_coordinate": 2,
+   "vertex_4_y_coordinate": 0,
+   "vertex_4_z_coordinate": 2.4
+  },
+  "Room B Wall 3 window": {
+   "surface_type": "Window",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Glazing (Operable)",
+   "building_surface_name": "Room B Wall 3",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 14,
+   "vertex_1_y_coordinate": 0,
+   "vertex_1_z_coordinate": 0.9,
+   "vertex_2_x_coordinate": 17,
+   "vertex_2_y_coordinate": 0,
+   "vertex_2_z_coordinate": 0.9,
+   "vertex_3_x_coordinate": 17,
+   "vertex_3_y_coordinate": 0,
+   "vertex_3_z_coordinate": 2.4,
+   "vertex_4_x_coordinate": 14,
+   "vertex_4_y_coordinate": 0,
+   "vertex_4_z_coordinate": 2.4
+  },
+  "Room A Wall 4 window": {
+   "surface_type": "Window",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Glazing (Operable)",
+   "building_surface_name": "Room A Wall 4",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 4,
+   "vertex_1_y_coordinate": 12,
+   "vertex_1_z_coordinate": 2.4,
+   "vertex_2_x_coordinate": 8,
+   "vertex_2_y_coordinate": 12,
+   "vertex_2_z_coordinate": 2.4,
+   "vertex_3_x_coordinate": 8,
+   "vertex_3_y_coordinate": 12,
+   "vertex_3_z_coordinate": 0.9,
+   "vertex_4_x_coordinate": 4,
+   "vertex_4_y_coordinate": 12,
+   "vertex_4_z_coordinate": 0.9
+  },
+  "Room A Wall 5 window": {
+   "surface_type": "Window",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Glazing (Operable)",
+   "building_surface_name": "Room A Wall 5",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 0,
+   "vertex_1_y_coordinate": 4,
+   "vertex_1_z_coordinate": 2.4,
+   "vertex_2_x_coordinate": 0,
+   "vertex_2_y_coordinate": 8,
+   "vertex_2_z_coordinate": 2.4,
+   "vertex_3_x_coordinate": 0,
+   "vertex_3_y_coordinate": 8,
+   "vertex_3_z_coordinate": 0.9,
+   "vertex_4_x_coordinate": 0,
+   "vertex_4_y_coordinate": 4,
+   "vertex_4_z_coordinate": 0.9
+  },
+  "Upper floor Wall 3 window": {
+   "surface_type": "Window",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Glazing (Operable)",
+   "building_surface_name": "Upper floor Wall 3",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 2,
+   "vertex_1_y_coordinate": -2,
+   "vertex_1_z_coordinate": 4.4,
+   "vertex_2_x_coordinate": 6,
+   "vertex_2_y_coordinate": -2,
+   "vertex_2_z_coordinate": 4.4,
+   "vertex_3_x_coordinate": 6,
+   "vertex_3_y_coordinate": -2,
+   "vertex_3_z_coordinate": 6.1,
+   "vertex_4_x_coordinate": 2,
+   "vertex_4_y_coordinate": -2,
+   "vertex_4_z_coordinate": 6.1
+  },
+  "Upper floor Wall 3 b window": {
+   "surface_type": "Window",
+   "construction_name": "90.1-2019 Nonresidential CZ 5 Glazing (Operable)",
+   "building_surface_name": "Upper floor Wall 3 b",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 18,
+   "vertex_1_y_coordinate": -2,
+   "vertex_1_z_coordinate": 4.4,
+   "vertex_2_x_coordinate": 22,
+   "vertex_2_y_coordinate": -2,
+   "vertex_2_z_coordinate": 4.4,
+   "vertex_3_x_coordinate": 22,
+   "vertex_3_y_coordinate": -2,
+   "vertex_3_z_coordinate": 6.1,
+   "vertex_4_x_coordinate": 18,
+   "vertex_4_y_coordinate": -2,
+   "vertex_4_z_coordinate": 6.1
+  },
+  "Room A Wall 6 door": {
+   "surface_type": "Door",
+   "construction_name": "Door",
+   "building_surface_name": "Room A Wall 6",
+   "outside_boundary_condition_object": "Room B Wall 5 door",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 12,
+   "vertex_1_y_coordinate": 5,
+   "vertex_1_z_coordinate": 0,
+   "vertex_2_x_coordinate": 12,
+   "vertex_2_y_coordinate": 5.9,
+   "vertex_2_z_coordinate": 0,
+   "vertex_3_x_coordinate": 12,
+   "vertex_3_y_coordinate": 5.9,
+   "vertex_3_z_coordinate": 2.1,
+   "vertex_4_x_coordinate": 12,
+   "vertex_4_y_coordinate": 5,
+   "vertex_4_z_coordinate": 2.1
+  },
+  "Room B Wall 5 door": {
+   "surface_type": "Door",
+   "construction_name": "Door",
+   "building_surface_name": "Room B Wall 5",
+   "outside_boundary_condition_object": "Room A Wall 6 door",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 12,
+   "vertex_1_y_coordinate": 5,
+   "vertex_1_z_coordinate": 2.1,
+   "vertex_2_x_coordinate": 12,
+   "vertex_2_y_coordinate": 5.9,
+   "vertex_2_z_coordinate": 2.1,
+   "vertex_3_x_coordinate": 12,
+   "vertex_3_y_coordinate": 5.9,
+   "vertex_3_z_coordinate": 0,
+   "vertex_4_x_coordinate": 12,
+   "vertex_4_y_coordinate": 5,
+   "vertex_4_z_coordinate": 0
+  },
+  "Upper floor cut door": {
+   "surface_type": "Door",
+   "construction_name": "Door",
+   "building_surface_name": "Upper floor cut",
+   "outside_boundary_condition_object": "Upper floor 2 cut door",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 8,
+   "vertex_1_y_coordinate": 4,
+   "vertex_1_z_coordinate": 3.5,
+   "vertex_2_x_coordinate": 8,
+   "vertex_2_y_coordinate": 4.9,
+   "vertex_2_z_coordinate": 3.5,
+   "vertex_3_x_coordinate": 8,
+   "vertex_3_y_coordinate": 4.9,
+   "vertex_3_z_coordinate": 5.6,
+   "vertex_4_x_coordinate": 8,
+   "vertex_4_y_coordinate": 4,
+   "vertex_4_z_coordinate": 5.6
+  },
+  "Upper floor 2 cut door": {
+   "surface_type": "Door",
+   "construction_name": "Door",
+   "building_surface_name": "Upper floor 2 cut",
+   "outside_boundary_condition_object": "Upper floor cut door",
+   "multiplier": 1,
+   "number_of_vertices": 4,
+   "vertex_1_x_coordinate": 8,
+   "vertex_1_y_coordinate": 4,
+   "vertex_1_z_coordinate": 5.6,
+   "vertex_2_x_coordinate": 8,
+   "vertex_2_y_coordinate": 4.9,
+   "vertex_2_z_coordinate": 5.6,
+   "vertex_3_x_coordinate": 8,
+   "vertex_3_y_coordinate": 4.9,
+   "vertex_3_z_coordinate": 3.5,
+   "vertex_4_x_coordinate": 8,
+   "vertex_4_y_coordinate": 4,
+   "vertex_4_z_coordinate": 3.5
+  }
+ },
+ "People": {
+  "People Room A": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Room A",
+   "number_of_people_schedule_name": "OfficeMedium BLDG_OCC_SCH",
+   "number_of_people_calculation_method": "People/Area",
+   "people_per_floor_area": 0.056511,
+   "fraction_radiant": 0.3,
+   "sensible_heat_fraction": "Autocalculate",
+   "activity_level_schedule_name": "Activity",
+   "carbon_dioxide_generation_rate": 3.82e-8,
+   "work_efficiency_schedule_name": "Work Efficiency",
+   "clothing_insulation_calculation_method": "DynamicClothingModelASHRAE55",
+   "air_velocity_schedule_name": "Air Speed",
+   "mean_radiant_temperature_calculation_type": "ZoneAveraged",
+   "thermal_comfort_model_1_type": "AdaptiveASH55",
+   "thermal_comfort_model_2_type": "Fanger"
+  },
+  "People Room B": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Room B",
+   "number_of_people_schedule_name": "OfficeMedium BLDG_OCC_SCH",
+   "number_of_people_calculation_method": "People/Area",
+   "people_per_floor_area": 0.538196,
+   "fraction_radiant": 0.3,
+   "sensible_heat_fraction": "Autocalculate",
+   "activity_level_schedule_name": "Activity",
+   "carbon_dioxide_generation_rate": 3.82e-8,
+   "work_efficiency_schedule_name": "Work Efficiency",
+   "clothing_insulation_calculation_method": "DynamicClothingModelASHRAE55",
+   "air_velocity_schedule_name": "Air Speed",
+   "mean_radiant_temperature_calculation_type": "ZoneAveraged",
+   "thermal_comfort_model_1_type": "AdaptiveASH55",
+   "thermal_comfort_model_2_type": "Fanger"
+  },
+  "People Upper floor": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor",
+   "number_of_people_schedule_name": "OfficeMedium BLDG_OCC_SCH",
+   "number_of_people_calculation_method": "People/Area",
+   "people_per_floor_area": 0.051129,
+   "fraction_radiant": 0.3,
+   "sensible_heat_fraction": "Autocalculate",
+   "activity_level_schedule_name": "Activity",
+   "carbon_dioxide_generation_rate": 3.82e-8,
+   "work_efficiency_schedule_name": "Work Efficiency",
+   "clothing_insulation_calculation_method": "DynamicClothingModelASHRAE55",
+   "air_velocity_schedule_name": "Air Speed",
+   "mean_radiant_temperature_calculation_type": "ZoneAveraged",
+   "thermal_comfort_model_1_type": "AdaptiveASH55",
+   "thermal_comfort_model_2_type": "Fanger"
+  },
+  "People Upper floor 2": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor 2",
+   "number_of_people_schedule_name": "OfficeMedium BLDG_OCC_SCH",
+   "number_of_people_calculation_method": "People/Area",
+   "people_per_floor_area": 0.538196,
+   "fraction_radiant": 0.3,
+   "sensible_heat_fraction": "Autocalculate",
+   "activity_level_schedule_name": "Activity",
+   "carbon_dioxide_generation_rate": 3.82e-8,
+   "work_efficiency_schedule_name": "Work Efficiency",
+   "clothing_insulation_calculation_method": "DynamicClothingModelASHRAE55",
+   "air_velocity_schedule_name": "Air Speed",
+   "mean_radiant_temperature_calculation_type": "ZoneAveraged",
+   "thermal_comfort_model_1_type": "AdaptiveASH55",
+   "thermal_comfort_model_2_type": "Fanger"
+  }
+ },
+ "Lights": {
+  "Room A General lighting": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Room A",
+   "schedule_name": "OfficeMedium BLDG_LIGHT_SCH_2013",
+   "design_level_calculation_method": "Watts/Area",
+   "watts_per_zone_floor_area": 6.566,
+   "return_air_fraction": 0,
+   "fraction_radiant": 0.42,
+   "fraction_visible": 0.18,
+   "fraction_replaceable": 1
+  },
+  "Room B General lighting": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Room B",
+   "schedule_name": "OfficeMedium BLDG_LIGHT_SCH_2013",
+   "design_level_calculation_method": "Watts/Area",
+   "watts_per_zone_floor_area": 10.441,
+   "return_air_fraction": 0,
+   "fraction_radiant": 0.42,
+   "fraction_visible": 0.18,
+   "fraction_replaceable": 1
+  },
+  "Upper floor General lighting": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor",
+   "schedule_name": "OfficeMedium BLDG_LIGHT_SCH_2013",
+   "design_level_calculation_method": "Watts/Area",
+   "watts_per_zone_floor_area": 7.9653,
+   "return_air_fraction": 0,
+   "fraction_radiant": 0.42,
+   "fraction_visible": 0.18,
+   "fraction_replaceable": 1
+  },
+  "Upper floor 2 General lighting": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor 2",
+   "schedule_name": "OfficeMedium BLDG_LIGHT_SCH_2013",
+   "design_level_calculation_method": "Watts/Area",
+   "watts_per_zone_floor_area": 6.3507,
+   "return_air_fraction": 0,
+   "fraction_radiant": 0.42,
+   "fraction_visible": 0.18,
+   "fraction_replaceable": 1
+  }
+ },
+ "ElectricEquipment": {
+  "Room A Equipment": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Room A",
+   "schedule_name": "OfficeMedium BLDG_EQUIP_SCH_2013",
+   "design_level_calculation_method": "Watts/Area",
+   "watts_per_zone_floor_area": 10.3334,
+   "fraction_latent": 0,
+   "fraction_radiant": 0.2,
+   "fraction_lost": 0
+  },
+  "Room B Equipment": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Room B",
+   "schedule_name": "OfficeMedium BLDG_EQUIP_SCH_2013",
+   "design_level_calculation_method": "Watts/Area",
+   "watts_per_zone_floor_area": 10.7639,
+   "fraction_latent": 0,
+   "fraction_radiant": 0.2,
+   "fraction_lost": 0
+  },
+  "Upper floor Equipment": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor",
+   "schedule_name": "OfficeMedium BLDG_EQUIP_SCH_2013",
+   "design_level_calculation_method": "Watts/Area",
+   "watts_per_zone_floor_area": 9.3646,
+   "fraction_latent": 0,
+   "fraction_radiant": 0.2,
+   "fraction_lost": 0
+  },
+  "Upper floor 2 Equipment": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor 2",
+   "schedule_name": "OfficeMedium BLDG_EQUIP_SCH_2013",
+   "design_level_calculation_method": "Watts/Area",
+   "watts_per_zone_floor_area": 60.0626,
+   "fraction_latent": 0,
+   "fraction_radiant": 0.2,
+   "fraction_lost": 0
+  }
+ },
+ "ZoneInfiltration:DesignFlowRate": {
+  "Room AInfiltration": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Room A",
+   "schedule_name": "On",
+   "design_flow_rate_calculation_method": "AirChanges/Hour",
+   "air_changes_per_hour": 0.1,
+   "constant_term_coefficient": 1,
+   "temperature_term_coefficient": 0,
+   "velocity_term_coefficient": 0,
+   "velocity_squared_term_coefficient": 0
+  },
+  "Room BInfiltration": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Room B",
+   "schedule_name": "On",
+   "design_flow_rate_calculation_method": "AirChanges/Hour",
+   "air_changes_per_hour": 0.1,
+   "constant_term_coefficient": 1,
+   "temperature_term_coefficient": 0,
+   "velocity_term_coefficient": 0,
+   "velocity_squared_term_coefficient": 0
+  },
+  "Upper floorInfiltration": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor",
+   "schedule_name": "On",
+   "design_flow_rate_calculation_method": "AirChanges/Hour",
+   "air_changes_per_hour": 0.1,
+   "constant_term_coefficient": 1,
+   "temperature_term_coefficient": 0,
+   "velocity_term_coefficient": 0,
+   "velocity_squared_term_coefficient": 0
+  },
+  "Upper floor 2Infiltration": {
+   "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor 2",
+   "schedule_name": "On",
+   "design_flow_rate_calculation_method": "AirChanges/Hour",
+   "air_changes_per_hour": 0.1,
+   "constant_term_coefficient": 1,
+   "temperature_term_coefficient": 0,
+   "velocity_term_coefficient": 0,
+   "velocity_squared_term_coefficient": 0
+  }
+ },
+ "ZoneVentilation:WindandStackOpenArea": {
+  "Room ANatVent_Wind0": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Room A",
+   "opening_area": 3.6,
+   "effective_angle": 180,
+   "height_difference": 0,
+   "discharge_coefficient_for_opening": 0,
+   "opening_effectiveness": "Autocalculate"
+  },
+  "Room ANatVent_Wind1": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Room A",
+   "opening_area": 4.8,
+   "effective_angle": 0,
+   "height_difference": 0,
+   "discharge_coefficient_for_opening": 0,
+   "opening_effectiveness": "Autocalculate"
+  },
+  "Room ANatVent_Wind2": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Room A",
+   "opening_area": 4.8,
+   "effective_angle": 270,
+   "height_difference": 0,
+   "discharge_coefficient_for_opening": 0,
+   "opening_effectiveness": "Autocalculate"
+  },
+  "Room ANatVent_Buoy": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Room A",
+   "opening_area": 13.2,
+   "effective_angle": 0,
+   "height_difference": 0.375,
+   "discharge_coefficient_for_opening": 0.6,
+   "opening_effectiveness": 0
+  },
+  "Room BNatVent_Wind0": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Room B",
+   "opening_area": 3.6,
+   "effective_angle": 180,
+   "height_difference": 0,
+   "discharge_coefficient_for_opening": 0,
+   "opening_effectiveness": "Autocalculate"
+  },
+  "Room BNatVent_Buoy": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Room B",
+   "opening_area": 3.6,
+   "effective_angle": 0,
+   "height_difference": 0.375,
+   "discharge_coefficient_for_opening": 0.6,
+   "opening_effectiveness": 0
+  },
+  "Upper floorNatVent_Wind0": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Upper floor",
+   "opening_area": 5.44,
+   "effective_angle": 180,
+   "height_difference": 0,
+   "discharge_coefficient_for_opening": 0,
+   "opening_effectiveness": "Autocalculate"
+  },
+  "Upper floorNatVent_Buoy": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Upper floor",
+   "opening_area": 5.44,
+   "effective_angle": 0,
+   "height_difference": 0.425,
+   "discharge_coefficient_for_opening": 0.6,
+   "opening_effectiveness": 0
+  },
+  "Upper floor 2NatVent_Wind0": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Upper floor 2",
+   "opening_area": 5.44,
+   "effective_angle": 180,
+   "height_difference": 0,
+   "discharge_coefficient_for_opening": 0,
+   "opening_effectiveness": "Autocalculate"
+  },
+  "Upper floor 2NatVent_Buoy": {
+   "opening_area_fraction_schedule_name": "NatVentAvail",
+   "minimum_indoor_temperature": 25,
+   "maximum_indoor_temperature": 100,
+   "delta_temperature": 1,
+   "minimum_outdoor_temperature": 10,
+   "maximum_outdoor_temperature": 27,
+   "maximum_wind_speed": 40,
+   "zone_or_space_name": "Upper floor 2",
+   "opening_area": 5.44,
+   "effective_angle": 0,
+   "height_difference": 0.425,
+   "discharge_coefficient_for_opening": 0.6,
+   "opening_effectiveness": 0
+  }
+ },
+ "DesignSpecification:OutdoorAir": {
+  "Room AMinFreshAir": {
+   "outdoor_air_method": "Sum",
+   "outdoor_air_flow_per_person": 0.0023598,
+   "outdoor_air_flow_per_zone_floor_area": 0.00030480000000000004,
+   "outdoor_air_schedule_name": "On"
+  },
+  "Room BMinFreshAir": {
+   "outdoor_air_method": "Sum",
+   "outdoor_air_flow_per_person": 0.0023598,
+   "outdoor_air_flow_per_zone_floor_area": 0.00030480000000000004,
+   "outdoor_air_schedule_name": "On"
+  },
+  "Upper floorMinFreshAir": {
+   "outdoor_air_method": "Sum",
+   "outdoor_air_flow_per_person": 0.0023598,
+   "outdoor_air_flow_per_zone_floor_area": 0.00030480000000000004,
+   "outdoor_air_schedule_name": "On"
+  },
+  "Upper floor 2MinFreshAir": {
+   "outdoor_air_method": "Sum",
+   "outdoor_air_flow_per_person": 0.0023598,
+   "outdoor_air_flow_per_zone_floor_area": 0.00030480000000000004,
+   "outdoor_air_schedule_name": "On"
+  }
+ },
+ "ThermostatSetpoint:DualSetpoint": {
+  "Dual Setpoint": {
+   "heating_setpoint_temperature_schedule_name": "Heating Setpoint",
+   "cooling_setpoint_temperature_schedule_name": "Cooling Setpoint"
+  }
+ },
+ "ZoneControl:Thermostat": {
+  "Room A Thermostat": {
+   "zone_or_zonelist_name": "Room A",
+   "control_type_schedule_name": "Dual Setpoint Control",
+   "control_1_object_type": "ThermostatSetpoint:DualSetpoint",
+   "control_1_name": "Dual Setpoint"
+  },
+  "Room B Thermostat": {
+   "zone_or_zonelist_name": "Room B",
+   "control_type_schedule_name": "Dual Setpoint Control",
+   "control_1_object_type": "ThermostatSetpoint:DualSetpoint",
+   "control_1_name": "Dual Setpoint"
+  },
+  "Upper floor Thermostat": {
+   "zone_or_zonelist_name": "Upper floor",
+   "control_type_schedule_name": "Dual Setpoint Control",
+   "control_1_object_type": "ThermostatSetpoint:DualSetpoint",
+   "control_1_name": "Dual Setpoint"
+  },
+  "Upper floor 2 Thermostat": {
+   "zone_or_zonelist_name": "Upper floor 2",
+   "control_type_schedule_name": "Dual Setpoint Control",
+   "control_1_object_type": "ThermostatSetpoint:DualSetpoint",
+   "control_1_name": "Dual Setpoint"
+  }
+ },
+ "ZoneHVAC:IdealLoadsAirSystem": {
+  "Room A Ideal Loads Air": {
+   "zone_supply_air_node_name": "Node Room A In",
+   "maximum_heating_supply_air_temperature": 35,
+   "minimum_cooling_supply_air_temperature": 12,
+   "maximum_heating_supply_air_humidity_ratio": 0.01,
+   "minimum_cooling_supply_air_humidity_ratio": 0.008,
+   "heating_limit": "NoLimit",
+   "cooling_limit": "NoLimit",
+   "heating_availability_schedule_name": "Off",
+   "cooling_availability_schedule_name": "Off",
+   "dehumidification_control_type": "None",
+   "humidification_control_type": "None",
+   "design_specification_outdoor_air_object_name": "Room AMinFreshAir",
+   "outdoor_air_inlet_node_name": "Room AOutdoorInlet",
+   "demand_controlled_ventilation_type": "OccupancySchedule",
+   "outdoor_air_economizer_type": "NoEconomizer",
+   "heat_recovery_type": "None"
+  },
+  "Room B Ideal Loads Air": {
+   "zone_supply_air_node_name": "Node Room B In",
+   "maximum_heating_supply_air_temperature": 35,
+   "minimum_cooling_supply_air_temperature": 12,
+   "maximum_heating_supply_air_humidity_ratio": 0.01,
+   "minimum_cooling_supply_air_humidity_ratio": 0.008,
+   "heating_limit": "NoLimit",
+   "cooling_limit": "NoLimit",
+   "heating_availability_schedule_name": "Off",
+   "cooling_availability_schedule_name": "Off",
+   "dehumidification_control_type": "None",
+   "humidification_control_type": "None",
+   "design_specification_outdoor_air_object_name": "Room BMinFreshAir",
+   "outdoor_air_inlet_node_name": "Room BOutdoorInlet",
+   "demand_controlled_ventilation_type": "OccupancySchedule",
+   "outdoor_air_economizer_type": "NoEconomizer",
+   "heat_recovery_type": "None"
+  },
+  "Upper floor Ideal Loads Air": {
+   "zone_supply_air_node_name": "Node Upper floor In",
+   "maximum_heating_supply_air_temperature": 35,
+   "minimum_cooling_supply_air_temperature": 12,
+   "maximum_heating_supply_air_humidity_ratio": 0.01,
+   "minimum_cooling_supply_air_humidity_ratio": 0.008,
+   "heating_limit": "NoLimit",
+   "cooling_limit": "NoLimit",
+   "heating_availability_schedule_name": "Off",
+   "cooling_availability_schedule_name": "Off",
+   "dehumidification_control_type": "None",
+   "humidification_control_type": "None",
+   "design_specification_outdoor_air_object_name": "Upper floorMinFreshAir",
+   "outdoor_air_inlet_node_name": "Upper floorOutdoorInlet",
+   "demand_controlled_ventilation_type": "OccupancySchedule",
+   "outdoor_air_economizer_type": "NoEconomizer",
+   "heat_recovery_type": "None"
+  },
+  "Upper floor 2 Ideal Loads Air": {
+   "zone_supply_air_node_name": "Node Upper floor 2 In",
+   "maximum_heating_supply_air_temperature": 35,
+   "minimum_cooling_supply_air_temperature": 12,
+   "maximum_heating_supply_air_humidity_ratio": 0.01,
+   "minimum_cooling_supply_air_humidity_ratio": 0.008,
+   "heating_limit": "NoLimit",
+   "cooling_limit": "NoLimit",
+   "heating_availability_schedule_name": "Off",
+   "cooling_availability_schedule_name": "Off",
+   "dehumidification_control_type": "None",
+   "humidification_control_type": "None",
+   "design_specification_outdoor_air_object_name": "Upper floor 2MinFreshAir",
+   "outdoor_air_inlet_node_name": "Upper floor 2OutdoorInlet",
+   "demand_controlled_ventilation_type": "OccupancySchedule",
+   "outdoor_air_economizer_type": "NoEconomizer",
+   "heat_recovery_type": "None"
+  }
+ },
+ "ZoneHVAC:EquipmentList": {
+  "Room A Equipment": {
+   "load_distribution_scheme": "SequentialLoad",
+   "equipment": [
+    {
+     "zone_equipment_object_type": "ZoneHVAC:IdealLoadsAirSystem",
+     "zone_equipment_name": "Room A Ideal Loads Air",
+     "zone_equipment_cooling_sequence": 1,
+     "zone_equipment_heating_or_no_load_sequence": 1
+    }
+   ]
+  },
+  "Room B Equipment": {
+   "load_distribution_scheme": "SequentialLoad",
+   "equipment": [
+    {
+     "zone_equipment_object_type": "ZoneHVAC:IdealLoadsAirSystem",
+     "zone_equipment_name": "Room B Ideal Loads Air",
+     "zone_equipment_cooling_sequence": 1,
+     "zone_equipment_heating_or_no_load_sequence": 1
+    }
+   ]
+  },
+  "Upper floor Equipment": {
+   "load_distribution_scheme": "SequentialLoad",
+   "equipment": [
+    {
+     "zone_equipment_object_type": "ZoneHVAC:IdealLoadsAirSystem",
+     "zone_equipment_name": "Upper floor Ideal Loads Air",
+     "zone_equipment_cooling_sequence": 1,
+     "zone_equipment_heating_or_no_load_sequence": 1
+    }
+   ]
+  },
+  "Upper floor 2 Equipment": {
+   "load_distribution_scheme": "SequentialLoad",
+   "equipment": [
+    {
+     "zone_equipment_object_type": "ZoneHVAC:IdealLoadsAirSystem",
+     "zone_equipment_name": "Upper floor 2 Ideal Loads Air",
+     "zone_equipment_cooling_sequence": 1,
+     "zone_equipment_heating_or_no_load_sequence": 1
+    }
+   ]
+  }
+ },
+ "ZoneHVAC:EquipmentConnections": {
+  "Room A Connections": {
+   "zone_name": "Room A",
+   "zone_conditioning_equipment_list_name": "Room A Equipment",
+   "zone_air_inlet_node_or_nodelist_name": "Room A Inlets",
+   "zone_air_node_name": "Node Room A Zone",
+   "zone_return_air_node_or_nodelist_name": "Node Room A Out"
+  },
+  "Room B Connections": {
+   "zone_name": "Room B",
+   "zone_conditioning_equipment_list_name": "Room B Equipment",
+   "zone_air_inlet_node_or_nodelist_name": "Room B Inlets",
+   "zone_air_node_name": "Node Room B Zone",
+   "zone_return_air_node_or_nodelist_name": "Node Room B Out"
+  },
+  "Upper floor Connections": {
+   "zone_name": "Upper floor",
+   "zone_conditioning_equipment_list_name": "Upper floor Equipment",
+   "zone_air_inlet_node_or_nodelist_name": "Upper floor Inlets",
+   "zone_air_node_name": "Node Upper floor Zone",
+   "zone_return_air_node_or_nodelist_name": "Node Upper floor Out"
+  },
+  "Upper floor 2 Connections": {
+   "zone_name": "Upper floor 2",
+   "zone_conditioning_equipment_list_name": "Upper floor 2 Equipment",
+   "zone_air_inlet_node_or_nodelist_name": "Upper floor 2 Inlets",
+   "zone_air_node_name": "Node Upper floor 2 Zone",
+   "zone_return_air_node_or_nodelist_name": "Node Upper floor 2 Out"
+  }
+ },
+ "NodeList": {
+  "Room A Inlets": {
+   "nodes": [
+    {
+     "node_name": "Node Room A In"
+    }
+   ]
+  },
+  "Room B Inlets": {
+   "nodes": [
+    {
+     "node_name": "Node Room B In"
+    }
+   ]
+  },
+  "Upper floor Inlets": {
+   "nodes": [
+    {
+     "node_name": "Node Upper floor In"
+    }
+   ]
+  },
+  "Upper floor 2 Inlets": {
+   "nodes": [
+    {
+     "node_name": "Node Upper floor 2 In"
+    }
+   ]
+  }
+ },
+ "Output:Diagnostics": {
+  "Output:Diagnostics 1": {
+   "diagnostics": [
+    {
+     "key": "DisplayAdvancedReportVariables"
+    }
+   ]
+  }
+ },
+ "Output:Variable": {
+  "Output:Variable 1": {
+   "key_value": "*",
+   "variable_name": "Zone Mean Air Temperature",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 2": {
+   "key_value": "*",
+   "variable_name": "Zone Operative Temperature",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 3": {
+   "key_value": "*",
+   "variable_name": "Zone Mean Radiant Temperature",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 4": {
+   "key_value": "*",
+   "variable_name": "Zone Air Relative Humidity",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 5": {
+   "key_value": "*",
+   "variable_name": "Zone Air CO2 Concentration",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 6": {
+   "key_value": "*",
+   "variable_name": "Zone People Total Heating Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 7": {
+   "key_value": "*",
+   "variable_name": "Zone Lights Electricity Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 8": {
+   "key_value": "*",
+   "variable_name": "Electric Equipment Electricity Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 9": {
+   "key_value": "*",
+   "variable_name": "Zone Windows Total Transmitted Solar Radiation Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 10": {
+   "key_value": "*",
+   "variable_name": "Zone Windows Total Heat Gain Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 11": {
+   "key_value": "*",
+   "variable_name": "Zone Windows Total Heat Loss Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 12": {
+   "key_value": "*",
+   "variable_name": "Zone Opaque Surface Inside Faces Total Conduction Heat Gain Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 13": {
+   "key_value": "*",
+   "variable_name": "Zone Opaque Surface Inside Faces Total Conduction Heat Loss Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 14": {
+   "key_value": "*",
+   "variable_name": "Zone Infiltration Total Heat Loss Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 15": {
+   "key_value": "*",
+   "variable_name": "Zone Infiltration Total Heat Gain Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 16": {
+   "key_value": "*",
+   "variable_name": "Zone Ventilation Total Heat Loss Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 17": {
+   "key_value": "*",
+   "variable_name": "Zone Ventilation Total Heat Gain Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 18": {
+   "key_value": "*",
+   "variable_name": "Zone Ventilation Air Change Rate",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 19": {
+   "key_value": "*",
+   "variable_name": "Zone Ideal Loads Outdoor Air Total Heating Energy",
+   "reporting_frequency": "Hourly"
+  },
+  "Output:Variable 20": {
+   "key_value": "*",
+   "variable_name": "Zone Ideal Loads Outdoor Air Total Cooling Energy",
+   "reporting_frequency": "Hourly"
+  }
+ },
+ "Output:VariableDictionary": {
+  "Output:VariableDictionary 1": {
+   "key_field": "IDF"
+  }
+ },
+ "NVV:AssemblyType": {
+  "90.1-2019 Nonresidential CZ 5 Ground Slab (Mass)": {
+   "type": "GroundFloor"
+  },
+  "Interior Slab (Mass)": {
+   "type": "Facade"
+  },
+  "90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)": {
+   "type": "Facade"
+  },
+  "Interior Partition (Mass)": {
+   "type": "Partition"
+  },
+  "90.1-2019 Nonresidential CZ 5 Exterior Roof (Mass)": {
+   "type": "Roof"
+  },
+  "90.1-2019 Nonresidential CZ 5 Exterior Floor (Mass)": {
+   "type": "ExteriorFloor"
+  }
+ },
+ "NVV:ZoneAssemblySet": {
+  "Room A": {
+   "set": "cs|90.1-2019 Nonresidential CZ 5"
+  },
+  "Room B": {
+   "set": "cs|90.1-2019 Nonresidential CZ 5"
+  },
+  "Upper floor": {
+   "set": "cs|90.1-2019 Nonresidential CZ 5"
+  },
+  "Upper floor 2": {
+   "set": "cs|90.1-2019 Nonresidential CZ 5"
+  }
+ },
+ "NVV:ScheduleRules": {
+  "OfficeMedium BLDG_OCC_SCH": {
+   "def": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "defName": "Sun, Mon, Tue, Wed, Thu, Fri",
+   "rules": [
+    {
+     "id": "p0.1",
+     "profile": "OfficeMedium BLDG_OCC_SCH · 6–19 h, peak 0.3",
+     "repeats": true,
+     "days": [
+      "saturday"
+     ],
+     "every": 1,
+     "from": 0,
+     "to": 364,
+     "name": "Saturdays"
+    }
+   ]
+  },
+  "OfficeMedium BLDG_LIGHT_SCH_2013": {
+   "def": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "defName": "Sun, Mon, Tue, Wed, Thu, Fri",
+   "rules": [
+    {
+     "id": "p0.1",
+     "profile": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.26",
+     "repeats": true,
+     "days": [
+      "saturday"
+     ],
+     "every": 1,
+     "from": 0,
+     "to": 364,
+     "name": "Saturdays"
+    }
+   ]
+  },
+  "OfficeMedium BLDG_EQUIP_SCH_2013": {
+   "def": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "defName": "Sun, Mon, Tue, Wed, Thu, Fri",
+   "rules": [
+    {
+     "id": "p0.1",
+     "profile": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.48",
+     "repeats": true,
+     "days": [
+      "saturday"
+     ],
+     "every": 1,
+     "from": 0,
+     "to": 364,
+     "name": "Saturdays"
+    }
+   ]
+  }
+ },
+ "NVV:ZoneSpaceUse": {
+  "Room A": {
+   "use": "cs|90.1-2019 MediumOffice - OpenOffice"
+  },
+  "Room B": {
+   "use": "cs|90.1-2019 MediumOffice - Conference"
+  },
+  "Upper floor": {
+   "use": "cs|90.1-2019 MediumOffice - ClosedOffice"
+  },
+  "Upper floor 2": {
+   "use": "cs|90.1-2019 MediumOffice - Breakroom"
+  }
+ },
+ "NVV:ZoneMax": {
+  "Room A": {
+   "src": "vbbl",
+   "use": "vbbl|offices",
+   "people": 16,
+   "by": "people"
+  },
+  "Upper floor": {
+   "src": "vbbl",
+   "use": "vbbl|offices",
+   "people": 13,
+   "by": "people"
+  }
+ },
+ "NVV:ZoneLights": {
+  "Room A": {
+   "asDrawn": true
+  },
+  "Room B": {
+   "asDrawn": true,
+   "dim": false
+  }
+ },
+ "NVV:ZoneActivity": {
+  "Room A": {
+   "typ": "typing",
+   "min": "seated",
+   "max": "walking",
+   "schedule": "OfficeMedium BLDG_OCC_SCH"
+  },
+  "Room B": {
+   "typ": "seated",
+   "min": "seated",
+   "max": "standing",
+   "schedule": "OfficeMedium BLDG_OCC_SCH"
+  },
+  "Upper floor": {
+   "typ": "typing",
+   "min": "reading",
+   "max": "filing",
+   "schedule": "OfficeMedium BLDG_OCC_SCH"
+  },
+  "Upper floor 2": {
+   "typ": "standing",
+   "min": "seated",
+   "max": "walking",
+   "schedule": "OfficeMedium BLDG_OCC_SCH"
+  }
+ },
+ "NVV:Populate": {
+  "Populate": {
+   "crowds": [
+    {
+     "id": 8,
+     "level": 1,
+     "z": 3.5,
+     "shape": {
+      "kind": "rect",
+      "c": [
+       16,
+       6
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "hw": 5,
+      "hh": 4
+     },
+     "count": 20,
+     "posture": "mixed",
+     "activity": "standing",
+     "seed": 2026,
+     "buffer": 0,
+     "zone": "Upper floor 2"
+    }
+   ],
+   "lights": [
+    {
+     "id": 2,
+     "level": 0,
+     "z": 0,
+     "box": {
+      "c": [
+       6,
+       7.5
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 9,
+      "bh": 6
+     },
+     "arr": {
+      "x": {
+       "by": "spacing",
+       "n": 5,
+       "sp": 1.8,
+       "just": "centre"
+      },
+      "y": {
+       "by": "spacing",
+       "n": 3,
+       "sp": 1.8,
+       "just": "centre"
+      }
+     },
+     "preset": "ceiling",
+     "type": "ceiling",
+     "w": 0.6,
+     "d": 0.6,
+     "watts": 30,
+     "priority": 1,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        6,
+        7.5
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 4.5,
+       "hh": 3
+      }
+     },
+     "zone": "Room A",
+     "ceiling": 3.5
+    },
+    {
+     "id": 3,
+     "level": 0,
+     "z": 0,
+     "box": {
+      "c": [
+       6,
+       1.75
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 9,
+      "bh": 1.5
+     },
+     "arr": {
+      "x": {
+       "by": "spacing",
+       "n": 5,
+       "sp": 1.8,
+       "just": "centre"
+      },
+      "y": {
+       "by": "spacing",
+       "n": 1,
+       "sp": 1.8,
+       "just": "centre"
+      }
+     },
+     "preset": "ceiling",
+     "type": "ceiling",
+     "w": 0.6,
+     "d": 0.6,
+     "watts": 30,
+     "priority": 2,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        6,
+        1.75
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 4.5,
+       "hh": 0.75
+      }
+     },
+     "zone": "Room A",
+     "ceiling": 3.5
+    },
+    {
+     "id": 5,
+     "level": 0,
+     "z": 0,
+     "box": {
+      "c": [
+       18,
+       5.5
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 7,
+      "bh": 1.8000000000000007
+     },
+     "arr": {
+      "x": {
+       "by": "number",
+       "n": 2,
+       "sp": 4.4,
+       "just": "centre"
+      },
+      "y": {
+       "by": "number",
+       "n": 2,
+       "sp": 1.8,
+       "just": "centre"
+      }
+     },
+     "preset": "suspended",
+     "type": "suspended",
+     "w": 1.2,
+     "d": 0.2,
+     "watts": 40,
+     "drop": 0.7,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        18,
+        5.5
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 3.5,
+       "hh": 0.9000000000000004
+      }
+     },
+     "zone": "Room B",
+     "ceiling": 3.5
+    },
+    {
+     "id": 7,
+     "level": 1,
+     "z": 3.5,
+     "box": {
+      "c": [
+       4,
+       5.5
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 6,
+      "bh": 11
+     },
+     "arr": {
+      "x": {
+       "by": "spacing",
+       "n": 3,
+       "sp": 1.8,
+       "just": "centre"
+      },
+      "y": {
+       "by": "spacing",
+       "n": 6,
+       "sp": 1.8,
+       "just": "centre"
+      }
+     },
+     "preset": "ceiling",
+     "type": "ceiling",
+     "w": 0.6,
+     "d": 0.6,
+     "watts": 30,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        4,
+        5.5
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 3,
+       "hh": 5.5
+      }
+     },
+     "zone": "Upper floor",
+     "ceiling": 7
+    },
+    {
+     "id": 9,
+     "level": 1,
+     "z": 3.5,
+     "box": {
+      "c": [
+       16,
+       6
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 12,
+      "bh": 10
+     },
+     "arr": {
+      "x": {
+       "by": "spacing",
+       "n": 4,
+       "sp": 3,
+       "just": "centre"
+      },
+      "y": {
+       "by": "spacing",
+       "n": 4,
+       "sp": 2.5,
+       "just": "centre"
+      }
+     },
+     "preset": "suspended",
+     "type": "suspended",
+     "w": 1.2,
+     "d": 0.2,
+     "watts": 40,
+     "drop": 0.7,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        16,
+        6
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 6,
+       "hh": 5
+      }
+     },
+     "zone": "Upper floor 2",
+     "ceiling": 7
+    },
+    {
+     "id": 10,
+     "level": 1,
+     "z": 3.5,
+     "box": {
+      "c": [
+       9.5,
+       5
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 1,
+      "bh": 10
+     },
+     "arr": {
+      "x": {
+       "by": "number",
+       "n": 1,
+       "sp": 3,
+       "just": "centre"
+      },
+      "y": {
+       "by": "number",
+       "n": 3,
+       "sp": 4.5,
+       "just": "centre"
+      }
+     },
+     "preset": "floor",
+     "type": "floor",
+     "w": 0.4,
+     "d": 0.4,
+     "watts": 20,
+     "height": 1.6,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        9.5,
+        5
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 0.5,
+       "hh": 5
+      }
+     },
+     "zone": "Upper floor 2",
+     "ceiling": 7
+    }
+   ],
+   "furniture": [
+    {
+     "id": 1,
+     "level": 0,
+     "z": 0,
+     "box": {
+      "c": [
+       6,
+       6.5
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 8,
+      "bh": 7
+     },
+     "arr": {
+      "x": {
+       "by": "number",
+       "n": 4,
+       "sp": 2,
+       "just": "centre"
+      },
+      "y": {
+       "by": "number",
+       "n": 3,
+       "sp": 2.6,
+       "just": "centre"
+      }
+     },
+     "preset": "desk",
+     "kind": "table",
+     "w": 1.2,
+     "d": 0.6,
+     "h": 0.74,
+     "seats": 1,
+     "sides": 1,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        6,
+        6.5
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 4,
+       "hh": 3.5
+      }
+     },
+     "zone": "Room A",
+     "seed": 1
+    },
+    {
+     "id": 4,
+     "level": 0,
+     "z": 0,
+     "box": {
+      "c": [
+       18,
+       5.5
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 7,
+      "bh": 5
+     },
+     "arr": {
+      "x": {
+       "by": "number",
+       "n": 2,
+       "sp": 4.4,
+       "just": "centre"
+      },
+      "y": {
+       "by": "number",
+       "n": 1,
+       "sp": 3.6,
+       "just": "centre"
+      }
+     },
+     "preset": "meeting",
+     "kind": "table",
+     "w": 2.4,
+     "d": 1.2,
+     "h": 0.74,
+     "seats": 6,
+     "sides": 2,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        18,
+        5.5
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 3.5,
+       "hh": 2.5
+      }
+     },
+     "zone": "Room B",
+     "seed": 4
+    },
+    {
+     "id": 6,
+     "level": 1,
+     "z": 3.5,
+     "box": {
+      "c": [
+       4,
+       5.5
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 5,
+      "bh": 9
+     },
+     "arr": {
+      "x": {
+       "by": "number",
+       "n": 2,
+       "sp": 2.6,
+       "just": "centre"
+      },
+      "y": {
+       "by": "number",
+       "n": 3,
+       "sp": 3,
+       "just": "centre"
+      }
+     },
+     "preset": "desk",
+     "kind": "table",
+     "w": 1.2,
+     "d": 0.6,
+     "h": 0.74,
+     "seats": 1,
+     "sides": 1,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        4,
+        5.5
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 2.5,
+       "hh": 4.5
+      }
+     },
+     "zone": "Upper floor",
+     "seed": 6
+    }
+   ],
+   "next": 11
+  }
+ }
+}

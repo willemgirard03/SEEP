@@ -124,6 +124,16 @@ test('arrays on one layer overlap where their members do; touching is not overla
   assert.equal(layerOf({ seats: 1 }), 'floor'); assert.equal(layerOf({ type: 'floor' }), 'floor'); assert.equal(layerOf({ type: 'suspended' }), 'ceiling');
 });
 
+test("an array's own members run into each other only where its spacing is under their size", async () => {
+  const { ownOverlap } = await import('../src/model/occupancy.js');
+  const nx = (n) => ({ by: 'number', n, sp: 1, just: 'centre' });
+  const row = (n, bh = 0, ny = 1) => ({ box: { c: [0, 0], u: [1, 0], bw: 4, bh }, arr: { x: nx(n), y: nx(ny) }, w: 0.6, d: 0.6, type: 'ceiling' });
+  assert.equal(ownOverlap(row(6)), 0); // 4 m in 6: 0.667 m apart, 0.6 m wide
+  assert.equal(ownOverlap(row(7)), 7); // 0.571 m apart: every one runs into the next
+  assert.equal(ownOverlap(row(4, 1, 2)), 8); // two rows 0.5 m apart: they run into each other
+  assert.equal(ownOverlap(row(4, 1, 1)), 0); // one row: nothing the other way to meet
+});
+
 test('an array laid in a drawn boundary: its axes found, its members kept within it', async () => {
   const { boxIn, fittings } = await import('../src/model/occupancy.js');
   // an L-shaped room turned 30 degrees
@@ -255,4 +265,117 @@ test('a parent zone: a crowd scattered and an array kept only within it', async 
   assert.ok(fittings({ ...it, zone: 'A' }).every((p) => p[0] < 10) && fittings({ ...it, zone: 'A' }).length === 4);
   assert.equal(fittings({ ...it, zone: 'C' }).length, 0); // a zone not on its level: none
   setFloorsOf(null);
+});
+
+test('a crowd keeps its spacing, as many as fit, and spreads evenly when fewer', async () => {
+  const { scatter } = await import('../src/model/occupancy.js');
+  const floors = [{ zone: 'A', poly: [[0, 0], [24, 0], [24, 12], [0, 12]] }];
+  const crowd = (count, spacing) => scatter({ shape: { kind: 'rect', c: [12, 6], u: [1, 0], hw: 5, hh: 4 }, count, posture: 'standing', spacing, seed: 7, buffer: 0 }, floors);
+  const near = (P) => P.map((a) => Math.min(...P.filter((b) => b !== a).map((b) => Math.hypot(a.x - b.x, a.y - b.y))));
+  const all = crowd(1000, 0.6);
+  assert.ok(all.fit > 200 && all.fitted === all.fit); // a 10 x 8 m boundary at 0.6 m (about 250 on a lattice)
+  assert.ok(Math.min(...near(all.people)) >= 0.6 - 1e-9);
+  for (const n of [20, 60, 150]) {
+    const r = crowd(n, 0.6), d = near(r.people), avg = d.reduce((s, x) => s + x, 0) / n, sd = Math.sqrt(d.reduce((s, x) => s + (x - avg) ** 2, 0) / n);
+    assert.equal(r.fitted, n);
+    assert.ok(Math.min(...d) >= 0.6 - 1e-9);
+    assert.ok(sd / avg < 0.12, `${n}: nearest ${avg.toFixed(2)} ± ${sd.toFixed(2)}`); // evenly: each about as far from the next
+    assert.ok(avg > 0.85 * Math.sqrt(80 / (n * 0.866)), `${n}: ${avg.toFixed(2)}`); // spread over the whole boundary
+  }
+  assert.ok(crowd(1000, 1.2).fit < all.fit / 3); // a wider spacing holds fewer
+});
+
+test('zone configurations: saved, changed, opened again, deleted', async () => {
+  const { newOccupancy, saveConfig, openConfig, overwriteConfig, configStatus, deleteConfig } = await import('../src/model/occupancy.js');
+  const st = newOccupancy();
+  st.furniture.push({ id: st.next++, zone: 'A', box: { c: [1, 1] } }, { id: st.next++, zone: 'B', box: { c: [9, 9] } });
+  st.crowds.push({ id: st.next++, zone: 'A', count: 4 });
+  const a1 = saveConfig(st, 'A');
+  assert.equal(st.configs.find((c) => c.id === a1).name, 'Configuration 1');
+  assert.deepEqual(configStatus(st, 'A'), { id: a1, changed: false });
+  // changed: a desk moved; saved again as a second one
+  st.furniture[0].box.c = [2, 1];
+  assert.equal(configStatus(st, 'A').changed, true);
+  const a2 = saveConfig(st, 'A', 'Exams');
+  assert.equal(configStatus(st, 'A').id, a2);
+  // the first opened again: zone A's items replaced (new ids), zone B's left alone; not changed
+  openConfig(st, a1);
+  assert.deepEqual(st.furniture.filter((f) => f.zone === 'A').map((f) => f.box.c), [[1, 1]]);
+  assert.deepEqual(st.furniture.filter((f) => f.zone === 'B').map((f) => f.box.c), [[9, 9]]);
+  assert.equal(new Set([...st.furniture, ...st.crowds].map((x) => x.id)).size, 3);
+  assert.deepEqual(configStatus(st, 'A'), { id: a1, changed: false });
+  // changed back by hand: not changed
+  st.crowds[0].count = 5; assert.equal(configStatus(st, 'A').changed, true);
+  st.crowds[0].count = 4; assert.equal(configStatus(st, 'A').changed, false);
+  // Save over it, then deleted: the zone on none
+  st.crowds[0].count = 6; overwriteConfig(st, a1); assert.equal(configStatus(st, 'A').changed, false);
+  deleteConfig(st, a1); assert.deepEqual(configStatus(st, 'A'), { id: null, changed: false });
+  assert.equal(st.configs.length, 1);
+});
+
+test('keyframes: each zone holds a configuration from its keyframe to its next, the year round', async () => {
+  const { newOccupancy, saveConfig, deleteConfig, keyAt, setKey, moveKey, deleteKey, keysOf } = await import('../src/model/occupancy.js');
+  const st = newOccupancy();
+  const a = saveConfig(st, 'A', 'Lecture'), b = saveConfig(st, 'A', 'Exams'), c = saveConfig(st, 'B', 'Open');
+  assert.equal(keyAt(st, 'A', 100), null);
+  const k1 = setKey(st, 'A', 24 * 10 + 9, a), k2 = setKey(st, 'A', 24 * 40 + 13, b);
+  setKey(st, 'B', 0, c);
+  assert.equal(keyAt(st, 'A', 24 * 10 + 9).cfg, a); // from its hour
+  assert.equal(keyAt(st, 'A', 24 * 40 + 12).cfg, a); // until the next
+  assert.equal(keyAt(st, 'A', 24 * 300).cfg, b);
+  assert.equal(keyAt(st, 'A', 5).cfg, b); // before the first: the last, from the year before
+  assert.equal(keyAt(st, 'B', 8000).cfg, c); // each zone its own
+  assert.equal(setKey(st, 'A', 24 * 40 + 13, a), k2); // the same hour: given another configuration
+  moveKey(st, k1, 24 * 40 + 13); // moved onto another of its zone's: that one taken out
+  assert.deepEqual(keysOf(st, 'A').map((k) => k.id), [k1]);
+  assert.ok(deleteKey(st, k1));
+  assert.equal(keyAt(st, 'A', 100), null);
+  setKey(st, 'A', 50, b);
+  deleteConfig(st, b); // its keyframes keep what it held
+  assert.equal(keysOf(st, 'A')[0].cfg, null); assert.ok(keysOf(st, 'A')[0].items);
+});
+
+test('keyframes: a zone keyframed as it is (not saved), moved and copied together', async () => {
+  const { newOccupancy, saveConfig, setKey, keyItems, shiftKeys, keysOf, openItems } = await import('../src/model/occupancy.js');
+  const st = newOccupancy();
+  st.furniture.push({ id: st.next++, zone: 'A', box: { c: [1, 1] } });
+  const a = saveConfig(st, 'A', 'Lecture');
+  const k1 = setKey(st, 'A', 10, null, { crowds: [], furniture: [{ id: 99, zone: 'A', box: { c: [5, 5] } }], lights: [] });
+  assert.deepEqual(keyItems(st, keysOf(st, 'A')[0]).furniture[0].box.c, [5, 5]); // its own items
+  const k2 = setKey(st, 'A', 40, a), k3 = setKey(st, 'B', 10, a);
+  assert.equal(keyItems(st, keysOf(st, 'A')[1]).furniture[0].box.c[0], 1); // the configuration's
+  shiftKeys(st, [k1, k3], 30); // both moved a day and more on: k1 lands on k2's hour, which goes
+  assert.deepEqual(keysOf(st, 'A').map((k) => [k.id, k.h]), [[k1, 40]]);
+  assert.equal(keysOf(st, 'B')[0].h, 40);
+  const made = shiftKeys(st, [k1], 24, true); // copied
+  assert.deepEqual(keysOf(st, 'A').map((k) => k.h), [40, 64]);
+  assert.notEqual(made[0], k1);
+  openItems(st, 'A', keyItems(st, keysOf(st, 'A')[1]));
+  assert.deepEqual(st.furniture.filter((f) => f.zone === 'A').map((f) => f.box.c), [[5, 5]]);
+});
+
+test('keyframes over an event: start and back, tied, following its dates', async () => {
+  const O = await import('../src/model/occupancy.js');
+  const st = O.newOccupancy();
+  st.configs = [{ id: 1, name: 'Workday', zone: 'B', items: {} }, { id: 2, name: 'Open house', zone: 'B', items: {} }];
+  st.next = 3;
+  O.setKey(st, 'B', 0, 1);
+  const ids = O.keyOverEvent(st, 'B', 'Occ', 'e1', [[194, 195]], { cfg: 2 }, { cfg: 1 });
+  assert.equal(ids.length, 2);
+  const hs = () => O.keysOf(st, 'B').map((k) => [k.h, k.cfg]);
+  assert.deepEqual(hs(), [[0, 1], [194 * 24, 2], [196 * 24, 1]]);
+  // the event moved a week on: its keyframes follow; taken out: they stay, untied
+  let runs = [[201, 202]];
+  assert.equal(O.followTies(st, () => runs), true);
+  assert.deepEqual(hs(), [[0, 1], [201 * 24, 2], [203 * 24, 1]]);
+  assert.equal(O.followTies(st, () => runs), false);
+  // one dragged by hand: no longer tied
+  O.shiftKeys(st, [ids[1]], 24);
+  assert.equal(st.keys.find((k) => k.id === ids[1]).tie, undefined);
+  runs = null;
+  O.followTies(st, () => runs);
+  assert.ok(st.keys.every((k) => !k.tie));
+  // an event to the year's end: no keyframe back
+  const st2 = O.newOccupancy();
+  assert.equal(O.keyOverEvent(st2, 'B', 'Occ', 'e1', [[363, 364]], { items: { crowds: [] } }, { cfg: 1 }).length, 1);
 });

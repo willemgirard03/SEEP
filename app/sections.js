@@ -188,7 +188,7 @@ for (int i = 0; i < ${MAX}; i++) {
   // side or across it, whichever faces the camera more; it removes the side towards the camera. A plan
   // cut removes what is above it.
   make(kind, at, along = null) {
-    const p = { kind, o: at.clone(), flip: false, b: [0, 0, 0, 0], air: { ...AIR_DEFAULT } };
+    const p = { kind, o: at.clone(), flip: false, b: [0, 0, 0, 0], air: { ...(this.airDefault?.() || AIR_DEFAULT) } };
     const axis = this.view.longAxis || 0; // radians, the footprint's long side from model x
     const look = this.view.camera.position.clone().sub(at).setZ(0).normalize();
     const facing = (y) => Math.sin(y) * look.x - Math.cos(y) * look.y; // n = (sin yaw, -cos yaw) towards the camera
@@ -225,7 +225,7 @@ for (int i = 0; i < ${MAX}; i++) {
     if (len < 0.1) return null;
     u.normalize();
     const before = this.state(), box = this.box();
-    const p = { kind: 'section', o: new THREE.Vector3((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (box.min.z + box.max.z) / 2), flip: false, b: [0, 0, 0, 0], air: { ...AIR_DEFAULT } };
+    const p = { kind: 'section', o: new THREE.Vector3((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (box.min.z + box.max.z) / 2), flip: false, b: [0, 0, 0, 0], air: { ...(this.airDefault?.() || AIR_DEFAULT) } };
     p.q = frameQuaternion(u, new THREE.Vector3(0, 0, 1));
     const full = this.fullBounds(p);
     p.b = [-len / 2, len / 2, full[2], full[3]];
@@ -235,6 +235,7 @@ for (int i = 0; i < ${MAX}; i++) {
     this.select(p);
     this.changed();
     this.commit(before, 'clipping plane added');
+    this.onDrawn?.(p);
     return p;
   }
 
@@ -676,7 +677,8 @@ for (int i = 0; i < ${MAX}; i++) {
     const put = (e) => {
       const pt = this.pointAt(e), w = pt && what(pt);
       this.stopPlacing();
-      if (w) this.add(w[0], w[1], w[2], w[3]);
+      const p = w && this.add(w[0], w[1], w[2], w[3]);
+      if (p) this.onDrawn?.(p);
     };
     const down = (e) => { if (e.button === 0 && !dragged) { e.stopImmediatePropagation(); put(e); } };
     const up = (e) => { if (dragged) put(e); };

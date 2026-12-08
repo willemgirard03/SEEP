@@ -45,9 +45,21 @@ export function applyMeasured(epjson, measured) {
 // the zones set.
 export function applyLights(epjson, zones) {
   const done = [];
-  for (const [zone, { watts, map }] of Object.entries(zones || {})) {
+  for (const [zone, { watts, map, spans }] of Object.entries(zones || {})) {
     const list = Object.values(epjson.Lights || {}).filter((o) => zoneOf(o) === zone);
-    if (!list.length || !(watts >= 0)) continue;
+    if (!list.length) continue;
+    // through the year by the zone's keyframes: a Lights object for each span, its own watts, on only then
+    if (spans?.length > 1 && epjson['Schedule:Year']?.[list[0].schedule_name]) {
+      bySpans(epjson, 'Lights', list, zone, spans, (o, s, sched) => {
+        o.design_level_calculation_method = 'LightingLevel';
+        o.lighting_level = Math.round((s.watts || 0) * 1e3) / 1e3;
+        delete o.watts_per_zone_floor_area; delete o.watts_per_person;
+        o.schedule_name = spanCopy(epjson, sched, zone, s, (v) => (s.map ? s.map(v) : v));
+      });
+      done.push(zone);
+      continue;
+    }
+    if (!(watts >= 0)) continue;
     list.forEach((o, i) => {
       o.design_level_calculation_method = 'LightingLevel';
       o.lighting_level = i === 0 ? Math.round(watts * 1e3) / 1e3 : 0;
@@ -98,11 +110,13 @@ export function applyActivity(epjson, zones) {
 // A zone's people at an occupancy schedule value v (the tool's own scale): 0 to 1 a share of its
 // Typical (as EnergyPlus reads a fraction), 1 to 2 the way from Typical to its Max (1.5 halfway), so one
 // profile above 1 fills each zone towards its own Max. Max not set: Typical (nothing above it). Typical
-// over Max: Max. **own**
+// over Max: Max. places (the seats and crowds' places drawn in the zone; 0: none drawn) cap it: the
+// schedule says how many come, the places drawn how many the zone holds. **own**
 export const SCHED_TOP = 2;
-export function peopleAt(typical, max, v) {
+export function peopleAt(typical, max, v, places = 0) {
   const M = max ?? typical, T = Math.min(typical, M), f = Math.max(0, Math.min(SCHED_TOP, v));
-  return f <= 1 ? T * f : T + (M - T) * (f - 1);
+  const n = f <= 1 ? T * f : T + (M - T) * (f - 1);
+  return places > 0 ? Math.min(n, places) : n;
 }
 // The highest value a Schedule:Year gives (through its weeks' Schedule:Day:Hourly), or null when it is
 // another kind (only the tool's own schedules, always years, can go above 1).
@@ -147,29 +161,109 @@ function zoneCopy(epjson, name, zone, map, { suffix = '', limits = null } = {}) 
   epjson['Schedule:Year'][tag(name)] = y;
   return tag(name);
 }
-// Each zone's people written for EnergyPlus from its Typical and Max (zones: { zone: { typical, max } },
-// in people): a zone whose occupancy schedule stays within 0-1 and whose Typical is under its Max is
-// left as it is (its People object is the Typical). Otherwise its People is set by count to its peak
-// (the people at the schedule's highest value, or Max where Typical is over it) and given its own copy
-// of the schedule, each hour the people then over that peak: EnergyPlus gets the same people each hour,
-// by an ordinary 0-1 schedule. Several People objects: the first takes the zone's people, the others
-// none. Returns the zones changed.
+// ----- through the year by a zone's keyframes (PLAN.md, Zone configurations and keyframes) -----
+// spans: [{ from, to }] hours of the year (0-8760; to < from: through the year's end and on from its
+// start), each with what the zone holds then. A Schedule:Year can name at most 53 weeks, so the year is
+// not one copy: each span has its own object (People, Lights) on its own copy of the schedule, mapped
+// within the span and 0 outside it. The zone's first object takes the first span; the others are
+// copies of it ("<name> 2"...); any other objects in the zone are set to none. **own**
+const MDAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const doy0 = (m, d) => MDAYS.slice(0, m - 1).reduce((s, n) => s + n, 0) + d - 1;
+const mdOf = (d) => { let m = 0; while (m < 11 && d >= MDAYS[m]) d -= MDAYS[m++]; return [m + 1, d + 1]; };
+const inSpan = (s, h) => (s.from <= s.to ? h >= s.from && h < s.to : h >= s.from || h < s.to);
+function bySpans(epjson, type, list, zone, spans, set) {
+  const base = list[0], baseName = Object.keys(epjson[type]).find((n) => epjson[type][n] === base), sched = type === 'People' ? base.number_of_people_schedule_name : base.schedule_name;
+  list.slice(1).forEach((o) => { if (type === 'People') { o.number_of_people_calculation_method = 'People'; o.number_of_people = 0; delete o.people_per_floor_area; delete o.floor_area_per_person; } else { o.design_level_calculation_method = 'LightingLevel'; o.lighting_level = 0; delete o.watts_per_zone_floor_area; delete o.watts_per_person; } });
+  const proto = structuredClone(base);
+  spans.forEach((s, i) => {
+    let o = base;
+    if (i) { o = structuredClone(proto); let n = `${baseName} ${i + 1}`; while (epjson[type][n]) n += '+'; epjson[type][n] = o; }
+    set(o, { ...s, i }, sched);
+  });
+}
+// A Schedule:Year copied for one zone and span s ("<name> <i+1> (zone)"): each hour inside it put
+// through map, outside it 0.
+function spanCopy(epjson, name, zone, s, map) {
+  const D = epjson['Schedule:Day:Hourly'], W = epjson['Schedule:Week:Daily'], y0 = epjson['Schedule:Year'][name];
+  const tag = (n, k) => `${n} ${s.i + 1}${k ? ` ${k}` : ''} (${zone})`, made = new Set();
+  const day = (dn, k, at) => { const nm = tag(dn, k); if (!made.has(nm)) { const o = structuredClone(D[dn]); for (let h = 1; h <= 24; h++) o[`hour_${h}`] = Math.round(at(h, Number(o[`hour_${h}`]) || 0) * 1e6) / 1e6; D[nm] = o; made.add(nm); } return nm; };
+  const week = (wn, k, at) => { const nm = tag(wn, k); if (!made.has(nm)) { const o = structuredClone(W[wn]); for (const f of Object.keys(o)) if (f.endsWith('_schedule_day_name') && D[o[f]]) o[f] = day(o[f], k, at); W[nm] = o; made.add(nm); } return nm; };
+  const segs = [];
+  for (let d = 0; d < 365; d++) {
+    const wn = (y0.schedule_weeks || []).find((w) => d >= doy0(w.start_month, w.start_day) && d <= doy0(w.end_month, w.end_day))?.schedule_week_name;
+    if (!wn || !W[wn]) continue;
+    const a = inSpan(s, d * 24), all = Array.from({ length: 24 }, (_, h) => inSpan(s, d * 24 + h)).every((x) => x === a);
+    const nm = all ? week(wn, a ? 'on' : 'off', (h, v) => (a ? map(v) : 0)) : week(wn, `day ${d + 1}`, (h, v) => (inSpan(s, d * 24 + h - 1) ? map(v) : 0));
+    const last = segs[segs.length - 1];
+    if (last && last.nm === nm && last.to === d - 1) last.to = d; else segs.push({ nm, from: d, to: d });
+  }
+  const y = structuredClone(y0);
+  y.schedule_weeks = segs.map((g) => { const [sm, sd] = mdOf(g.from), [em, ed] = mdOf(g.to); return { schedule_week_name: g.nm, start_month: sm, start_day: sd, end_month: em, end_day: ed }; });
+  epjson['Schedule:Year'][tag(name)] = y;
+  return tag(name);
+}
+// Each zone's people written for EnergyPlus from its Typical, Max and places drawn (zones: { zone:
+// { typical, max, places } }, in people; peopleAt): a zone whose occupancy schedule stays within 0-1,
+// whose Typical is under its Max and whose places (if any) are never short is left as it is (its People
+// object is the Typical). Otherwise its People is set by count to its peak (the people at the
+// schedule's highest value, or Max where Typical is over it) and, where the schedule goes above 1 or
+// the places cap it, given its own copy of the schedule, each hour the people then over that peak:
+// EnergyPlus gets the same people each hour, by an ordinary 0-1 schedule. A schedule that is not a
+// Schedule:Year (not the tool's own) can't be copied: its People is held to the places drawn and the
+// schedule scales that (right when it is at 1, fewer people below). Several People objects: the first
+// takes the zone's people, the others none. Returns the zones changed.
 export function applyOccupancy(epjson, zones) {
   const done = [];
-  for (const [zone, { typical, max }] of Object.entries(zones || {})) {
+  for (const [zone, { typical, max, places = 0, spans }] of Object.entries(zones || {})) {
     const list = Object.values(epjson.People || {}).filter((o) => zoneOf(o) === zone);
     if (!list.length || !(typical >= 0)) continue;
-    const sched = list[0].number_of_people_schedule_name, top = scheduleTop(epjson, sched) ?? 0, capped = max != null && typical > max;
-    if (top <= 1 && !capped) continue;
-    // the peak: at the schedule's highest value (above 1), else Max (Typical over it, the schedule a share of it)
-    const P = top > 1 ? peopleAt(typical, max, top) : Math.min(typical, max);
+    const sched = list[0].number_of_people_schedule_name, top = scheduleTop(epjson, sched);
+    // through the year by the zone's keyframes (their places differ): a People object for each span,
+    // set to its peak and on only then
+    if (spans?.length > 1 && top != null && new Set(spans.map((s) => s.places)).size > 1) {
+      bySpans(epjson, 'People', list, zone, spans, (o, s) => {
+        const P = peopleAt(typical, max, top, s.places);
+        o.number_of_people_calculation_method = 'People';
+        o.number_of_people = Math.round(P * 1e4) / 1e4;
+        delete o.people_per_floor_area; delete o.floor_area_per_person;
+        o.number_of_people_schedule_name = spanCopy(epjson, sched, zone, s, (v) => (P > 0 ? peopleAt(typical, max, v, s.places) / P : 0));
+      });
+      done.push(zone);
+      continue;
+    }
+    // copied: above 1, or the places short of the people the schedule brings at its peak
+    const copy = top != null && (top > 1 || (places > 0 && peopleAt(typical, max, top) > places + 1e-9));
+    // the peak: at the schedule's highest value, else Max (Typical over it, the schedule a share of it;
+    // not a Schedule:Year, no more than the places)
+    const P = copy ? peopleAt(typical, max, top, places) : Math.min(typical, max ?? typical, top == null && places > 0 ? places : Infinity);
+    if (!copy && !(P < typical - 1e-9)) continue;
     list.forEach((o, i) => {
       o.number_of_people_calculation_method = 'People';
       o.number_of_people = i === 0 ? Math.round(P * 1e4) / 1e4 : 0;
       delete o.people_per_floor_area; delete o.floor_area_per_person;
     });
-    if (top > 1) list[0].number_of_people_schedule_name = zoneCopy(epjson, sched, zone, (v) => (P > 0 ? peopleAt(typical, max, v) / P : 0));
+    if (copy) list[0].number_of_people_schedule_name = zoneCopy(epjson, sched, zone, (v) => (P > 0 ? peopleAt(typical, max, v, places) / P : 0));
     done.push(zone);
   }
+  widenLimits(epjson);
   return done;
+}
+// The tool's 0-2 schedules (a profile above 1: towards Max) kept in the model as they are, though no
+// People uses them any more (each zone has its 0-1 copy): EnergyPlus checks every schedule against its
+// ScheduleTypeLimits, so one above 1 under Fraction stops the run. Such a Schedule:Year and its days
+// are put under limits of their own, 0 to SCHED_TOP. **own**
+export const SCHED_LIMITS = 'NVV Schedule 0-2';
+export function widenLimits(epjson) {
+  const days = epjson['Schedule:Day:Hourly'] || {}, weeks = epjson['Schedule:Week:Daily'] || {};
+  for (const [name, y] of Object.entries(epjson['Schedule:Year'] || {})) {
+    if (!((scheduleTop(epjson, name) ?? 0) > 1)) continue;
+    const lim = epjson.ScheduleTypeLimits?.[y.schedule_type_limits_name];
+    if (lim && !(Number(lim.upper_limit_value) < SCHED_TOP)) continue; // limits that already allow it
+    epjson.ScheduleTypeLimits ||= {};
+    epjson.ScheduleTypeLimits[SCHED_LIMITS] ||= { lower_limit_value: 0, upper_limit_value: SCHED_TOP, numeric_type: 'Continuous' };
+    if (y.schedule_type_limits_name) y.schedule_type_limits_name = SCHED_LIMITS;
+    for (const w of y.schedule_weeks || []) for (const [k, d] of Object.entries(weeks[w.schedule_week_name] || {})) {
+      if (k.endsWith('_schedule_day_name') && days[d]?.schedule_type_limits_name) days[d].schedule_type_limits_name = SCHED_LIMITS;
+    }
+  }
 }

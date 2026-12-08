@@ -15,7 +15,7 @@
 
 import * as THREE from 'three';
 import { frameOf, removes as removesPoint } from './sections.js';
-import { rampAt, placeOf, niceRange, DEFAULT_RAMP, DEFAULT_RANGE , colourOf } from './ramps.js';
+import { rampAt, placeOf, niceRange, DEFAULT_RAMP, DEFAULT_RANGE, colourOf, bandWeight, particleMask } from './ramps.js';
 
 const FILL = 0.82; // the slices' opacity: a field to read, with the model still showing through
 const TINT = new THREE.Color();
@@ -86,6 +86,7 @@ export class FieldSlices {
   }
 
   clear() {
+    this.fills = null;
     for (const o of [...this.group.children]) {
       o.geometry?.dispose();
       o.material?.map?.dispose();
@@ -106,8 +107,12 @@ export class FieldSlices {
     this.sample = sample;
     this.grid = grid;
     const planes = v.sections.planes;
+    // a plane's air is worked out while it shows its data (Show data: in 3D and in the views linked to
+    // it alike), whether or not it cuts the 3D view (Clip on): not cutting, it is drawn inside the whole
+    // building, seen through a wireframe or a building made see-through
+    const live = (p) => !p.dataOff;
     for (const p of planes) p.air.particles = p.air.color !== 'none';
-    this.clearTrails(new Set(planes.filter((p) => p.air.particles && !p.off))); // clipping off: its particles go too
+    this.clearTrails(new Set(planes.filter((p) => p.air.particles && live(p)))); // shown nowhere: its particles go too
     const out = [];
     // The grid's box in view coordinates: slices are cropped to it.
     // (its corners turned out of the grid's own axes, where they are turned to the building's)
@@ -123,7 +128,7 @@ export class FieldSlices {
     planes.forEach((p, i) => {
       const { field, particles, arrows } = p.air, cells = p.air.display === 'cells';
       p.arrows = null;
-      if (p.off || (!field && !particles && !arrows)) return;
+      if (!live(p) || (!field && !particles && !arrows)) return;
       const f = frameOf(p);
       // The plane's bounds cropped to the grid's box, along u and v.
       const [u0, u1, v0, v1] = crop(p.b, f, gmin, gmax);
@@ -135,7 +140,7 @@ export class FieldSlices {
       if (arrows && sample.cellVelocity) arrowPlanes.push({ p, i, f, start, su: u1 - u0, sv: v1 - v0 });
       // the slice as drawn (its colours filled in below), for the views linked to this plane: the same
       // texture, at the same place (view coordinates: start + u x + v y, x and y in texels x step)
-      if (s && field) p.slice = { data: s.texture.image.data, W: s.W, H: s.H, step: s.step, cells, start: start.clone(), u: f.u.clone(), v: f.v.clone(), stamp: performance.now() };
+      if (s && field) p.slice = { data: s.texture.image.data, texture: s.texture, W: s.W, H: s.H, step: s.step, cells, start: start.clone(), u: f.u.clone(), v: f.v.clone(), stamp: performance.now() };
       // the particles' data on the slice, where it is not the fill's: sampled every other point
       let part = null;
       const by = p.air.color;
@@ -170,17 +175,7 @@ export class FieldSlices {
         part: a.particles && a.color !== 'plain' ? { field: a.color, ramp: rampOf(a, 'part'), flip: !!a.partFlip, cap: a.partCap, range: a.partRange || DEFAULT_RANGE[a.color], data: s.partData, suggest: s.partData && niceRange(a.color, ...s.partData) } : null,
       };
     }
-    for (const s of out) {
-      const data = s.texture.image.data, fill = s.plane.shown.fill;
-      s.values.forEach((val, k) => {
-        if (val === null) { data[k * 4 + 3] = 0; return; }
-        if (!s.field) { data[k * 4 + 3] = 255; return; } // depth only: hides the particles behind
-        const col = colourOf(fill, s.field, val, TINT); // with its caps beyond the range
-        data[k * 4] = col.r * 255; data[k * 4 + 1] = col.g * 255; data[k * 4 + 2] = col.b * 255; data[k * 4 + 3] = 255;
-      });
-      s.texture.needsUpdate = true;
-      if (s.material) s.material.opacity = s.plane.air.fillOpacity ?? FILL; // the fill's own opacity
-    }
+    this.colourFills(out);
     if (arrowPlanes.length) this.arrows(sample, grid, arrowPlanes);
     this.visible = out.length > 0 || arrowPlanes.length > 0;
     v.render();
@@ -243,10 +238,44 @@ export class FieldSlices {
     }
   }
 
+  // The fills' colours, each cell's value on its plane's gradient. With a band of values picked on a
+  // legend (setBand) the fills of the same data show only the cells in it, fading towards its edges.
+  // (Each cell's alpha: 0 where no air, else its share of the band; the material discards below half
+  // its opacity, so the edges of rooms stay sharp, or nearly nothing while a band fades them.)
+  colourFills(out) {
+    this.fills = out;
+    const band = this.band;
+    for (const s of out) {
+      const data = s.texture.image.data, fill = s.plane.shown.fill, on = !!band && band.on === 'fill' && s.field === band.field;
+      const hide = band?.on === 'part'; // particles pointed at: the fills out of the way
+      s.values.forEach((val, k) => {
+        if (val === null) { data[k * 4 + 3] = 0; return; }
+        if (!s.field) { data[k * 4 + 3] = 255; return; } // depth only: hides the particles behind
+        if (hide) { data[k * 4 + 3] = 0; return; }
+        const col = colourOf(fill, s.field, val, TINT); // with its caps beyond the range
+        data[k * 4] = col.r * 255; data[k * 4 + 1] = col.g * 255; data[k * 4 + 2] = col.b * 255;
+        data[k * 4 + 3] = on ? Math.round(255 * bandWeight(band.band, val)) : 255;
+      });
+      s.texture.needsUpdate = true;
+      if (s.plane.slice) s.plane.slice.stamp = performance.now(); // the plan and section views draw it again
+      if (s.material) { s.material.opacity = s.plane.air.fillOpacity ?? FILL; s.material.alphaTest = on || hide ? 0.01 : 0.5 * s.material.opacity; }
+    }
+  }
+  // A band picked on a legend (ramps.js bandOf): { field, band, on: 'fill' } masks the fills of that
+  // field and hides the particles; { field, band, on: 'part' } hides the fills and shows only the
+  // particles of that field in the band; { on: 'cat' } (a category) leaves the air as it is; null: all.
+  setBand(band) {
+    this.band = band;
+    if (!this.fills) return;
+    this.colourFills(this.fills);
+    this.view.render();
+    this.onDrawn?.();
+  }
+
   // A plane's fill shown at another opacity, without sampling it again (as its opacity is dragged).
   setOpacity(p, k) {
     const i = this.view.sections.planes.indexOf(p);
-    for (const m of this.group.children) if (m.userData.plane === i && !m.userData.arrows) m.material.opacity = k;
+    for (const m of this.group.children) if (m.userData.plane === i && !m.userData.arrows) { m.material.opacity = k; if (m.material.alphaTest > 0.02) m.material.alphaTest = 0.5 * k; }
     this.onDrawn?.();
     this.view.render();
   }
@@ -260,7 +289,7 @@ export class FieldSlices {
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), v.camera);
     let best = null;
     for (const p of v.sections.planes) {
-      if (p.off || (!p.air.field && !p.air.particles && !p.air.arrows)) continue;
+      if (p.dataOff || (!p.air.field && !p.air.particles && !p.air.arrows)) continue;
       const f = frameOf(p), plane = new THREE.Plane().setFromNormalAndCoplanarPoint(f.n, f.o);
       if (ray.ray.direction.dot(f.n) >= 0) continue; // its cut is seen only from the side it removes
       const at = ray.ray.intersectPlane(plane, new THREE.Vector3());
@@ -275,8 +304,8 @@ export class FieldSlices {
     return best;
   }
 
-  // Shows the probe at a slice point found by probeAt (or hides it): the edges of the cell it falls in
-  // (the simulation's own cell, so what is averaged there is seen), and the values at the point, the
+  // Shows the probe at a slice point found by probeAt (or hides it): where the cut passes through the
+  // cell it falls in (the simulation's own cell, so what is averaged there is seen), and the values at the point, the
   // plane's own first, then the others.
   showProbe(found, e) {
     if (!found) { if (this.cross.visible || !this.tag.hidden) { this.cross.visible = false; this.tag.hidden = true; this.view.render(); } return; }
@@ -289,11 +318,20 @@ export class FieldSlices {
       const q = [a ? hi[0] : lo[0], b ? hi[1] : lo[1], c ? hi[2] : lo[2]], w = F ? [F.cos * q[0] - F.sin * q[1], F.sin * q[0] + F.cos * q[1], q[2]] : q;
       return new THREE.Vector3(w[0] - o[0], w[1] - o[1], w[2] - o[2]);
     };
-    const ends = [];
-    for (const [a, b] of [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]) {
-      const v = (n) => P(n & 1, (n >> 1) & 1, (n >> 2) & 1);
-      ends.push(v(a), v(b));
+    // where the cut passes through the cell: the polygon its edges cross the plane in (a square on a
+    // plane square to the cells), just in front of the slice; the whole cell where it would be nothing
+    const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+    const corner = (n) => P(n & 1, (n >> 1) & 1, (n >> 2) & 1), f = found.f, ends = [], cut = [];
+    for (const [a, b] of EDGES) {
+      const A = corner(a), B = corner(b), da = A.clone().sub(f.o).dot(f.n), db = B.clone().sub(f.o).dot(f.n);
+      if ((da <= 0 && db >= 0) || (da >= 0 && db <= 0)) { if (da !== db) cut.push(A.clone().lerp(B, da / (da - db))); }
     }
+    if (cut.length >= 3) {
+      const c = cut.reduce((s, q) => s.add(q), new THREE.Vector3()).divideScalar(cut.length);
+      const ang = (q) => { const d = q.clone().sub(c); return Math.atan2(d.dot(f.v), d.dot(f.u)); };
+      const loop = cut.filter((q, i) => cut.findIndex((r) => r.distanceTo(q) < 1e-6) === i).sort((x, y) => ang(x) - ang(y)).map((q) => q.addScaledVector(f.n, -0.01));
+      loop.forEach((q, i) => ends.push(q, loop[(i + 1) % loop.length]));
+    } else for (const [a, b] of EDGES) ends.push(corner(a), corner(b));
     this.cross.geometry.setFromPoints(ends);
     this.cross.visible = true;
     this.tag.innerHTML = this.probeHTML(found);
@@ -322,6 +360,7 @@ export class FieldSlices {
     const T = cells ? s.cellValue('temperature', x, y, z) : s.temperature(x, y, z), C = cells ? s.cellValue('co2', x, y, z) : s.co2(x, y, z);
     const parts = { temperature: `${T.toFixed(1)} °C`, speed: `${Math.hypot(...vel).toFixed(2)} m/s`, co2: `${Math.round(C)} ppm` };
     const first = plane.air.field || 'temperature';
+    if ((first === 'adaptive' || first === 'pmv') && s.comfortNote) { const c = s.comfortNote(first, x, y, z, !!cells); if (c) { const rest = { ...parts }; for (const k of Object.keys(parts)) delete parts[k]; Object.assign(parts, { [first]: c }, rest); } }
     let html = `<b>${parts[first]}</b>${Object.entries(parts).filter(([k]) => k !== first).map(([, t]) => ` · ${t}`).join('')}`;
     html += `<br><span class="probezone">${cells ? 'This cell' : 'At this point, between cell centres'}${plane.air.arrows || cells ? ` · velocity ${vel.map((a) => a.toFixed(2)).join(', ')} m/s (x, y, z)` : ''}</span>`;
     // the zone the point is in: its air on average, and what is known of it
@@ -379,7 +418,7 @@ export class FieldSlices {
     const key = [f.o.x, f.o.y, f.o.z, p.q.x, p.q.y, p.q.z, p.q.w, p.flip, ...p.b].map((x) => (typeof x === 'number' ? x.toFixed(3) : x)).join(',');
     let t = this.trails.get(p);
     if (t && t.key !== key) { this.clearTrails(new Set(this.view.sections.planes.filter((q) => q !== p))); t = null; }
-    // as many as all the particles' density asks (Layers ▸ Airflow particles), for the same area of air
+    // as many as all the particles' density asks (Display settings ▸ Airflow particles), for the same area of air
     const n = Math.min(MAX_PER_PLANE, Math.round((where.length / 2) * step * step * DENSITY * (this.density?.() ?? 1) * Math.min(1, p.air.density ?? 1)));
     if (t && t.n !== n) { this.clearTrails(new Set(this.view.sections.planes.filter((q) => q !== p))); t = null; }
     if (!t) {
@@ -399,7 +438,7 @@ export class FieldSlices {
       heads.renderOrder = 4;
       heads.frustumCulled = false;
       this.view.scene.add(lines, heads);
-      t = { key, lines, heads, n, uv: new Float32Array(n * HISTORY * 2), age: new Float32Array(n), life: new Float32Array(n), since: new Float32Array(n), born: new Uint8Array(n), tint: new Float32Array(n * 3) };
+      t = { key, lines, heads, n, uv: new Float32Array(n * HISTORY * 2), age: new Float32Array(n), life: new Float32Array(n), since: new Float32Array(n), born: new Uint8Array(n), tint: new Float32Array(n * 3), mask: new Float32Array(n).fill(1) };
       this.trails.set(p, t);
     }
     Object.assign(t, { p, f, i, bounds, where, step });
@@ -416,7 +455,7 @@ export class FieldSlices {
       if (!this.trails.size) { this.running = false; return; }
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      const k = this.speed?.() ?? 1; // as fast as all the particles move (Layers ▸ Airflow particles)
+      const k = this.speed?.() ?? 1; // as fast as all the particles move (Display settings ▸ Airflow particles)
       for (const t of this.trails.values()) this.advance(t, dt * k);
       this.view.render();
       this.onFrame?.(); // the views linked to the planes draw the same particles
@@ -454,6 +493,7 @@ export class FieldSlices {
           const v = by === 'speed' ? Math.hypot(vel[0], vel[1], vel[2]) : by === 'co2' ? sample.co2(x, y, z) : sample.temperature(x, y, z);
           const col = by === 'plain' || !sh ? NONE : colourOf(sh, by, v, TINT);
           t.tint[k * 3] = col.r; t.tint[k * 3 + 1] = col.g; t.tint[k * 3 + 2] = col.b;
+          t.mask[k] = particleMask(this.band, by, v);
           const du = vel[0] * f.u.x + vel[1] * f.u.y + vel[2] * f.u.z, dv = vel[0] * f.v.x + vel[1] * f.v.y + vel[2] * f.v.z;
           a += du * dt; b += dv * dt;
           if (a < bounds[0] || a > bounds[1] || b < bounds[2] || b > bounds[3]) start();
@@ -471,7 +511,7 @@ export class FieldSlices {
       hpos[k * 3] = base.x + f.u.x * uv[at] + f.v.x * uv[at + 1];
       hpos[k * 3 + 1] = base.y + f.u.y * uv[at] + f.v.y * uv[at + 1];
       hpos[k * 3 + 2] = base.z + f.u.z * uv[at] + f.v.z * uv[at + 1];
-      hcol[k * 4] = t.tint[k * 3]; hcol[k * 4 + 1] = t.tint[k * 3 + 1]; hcol[k * 4 + 2] = t.tint[k * 3 + 2]; hcol[k * 4 + 3] = 0.95 * fadeIn;
+      hcol[k * 4] = t.tint[k * 3]; hcol[k * 4 + 1] = t.tint[k * 3 + 1]; hcol[k * 4 + 2] = t.tint[k * 3 + 2]; hcol[k * 4 + 3] = 0.95 * fadeIn * t.mask[k];
       for (let h = 0; h < HISTORY - 1; h++) {
         const s = (k * (HISTORY - 1) + h) * 2;
         for (let e = 0; e < 2; e++) {
@@ -479,7 +519,7 @@ export class FieldSlices {
           const ua = uv[q], vb = uv[q + 1];
           pos[p3] = base.x + f.u.x * ua + f.v.x * vb; pos[p3 + 1] = base.y + f.u.y * ua + f.v.y * vb; pos[p3 + 2] = base.z + f.u.z * ua + f.v.z * vb;
           col[c4] = t.tint[k * 3]; col[c4 + 1] = t.tint[k * 3 + 1]; col[c4 + 2] = t.tint[k * 3 + 2];
-          col[c4 + 3] = 0.85 * fadeIn * (1 - (h + e) / (HISTORY - 1));
+          col[c4 + 3] = 0.85 * fadeIn * t.mask[k] * (1 - (h + e) / (HISTORY - 1));
         }
       }
     }

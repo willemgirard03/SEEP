@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { mergeResults, resultsTiming, surfaceAtTime, windowAtTime, zoneAtTime } from '../src/model/results.js';
+import { mergeResults, resultsTiming, surfaceAtTime, surfaceOutAtTime, windowAtTime, zoneAtTime } from '../src/model/results.js';
 import { importEpJSON } from '../src/model/import-epjson.js';
 import { toAirflowNetwork, GRADUAL_BAND } from '../src/model/airflow-network.js';
 
@@ -38,8 +38,14 @@ test('results at a moment: a rerun\'s finer steps where they cover it, the hours
   const per = 6, n = 2 * per, t = Array.from({ length: n }, (_, k) => 1000 + k);
   const part = { zones: { Z: { t: [1000, 1006] } }, windows: {}, surfaces: {}, hours: 2, missing: [],
     fine: { per, hours: 2, zones: { Z: { t, w: null, rh: null, co2: null, vent: t.map((_, k) => k === 3) } }, windows: { W: t.map((_, k) => (k === 3 ? 0.5 : 0)) }, surfaces: {} } };
+  part.surfacesOut = { S: [30, 32] };
+  part.fine.surfacesOut = { S: t.map((_, k) => 30 + k) };
   const m = mergeResults(r, part, 200);
   assert.equal(m.fine.start, 200);
+  near(surfaceOutAtTime(m, 'S', 200 + 5 / 60), 30, 1e-9, 'outside faces: a step middle is its mean');
+  assert.equal(m.surfacesOut.S[201], 32, 'outside faces: the part hours laid over the year');
+  assert.equal(surfaceOutAtTime(m, 'S', 150.5), null, 'outside faces: none where no run reported them');
+  near(surfaceAtTime(m, 'S', 150.5), 20, 1e-9, 'inside faces kept');
   near(zoneAtTime(m, 'Z', 200 + 5 / 60).t, 1000, 1e-9, 'a step\'s middle is its mean');
   near(zoneAtTime(m, 'Z', 200 + 10 / 60).t, 1000.5, 1e-9, 'between two steps, halfway');
   assert.equal(windowAtTime(m, 'W', 200 + 35 / 60), 0.5, 'the window as in its step');

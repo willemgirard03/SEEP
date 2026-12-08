@@ -52,7 +52,7 @@ const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const SCHEDULE_TYPES = ['Schedule:Year', 'Schedule:Compact', 'Schedule:Constant', 'Schedule:File'];
 const DEF_COLOR = '#CBD3D0', PALETTE = ['#2F6F68', '#C98A2B', '#5B76B0', '#B5586A', '#6F9A3F', '#8A6BB0', '#3E9BB5', '#A0704A'];
 const mounted = new Set(); // the editors mounted (a zone's pop-up, the Zones window)
-const selOf = new Map(); // occupancy schedule name -> the card last chosen (kept as the pop-up is redrawn)
+const selOf = new Map(); // schedule name -> { sel: the card last chosen, day: the day it was chosen on } (kept as the pop-up is redrawn on that day; another day: the card in force then)
 
 const hoursOf = (o) => (o ? Array.from({ length: 24 }, (_, h) => Number(o[`hour_${h + 1}`]) || 0) : null);
 const dayLabel = (d) => { const [m, dd] = dateOfDay(d); return `${dd} ${MONTHS[m - 1]}`; };
@@ -106,17 +106,23 @@ export function mountScheduleEditor(el, o) {
   // the element's editor before (drawn again), and any no longer on the page, let go
   for (const x of mounted) if (x.el === el || !x.el.isConnected) { x.ro.disconnect(); mounted.delete(x); }
   el.classList.add('schedpop');
-  el.innerHTML = `<div class="schedcards"></div><div class="poprow schedadd"><button type="button" class="pbtn" data-sx="addrule" title="A repeating calendar: a profile on the days ticked, every week (or every few), between two dates. It goes under the events, over the other calendars.">+ Calendar</button><button type="button" class="pbtn" data-sx="addevent" title="An event: a profile on runs of dates, such as holidays or a week-long workshop. It goes to the top, over everything.">+ Event</button></div>
-    <div class="schedplot"></div><div class="schedread"></div><div class="muted schednote"></div>
-    <div class="poprow"><button type="button" class="pbtn" data-sx="dup" title="A copy of this schedule (its calendars too), given to the zone">Duplicate</button><button type="button" class="pbtn" data-sx="new" title="A new schedule from the profile shown, every day alike, given to the zone">New</button></div>`;
-  const st = { label: 'occupancy', ...o, el, dayIdx: o.day ?? 0, sel: selOf.get(o.name) ?? null, drag: null, hover: -1, pw: 0, ph: 0 };
+  // Duplicate and New: on the bar given (beside the schedule's list), else under the editor
+  const dupNew = `<button type="button" class="pbtn" data-sx="dup" title="A copy of this schedule (its calendars too), given to the zone">Duplicate</button><button type="button" class="pbtn" data-sx="new" title="A new schedule from the profile shown, every day alike, given to the zone">New</button>`;
+  el.innerHTML = `<div class="schedcards"></div><div class="poprow schedadd"><button type="button" class="pbtn" data-sx="addrule" title="A repeating calendar: a profile on the days ticked, every week (or every few), between two dates. It goes under the events, over the other calendars.">+ Calendar</button><button type="button" class="pbtn" data-sx="addevent" title="An event: a profile on runs of dates, such as holidays or a week-long workshop, starting on the day shown. It goes to the top, over everything.">+ Event</button></div>
+    <div class="schedprof"><div class="schedplot"></div><div class="schedread"></div></div><div class="muted schednote"></div>${o.bar ? '' : `<div class="poprow">${dupNew}</div>`}`;
+  if (o.bar) o.bar.innerHTML = dupNew;
+  const was = selOf.get(o.name), dayIdx = o.day ?? 0;
+  const st = { label: 'occupancy', ...o, el, dayIdx, sel: was && was.day === dayIdx ? was.sel : null, drag: null, hover: -1, pw: 0, ph: 0 };
   mounted.add(st);
-  const plot = el.querySelector('.schedplot');
+  // the profile (its bars and reading), kept as the cards are drawn again: under the card chosen
+  st.prof = el.querySelector('.schedprof');
+  const plot = st.prof.querySelector('.schedplot');
   st.ro = new ResizeObserver(() => { const w = plot.clientWidth, h = plot.clientHeight; if (w !== st.pw || h !== st.ph) { st.pw = w; st.ph = h; render(st); } });
   st.ro.observe(plot);
   st.pw = plot.clientWidth; st.ph = plot.clientHeight;
   render(st);
   el.addEventListener('click', (e) => onClick(st, e));
+  o.bar?.addEventListener('click', (e) => onClick(st, e));
   el.addEventListener('change', (e) => onField(st, e));
   // a name box: Tab takes the name suggested
   el.addEventListener('keydown', (e) => { const t = e.target; if (e.key === 'Tab' && t.dataset?.sf === 'name' && !t.value.trim() && t.placeholder) { e.preventDefault(); t.value = t.placeholder; t.dispatchEvent(new Event('change', { bubbles: true })); } });
@@ -135,15 +141,17 @@ function change(st, what, fn) {
   // a template: the change is made to a copy, given to this zone; the template stays as it is
   const copy = !isOwn(ep, 'Schedule:Year', st.name), name = copy ? st.freeName(SCHEDULE_TYPES, `${st.name} custom`) : st.name;
   const limits = ep['Schedule:Year']?.[st.name]?.schedule_type_limits_name || 'Fraction';
+  remember(st, name); // (the pop-up is drawn again in the commit: the same card open)
   st.commit((tx) => {
     if (copy) { Object.assign(tx.get('Schedule:Year', name, true), { schedule_type_limits_name: limits, schedule_weeks: [] }); markOwn(tx, 'Schedule:Year', name); st.setZoneSchedule(tx, name); }
     fn(rs, tx);
     writeRules(tx, name, rs, st.freeName);
   }, copy ? `${what} (in a copy, ${name})` : what);
   st.name = name;
-  selOf.set(st.name, st.sel);
+  remember(st);
   render(st);
 }
+const remember = (st, name = st.name) => selOf.set(name, { sel: st.sel, day: st.dayIdx });
 // A profile to change: its own, or (a template) a copy of it ("... custom") put in its place in this
 // schedule's calendars. Within a change; returns the profile to change.
 function ownProfile(st, rs, tx, prof, as = null) {
@@ -165,18 +173,22 @@ const hOf = (H, top, v) => { if (top <= 1) return v * H; const H1 = H * (1 - UPP
 const vOf = (H, top, h) => { if (top <= 1) return h / H; const H1 = H * (1 - UPPER); return h <= H1 ? h / H1 : 1 + ((h - H1) / (H - H1)) * (top - 1); };
 const frame = (st) => ({ W: Math.max(6, ((st.pw || 300) - PAD - RIGHT) / 24), H: Math.max(40, (st.ph || 140) - TOP - 16) });
 function render(st) {
-  const ep = st.epjson(), v = view(st), q = (c) => st.el.querySelector(c);
+  const ep = st.epjson(), v = view(st), q = (c) => st.el.querySelector(c), dup = q('[data-sx="dup"]') || st.bar?.querySelector('[data-sx="dup"]');
   if (!v) {
-    for (const c of ['.schedcards', '.schedplot']) q(c).innerHTML = '';
-    q('.schedadd').hidden = true; q('.schedread').textContent = '';
+    q('.schedcards').innerHTML = ''; st.prof.querySelector('.schedplot').innerHTML = '';
+    q('.schedadd').hidden = true; st.prof.querySelector('.schedread').textContent = '';
     q('.schednote').textContent = 'This schedule is not of a kind the editor reads (a Schedule:Year of hourly day profiles, or a Schedule:Constant). New makes one by the hour.';
-    q('[data-sx="dup"]').hidden = true;
+    if (dup) dup.hidden = true;
     return;
   }
-  q('[data-sx="dup"]').hidden = false;
+  if (dup) dup.hidden = false;
   q('.schedadd').hidden = !!v.constant;
-  selOf.set(st.name, st.sel);
+  remember(st);
   q('.schedcards').innerHTML = v.constant ? '<span class="muted">Every hour alike (a constant schedule)</span>' : cards(st, v, ep);
+  // the profile directly under the card chosen (a constant schedule: under the cards)
+  const on = q('.schedcard.on');
+  if (on) on.appendChild(st.prof); else q('.schedadd').before(st.prof);
+  st.prof.classList.toggle('incard', !!on);
   bars(st, v);
   const notes = [];
   const lab = profileLabels(ep);
@@ -245,10 +257,10 @@ function bars(st, v) {
     if (W >= 17 || i === st.hover) g += `<text x="${x + bw / 2}" y="${y - (now ? 10 : 3)}" text-anchor="middle" class="schedval" data-hv="${i}">${val.toFixed(2).replace(/^0/, '')}</text>`;
     if (i % 3 === 0) g += `<text x="${x}" y="${TOP + H + 11}" class="schedax">${i}</text>`;
   });
-  q('.schedplot').innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" class="schedsvg"><title>${esc(v.profile ? `${profileLabels(st.epjson()).get(v.profile) || v.profile}: d` : 'D')}rag a bar up or down (Shift: 0.01 steps), or click it to type</title>${g}<text x="${PAD + 24 * W + 4}" y="${TOP - 5}" class="schedax" font-weight="600">${cnt.at ? cnt.head || '' : ppl ? 'people' : [target != null ? 'target' : null, measured ? 'measured' : null].filter(Boolean).join(' · ')}</text></svg>`;
+  st.prof.querySelector('.schedplot').innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" class="schedsvg"><title>${esc(v.profile ? `${profileLabels(st.epjson()).get(v.profile) || v.profile}: d` : 'D')}rag a bar up or down (Shift: 0.01 steps), or click it to type</title>${g}<text x="${PAD + 24 * W + 4}" y="${TOP - 5}" class="schedax" font-weight="600">${cnt.at ? cnt.head || '' : ppl ? 'people' : [target != null ? 'target' : null, measured ? 'measured' : null].filter(Boolean).join(' · ')}</text></svg>`;
   const at = st.hover >= 0 ? st.hover : nowHere, av = at >= 0 ? vals[at] : null;
   const said = cnt.at ? (av === null ? '' : ` · ${cnt.at(av, false)}`) : ppl ? (ppl(av ?? 0) == null ? '' : ` · ${Math.round(ppl(av))} ${Math.round(ppl(av)) === 1 ? 'person' : 'people'} (typical ${Math.round(cnt.typical)}${cnt.max != null ? `, max ${Math.round(cnt.max)}` : ''})`) : `${target != null ? ` · ${n(av * target)} of ${n(target)} at the target` : ''}${measured ? ` · ${n(av * measured)} of ${n(measured)} measured` : ''}`;
-  q('.schedread').textContent = av === null ? '' : `${at === nowHere && st.hover < 0 ? 'Now ' : ''}${String(at).padStart(2, '0')}:00–${String(at + 1).padStart(2, '0')}:00 · ${av.toFixed(2)}${said}`;
+  st.prof.querySelector('.schedread').textContent = av === null ? '' : `${at === nowHere && st.hover < 0 ? 'Now ' : ''}${String(at).padStart(2, '0')}:00–${String(at + 1).padStart(2, '0')}:00 · ${av.toFixed(2)}${said}`;
 }
 
 // ----- the month calendar: a pop-up from a card, to pick a first and a last day -----
@@ -485,7 +497,7 @@ function onClick(st, e) {
   if ((act === 'addrule' || act === 'addevent') && v && !v.constant) {
     const r = act === 'addrule'
       ? { id: ruleId(), profile: v.profile, repeats: true, days: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], every: 1, from: 0, to: YEAR_DAYS - 1 }
-      : { id: ruleId(), profile: v.profile, repeats: false, dates: [] };
+      : { id: ruleId(), profile: v.profile, repeats: false, dates: [[st.dayIdx, st.dayIdx]] }; // (an event: on the day shown, to start)
     st.sel = r.id;
     change(st, act === 'addrule' ? `${st.label} calendar added` : `${st.label} event added`, (rs) => { const at = act === 'addevent' ? 0 : rs.rules.filter((x) => !x.repeats).length; rs.rules.splice(at, 0, r); });
     return;
@@ -494,6 +506,7 @@ function onClick(st, e) {
   if (act === 'dup' && v) {
     // the occupancy schedule copied with its schedules (a constant one: by the hour, every day alike), given to the zone
     const name = st.freeName(SCHEDULE_TYPES, `${st.name} copy`);
+    st.sel = null; remember(st, name);
     st.commit((tx) => {
       if (v.constant) {
         const day = st.freeName(['Schedule:Day:Hourly'], `${name} day`);
@@ -512,6 +525,7 @@ function onClick(st, e) {
   }
   if (act === 'new') {
     const name = st.freeName(SCHEDULE_TYPES, 'Occupancy'), vals = v?.values || new Array(24).fill(0);
+    st.sel = 'def'; remember(st, name);
     st.commit((tx) => {
       const day = st.freeName(['Schedule:Day:Hourly'], `${name} day`);
       Object.assign(tx.get('Schedule:Day:Hourly', day, true), { schedule_type_limits_name: limits, ...Object.fromEntries(vals.map((x, h) => [`hour_${h + 1}`, x])) });

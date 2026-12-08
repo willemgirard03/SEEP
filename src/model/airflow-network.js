@@ -150,7 +150,9 @@ export function networkElements(model, options = {}) {
     links.push(opening({ name: d.name, from: d.zone, to: d.partnerZone, vertices: d.vertices, openFactor: 1, control: d.partnerZone ? 'open' : 'closed', door: d, closedCoefficient: coefficient(o.doorLeakage50, o.flowExponent) }));
   }
   if (o.states) for (const l of links) if (l.type === 'opening' && l.name in o.states) l.control = o.states[l.name] ? 'open' : 'closed';
-  if (o.openFactors) for (const l of links) if (l.type === 'opening' && l.name in o.openFactors) l.openFactor = o.openFactors[l.name];
+  // (a window opened to nothing is closed: EnergyPlus takes an opening factor above 0 only, so it keeps
+  // the one it had, its control shut)
+  if (o.openFactors) for (const l of links) if (l.type === 'opening' && l.name in o.openFactors) { const k = o.openFactors[l.name]; if (k > 0) l.openFactor = k; else l.control = 'closed'; }
   addExhaust(model, links, o);
   return { zones: Object.keys(model.zones), links, doors, options: o };
 }
@@ -196,7 +198,9 @@ export function modelNetwork(model, o = NETWORK_DEFAULTS) {
     }
   }
   if (o.states) for (const l of links) if (l.type === 'opening' && l.name in o.states) l.control = o.states[l.name] ? 'open' : 'closed';
-  if (o.openFactors) for (const l of links) if (l.type === 'opening' && l.name in o.openFactors) l.openFactor = o.openFactors[l.name];
+  // (a window opened to nothing is closed: EnergyPlus takes an opening factor above 0 only, so it keeps
+  // the one it had, its control shut)
+  if (o.openFactors) for (const l of links) if (l.type === 'opening' && l.name in o.openFactors) { const k = o.openFactors[l.name]; if (k > 0) l.openFactor = k; else l.control = 'closed'; }
   addExhaust(model, links, o);
   const sc = Object.values(ep['AirflowNetwork:SimulationControl'] || {})[0];
   const axis = sc && sc.wind_pressure_coefficient_type !== 'Input'
@@ -228,7 +232,8 @@ const NETWORK_OUTPUTS = [
 //            Otherwise EnergyPlus's own control: fully open above the setpoint, shut below.
 //   runPeriod: [beginMonth, beginDay, endMonth, endDay] to shorten the run
 //   checkOutputs: true adds the solver's inputs (weather, zone temperatures) at the same frequency
-//   surfaceTemperatures: true adds every surface's inside temperature, hourly (for the grid solver)
+//   surfaceTemperatures: true adds every surface's inside temperature (for the grid solver) and its
+//            outside one (Colour by Surface temperature), at the same frequency
 //   skipSizing: true skips EnergyPlus's sizing runs when the ideal-loads equipment is switched off
 //               (ClimateStudio's free-running models): a week then runs in 18 s instead of 29 s
 export function toAirflowNetwork(model, options = {}) {
@@ -337,7 +342,7 @@ export function toAirflowNetwork(model, options = {}) {
   const frequency = o.reporting || 'Hourly';
   const outputs = { ...ep['Output:Variable'] };
   const zoneFine = frequency === 'Timestep' ? ['Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air CO2 Concentration'] : [];
-  for (const v of new Set([...NETWORK_OUTPUTS, ...(o.checkOutputs ? CHECK_OUTPUTS : []), ...(o.surfaceTemperatures ? ['Surface Inside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate'] : []), ...(o.systemLess ? ['Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration'] : []), ...zoneFine])) {
+  for (const v of new Set([...NETWORK_OUTPUTS, ...(o.checkOutputs ? CHECK_OUTPUTS : []), ...(o.surfaceTemperatures ? ['Surface Inside Face Temperature', 'Surface Outside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Mean Radiant Temperature'] : []), ...(o.systemLess ? ['Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration'] : []), ...zoneFine])) {
     outputs[`AFN check ${v}`] = { key_value: '*', variable_name: v, reporting_frequency: frequency };
   }
   ep['Output:Variable'] = outputs;

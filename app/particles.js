@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { Tracer, MAX_AGE, EXIT_TIME } from '../src/solver/tracer.js';
 import { co2Color } from './view3d.js';
-import { colourOf } from './ramps.js';
+import { colourOf, particleMask } from './ramps.js';
 
 const CAPACITY = 20000;
 const TARGET = 6000; // particles in view under the first conditions shown, at density x1
@@ -125,7 +125,7 @@ export class AirflowParticles {
         if (q.hist.length > HISTORY) q.hist.length = HISTORY;
       }
       // Fully visible until it leaves the building or times out in a still corner, then fading.
-      const alpha = q.out ? q.out.left / EXIT_TIME : Math.min(1, (MAX_AGE - q.age) / FADE);
+      let alpha = q.out ? q.out.left / EXIT_TIME : Math.min(1, (MAX_AGE - q.age) / FADE);
       // the value it carries, placed on the gradient's range (Layers: as the cuts')
       const val = this.colorBy === 'speed' ? Math.hypot(...q.v) : this.colorBy === 'co2' ? (this.co2At ? this.co2At(q.p, q.zone) : 400) : q.t;
       const G = this.gradient;
@@ -133,6 +133,7 @@ export class AirflowParticles {
       else if (this.colorBy === 'speed') speedColor(val, col);
       else if (this.colorBy === 'co2') co2Color(val, col);
       else temperatureColor(val, col);
+      alpha *= particleMask(this.band, this.colorBy, val); // a band picked on a legend (slices.js)
       if (n === 0) this.seen = [Infinity, -Infinity];
       if (val < this.seen[0]) this.seen[0] = val;
       if (val > this.seen[1]) this.seen[1] = val;

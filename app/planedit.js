@@ -34,6 +34,7 @@ import { askNumber, frameOf } from './sections.js';
 
 const SEL = '#2F6F68'; // the selection's colour and tint, as the 3D view's (view3d.js SELECTED)
 const NEAR_PX = 6; // a wall's or window's line this close is under the pointer (drawn thin)
+const DOUBLE_MS = 350; // a second click on a section line this soon after the first: a double click
 const STEP = 0.05;
 
 // api: { view, massing(), selected(), select(name), massingTarget(name), change(mutate, what), tools }
@@ -319,6 +320,7 @@ export class PlanEdit {
   // ---------- drawn over the plan: the hover, the selection, the grips ----------
   paint() {
     const ov = this.d.ov;
+    if (this.gone) return;
     if (!ov || !this.picks()) { if (ov) ov.innerHTML = ''; return; }
     let g = '';
     // of several selected, the one selected first drawn strong (the pop-up shows its settings), the rest light
@@ -737,7 +739,7 @@ export class PlanEdit {
     const S = this.api.view.sections;
     let g = '';
     for (const { p, a, b, look } of this.sectionsHere()) {
-      const on = S.selected === p, col = p.off ? 'var(--ink3)' : 'var(--glass)', w = on ? 2 : 1.3;
+      const on = S.selected === p, col = p.off ? 'var(--ink3)' : 'var(--glass)', w = on || this.secHover === p ? 2 : 1.3;
       g += line(a[0], a[1], b[0], b[1], { stroke: col, w, dash: '14 3 3 3' });
       for (const E of [a, b]) {
         const t = [E[0] + look[0] * 9, E[1] + look[1] * 9], tip = [E[0] + look[0] * 22, E[1] + look[1] * 22], side = [-look[1] * 6, look[0] * 6];
@@ -762,6 +764,22 @@ export class PlanEdit {
       if (segDist([x, y], s.a, s.b) < NEAR_PX) return s;
     }
     return null;
+  }
+  // the section line a click picks: its arrowheads always; its line unless people, lights or furniture
+  // are under the pointer (the hover shows those, so the click picks them)
+  sectionPick(e) {
+    const s = this.sectionAt(e);
+    if (!s || s.arrow) return s;
+    return (this.api.occupancyAll?.(this, e) || []).length ? null : s;
+  }
+  // a new section line's end at the pointer: with Shift, in 45° steps from the plan's right as its
+  // north turns it (view coordinates)
+  secPoint(e) {
+    const q = this.d.fromPx(...this.px(e)), a = this.secPlace?.a;
+    if (!e.shiftKey || !a) return q;
+    const o = this.d.fromPx(0, 0), r = this.d.fromPx(100, 0), base = Math.atan2(r[1] - o[1], r[0] - o[0]), step = Math.PI / 4;
+    const ang = base + Math.round((Math.atan2(q[1] - a[1], q[0] - a[0]) - base) / step) * step, len = Math.hypot(q[0] - a[0], q[1] - a[1]);
+    return [a[0] + Math.cos(ang) * len, a[1] + Math.sin(ang) * len];
   }
   gripAt(e) { if (!handlesOn()) return null; const [x, y] = this.px(e); return (this.grips || []).find((g) => Math.hypot(g.p[0] - x, g.p[1] - y) < 9) || null; }
   // the array's number or spacing under the pointer: { key, el } (or a window's width)
@@ -844,7 +862,7 @@ export class PlanEdit {
   move(e) {
     this.over = true;
     if (this.api.view.sections?.placing && !this.api.tools.tool) {
-      const q = this.d.fromPx(...this.px(e));
+      const q = this.secPoint(e);
       this.secPlace = { ...(this.secPlace || {}), at: q, px: this.px(e) };
       this.d.host.style.cursor = 'crosshair';
       this.paint();
@@ -898,13 +916,18 @@ export class PlanEdit {
     // a grip of people, furniture or lights being dragged: nothing under the pointer lit
     if (this.api.occDragging?.()) { if (this.hover) { this.hover = null; this.chain = null; this.paint(); } return; }
     this.lastE = e;
+    // a section line under the pointer (people, lights and furniture over it come first): lit, as a
+    // click picks it
+    const sh = !this.gripAt(e) && this.sectionPick(e);
+    if ((sh?.p || null) !== (this.secHover || null)) { this.secHover = sh?.p || null; this.paint(); }
+    if (sh) { this.d.host.style.cursor = 'pointer'; if (this.hover) { this.hover = null; this.chain = null; this.paint(); } return; }
     const g = this.gripAt(e), h = g ? null : this.pickAt(e);
     const fg = !g && this.figAt(e);
     if (fg) { this.d.host.style.cursor = 'ew-resize'; return; }
     this.d.host.style.cursor = g ? (g.end || g.corner || g.span !== undefined ? 'move' : Math.abs(g.dir[0]) > Math.abs(g.dir[1]) ? 'ew-resize' : 'ns-resize') : h ? 'pointer' : '';
     if ((h?.name || null) !== (this.hover?.name || null)) { this.hover = h; if (!this.chain?.includes(h?.name)) this.chain = null; this.paint(); }
   }
-  leave() { this.over = false; if (this.hover || this.chain) { this.hover = null; this.chain = null; this.paint(); } }
+  leave() { this.over = false; if (this.secHover) { this.secHover = null; this.paint(); } if (this.hover || this.chain) { this.hover = null; this.chain = null; this.paint(); } }
   down(e) {
     // people and lights: a paste being placed, or a grip of the one selected (import.js)
     if (this.api.occupancyDown?.(this, e)) return;
@@ -912,7 +935,7 @@ export class PlanEdit {
     // Clipping plane on: a section line drawn with two clicks
     const S = this.api.view.sections;
     if (S?.placing) {
-      const q = this.d.fromPx(...this.px(e));
+      const q = this.secPoint(e);
       if (!this.secPlace?.a) { this.secPlace = { a: q, at: q, px: this.px(e) }; this.paint(); return; }
       const a = this.secPlace.a;
       this.secPlace = null;
@@ -921,7 +944,7 @@ export class PlanEdit {
       this.paint();
       return;
     }
-    const sec = this.sectionAt(e);
+    const sec = this.sectionPick(e);
     if (sec) {
       this.drag = { sec: sec.p, arrow: sec.arrow, look: sec.look, pxm: sec.pxm, x0: e.clientX, y0: e.clientY, d: 0, moved: false };
       this.d.host.setPointerCapture?.(e.pointerId);
@@ -1035,8 +1058,16 @@ export class PlanEdit {
       }
       if (r.sec) {
         const S = this.api.view.sections;
-        if (!r.moved && r.arrow) { const before = S.state(); S.flip(r.sec); S.commit(before, 'clipping plane turned round'); }
-        else if (!r.moved) S.select(r.sec);
+        // clicked twice: its section view shown (made first where it has none); an arrowhead clicked once
+        // turns the plane round, once the second click has not come
+        const now = performance.now(), again = !r.moved && this.secClick?.p === r.sec && now - this.secClick.t < DOUBLE_MS;
+        clearTimeout(this.secClick?.timer);
+        this.secClick = null;
+        if (again) { S.select(r.sec); this.api.openPlane?.(r.sec); }
+        else if (!r.moved && r.arrow) {
+          const p = r.sec;
+          this.secClick = { p, t: now, timer: setTimeout(() => { this.secClick = null; const before = S.state(); S.flip(p); S.commit(before, 'clipping plane turned round'); this.paint(); }, DOUBLE_MS) };
+        } else if (!r.moved) { S.select(r.sec); this.secClick = { p: r.sec, t: now }; }
         else if (r.d) { const before = S.state(), f = frameOf(r.sec); r.sec.o.addScaledVector(f.n, r.d); S.changed(); S.commit(before, 'clipping plane moved'); }
         this.paint();
         return;
@@ -1070,7 +1101,9 @@ export class PlanEdit {
     this.chain = null;
     this.api.selectNames(names, e.shiftKey);
   }
-  dispose() { this.unregister?.(); removeEventListener('keydown', this.onKey, true); }
+  // (a plan shown as another view: the editor left, nothing more drawn by it, a turn still waiting
+  // dropped)
+  dispose() { this.gone = true; clearTimeout(this.secClick?.timer); this.unregister?.(); removeEventListener('keydown', this.onKey, true); }
 }
 
 // The edges of polygons (plan points) that no other of them shares: their outline as one. Each edge is

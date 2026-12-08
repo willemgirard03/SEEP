@@ -9,10 +9,10 @@ import { readEsoStream } from './eso.js';
 import { humidityRatioFromRH } from './weather.js';
 
 const WANTED = [
-  'Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air Relative Humidity',
+  'Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air Relative Humidity', 'Zone Mean Radiant Temperature',
   'Zone Ventilation Total Heat Loss Energy', 'Zone Ventilation Total Heat Gain Energy',
   'AFN Zone Ventilation Air Change Rate', 'AFN Surface Venting Window or Door Opening Factor',
-  'Surface Inside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration',
+  'Surface Inside Face Temperature', 'Surface Outside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration',
 ];
 export const keepZoneResults = (key, variable) => WANTED.includes(variable);
 
@@ -71,6 +71,7 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
       t,
       w: hourly(eso, 'Zone Air Humidity Ratio', name, hours),
       rh: hourly(eso, 'Zone Air Relative Humidity', name, hours),
+      mrt: hourly(eso, 'Zone Mean Radiant Temperature', name, hours), // (runs since 8 Dec 2026)
       co2: hourly(eso, 'Zone Air CO2 Concentration', name, hours),
       // system-less reruns: the area-rate tracer (1 = the zone receives exactly ASHRAE's Ra x area)
       tracer: hourly(eso, 'Zone Air Generic Air Contaminant Concentration', name, hours),
@@ -83,17 +84,19 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
   // And (reruns since 25 Nov 2026) each surface's convection to the air beside it: EnergyPlus's
   // "Surface Inside Face Convection Heat Gain Rate" (W), the surface's own gain, so heat into the air
   // is its negative; kept as heat into the air (surfaceHeat).
-  const windows = {}, surfaces = {}, surfaceHeat = {};
+  // And (reruns since 7 Dec 2026) each surface's outside face temperature, as surfacesOut.
+  const windows = {}, surfaces = {}, surfacesOut = {}, surfaceHeat = {};
   const intoAir = (f) => f.map((x) => (x === null ? null : -x));
   for (const key of eso.series.keys()) {
     const [name, variable] = key.split('|');
     if (variable === 'AFN Surface Venting Window or Door Opening Factor') { const f = hourly(eso, variable, name, hours); if (f) windows[name] = f; }
     if (variable === 'Surface Inside Face Temperature') { const f = hourly(eso, variable, name, hours); if (f) surfaces[name] = f; }
+    if (variable === 'Surface Outside Face Temperature') { const f = hourly(eso, variable, name, hours); if (f) surfacesOut[name] = f; }
     if (variable === 'Surface Inside Face Convection Heat Gain Rate') { const f = hourly(eso, variable, name, hours); if (f) surfaceHeat[name] = intoAir(f); }
   }
-  const out = { zones, windows, surfaces, surfaceHeat, hours, missing };
+  const out = { zones, windows, surfaces, surfacesOut, surfaceHeat, hours, missing };
   if (step < 60) {
-    const per = Math.round(60 / step), fz = {}, fw = {}, fs = {}, fq = {};
+    const per = Math.round(60 / step), fz = {}, fw = {}, fs = {}, fo = {}, fq = {};
     for (const name of Object.keys(zones)) {
       const t = stepped(eso, 'Zone Mean Air Temperature', name, hours, per);
       if (!t) continue;
@@ -104,6 +107,7 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
         t,
         w: stepped(eso, 'Zone Air Humidity Ratio', name, hours, per),
         rh: stepped(eso, 'Zone Air Relative Humidity', name, hours, per),
+        mrt: stepped(eso, 'Zone Mean Radiant Temperature', name, hours, per),
         co2: stepped(eso, 'Zone Air CO2 Concentration', name, hours, per),
         tracer: stepped(eso, 'Zone Air Generic Air Contaminant Concentration', name, hours, per),
         vent: loss || gain || ach ? t.map((_, i) => (loss?.[i] || 0) + (gain?.[i] || 0) + (ach?.[i] || 0) > 0) : null,
@@ -113,9 +117,10 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
       const [name, variable] = key.split('|');
       if (variable === 'AFN Surface Venting Window or Door Opening Factor') { const f = stepped(eso, variable, name, hours, per); if (f) fw[name] = f; }
       if (variable === 'Surface Inside Face Temperature') { const f = stepped(eso, variable, name, hours, per); if (f) fs[name] = f; }
+      if (variable === 'Surface Outside Face Temperature') { const f = stepped(eso, variable, name, hours, per); if (f) fo[name] = f; }
       if (variable === 'Surface Inside Face Convection Heat Gain Rate') { const f = stepped(eso, variable, name, hours, per); if (f) fq[name] = intoAir(f); }
     }
-    if (Object.keys(fz).length) out.fine = { per, hours, zones: fz, windows: fw, surfaces: fs, surfaceHeat: fq };
+    if (Object.keys(fz).length) out.fine = { per, hours, zones: fz, windows: fw, surfaces: fs, surfacesOut: fo, surfaceHeat: fq };
   }
   return out;
 }
@@ -133,6 +138,7 @@ export function mergeResults(year, part, start) {
       return [k, out];
     }));
     // A year without humidity ratio keeps relative humidity; where the part has a ratio, use it there.
+    if (p?.mrt && !z.mrt) zones[name].mrt = z.t.map((_, i) => (i >= start && i < start + p.mrt.length ? p.mrt[i - start] : null));
     if (p?.w && !z.w) zones[name].w = z.t.map((_, i) => (i >= start && i < start + p.w.length ? p.w[i - start] : null));
   }
   const lay = (from, into) => {
@@ -146,7 +152,7 @@ export function mergeResults(year, part, start) {
   };
   // a part's finer steps, from its start (they replace any earlier rerun's)
   const fine = part.fine ? { ...part.fine, start } : year.fine;
-  return { ...year, zones, windows: lay(part.windows, year.windows), surfaces: lay(part.surfaces, year.surfaces), surfaceHeat: lay(part.surfaceHeat, year.surfaceHeat), fine };
+  return { ...year, zones, windows: lay(part.windows, year.windows), surfaces: lay(part.surfaces, year.surfaces), surfacesOut: lay(part.surfacesOut, year.surfacesOut), surfaceHeat: lay(part.surfaceHeat, year.surfaceHeat), fine };
 }
 
 // ---------- the results at a moment ----------
@@ -192,6 +198,7 @@ export function zoneAtTime(results, zone, H, pressure = 101325) {
     t, w: w ?? (rh !== null ? humidityRatioFromRH(t, rh, pressure) : 0.008),
     vent: z.vent || f?.vent ? meanAt(results, z.vent, f?.vent, H) : null,
     co2: z.co2 || f?.co2 ? lerpAt(results, z.co2, f?.co2, H) : null,
+    mrt: z.mrt || f?.mrt ? lerpAt(results, z.mrt, f?.mrt, H) : null,
     tracer: z.tracer || f?.tracer ? lerpAt(results, z.tracer, f?.tracer, H) : null,
   };
 }
@@ -218,6 +225,12 @@ export function ventShare(results, zone, H, span = 0) {
 export function surfaceAtTime(results, name, H) {
   const N = String(name).toUpperCase();
   return lerpAt(results, results.surfaces?.[N], results.fine?.surfaces?.[N], H);
+}
+
+// A surface's outside face temperature at moment H (degC), or null if not reported (runs before 7 Dec 2026).
+export function surfaceOutAtTime(results, name, H) {
+  const N = String(name).toUpperCase();
+  return lerpAt(results, results.surfacesOut?.[N], results.fine?.surfacesOut?.[N], H);
 }
 
 // A surface's convection into the air beside it at moment H (W, EnergyPlus's), or null if not reported.

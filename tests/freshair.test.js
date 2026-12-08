@@ -50,3 +50,19 @@ test('system-less rerun: no ideal loads, both tracers, a control program, exhaus
   assert.ok(own['ZoneHVAC:IdealLoadsAirSystem']);
   assert.equal(own['Fan:ZoneExhaust'], undefined);
 });
+
+test('a window closed by hand is written closed, never with an opening factor of 0', { skip: existsSync(EM) ? false : 'no Emmenweid' }, async () => {
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { toAirflowNetwork } = await import('../src/model/airflow-network.js');
+  const model = importEpJSON(JSON.parse(readFileSync(EM, 'utf8')));
+  const name = Object.keys(model.windows)[0];
+  const ep = toAirflowNetwork(model, { runPeriod: [1, 13, 1, 19], openFactors: { [name]: 0 } });
+  const s = ep['AirflowNetwork:MultiZone:Surface'][`AFN Surface ${name}`];
+  assert.ok(s.window_door_opening_factor_or_crack_factor > 0);
+  assert.equal(s.ventilation_control_mode, 'NoVent');
+  for (const f of Object.values(ep['AirflowNetwork:MultiZone:Surface'])) assert.ok(f.window_door_opening_factor_or_crack_factor > 0);
+  // and no control program opens it
+  const lines = Object.values(ep['EnergyManagementSystem:Program'] || {}).flatMap((p) => p.lines.map((l) => l.program_line));
+  const act = Object.entries(ep['EnergyManagementSystem:Actuator'] || {}).find(([, a]) => a.actuated_component_unique_name === name)?.[0];
+  assert.ok(!act || !lines.some((l) => l.startsWith(`SET ${act} =`)));
+});

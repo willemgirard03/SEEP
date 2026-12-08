@@ -17,9 +17,10 @@ export const RAMPS = {
 };
 const COLOURS = Object.fromEntries(Object.entries(RAMPS).map(([k, r]) => [k, r.stops.map((c) => new THREE.Color(c))]));
 // each kind of data's own gradient, and range, until others are picked or typed
-export const DEFAULT_RAMP = { temperature: 'coolwarm', speed: 'heat', co2: 'traffic' };
-export const DEFAULT_RANGE = { temperature: [19, 23], speed: [0.01, 1], co2: [400, 1200] };
-export const UNITS = { temperature: '°C', speed: 'm/s', co2: 'ppm' };
+// (comfort: adaptive, K from the adaptive model's comfort temperature; pmv, Fanger's PMV; comfort.js)
+export const DEFAULT_RAMP = { temperature: 'coolwarm', speed: 'heat', co2: 'traffic', adaptive: 'coolwarm', pmv: 'coolwarm' };
+export const DEFAULT_RANGE = { temperature: [19, 23], speed: [0.01, 1], co2: [400, 1200], adaptive: [-5, 5], pmv: [-3, 3] };
+export const UNITS = { temperature: '°C', speed: 'm/s', co2: 'ppm', adaptive: 'K', pmv: '' };
 const SPEED_FLOOR = 0.005; // m/s: the slowest speed the log scale tells apart
 
 // The colour x of the way along gradient `name` (0 low, 1 high).
@@ -29,6 +30,8 @@ export function rampAt(name, x, out = new THREE.Color()) {
 }
 // How far along its range [lo, hi] a value of this kind of data falls (0 to 1).
 export function placeOf(field, v, lo, hi) {
+  // pressure: on a square-root scale either side of 0 (a few pascals still show beside tens)
+  if (field === 'pressure') { const r = (x) => Math.sign(x) * Math.sqrt(Math.abs(x)), a = r(lo), b = r(hi); return b > a ? (r(v) - a) / (b - a) : 0.5; }
   if (field === 'speed') {
     const a = Math.log(Math.max(lo, SPEED_FLOOR)), b = Math.log(Math.max(hi, lo * 1.01, SPEED_FLOOR * 1.01));
     return (Math.log(Math.max(v, SPEED_FLOOR)) - a) / (b - a || 1);
@@ -37,9 +40,37 @@ export function placeOf(field, v, lo, hi) {
 }
 // The value at a place along the range (the inverse of placeOf), for a legend's marks.
 export function valueAt(field, x, lo, hi) {
+  if (field === 'pressure') { const r = (q) => Math.sign(q) * Math.sqrt(Math.abs(q)), a = r(lo), b = r(hi), s = a + (b - a) * x; return Math.sign(s) * s * s; }
   if (field === 'speed') { const a = Math.log(Math.max(lo, SPEED_FLOOR)), b = Math.log(Math.max(hi, lo * 1.01, SPEED_FLOOR * 1.01)); return Math.exp(a + (b - a) * x); }
   return lo + (hi - lo) * x;
 }
+// A band of values picked by pointing at a legend's bar: [edge low, core low, core high, edge high], in
+// the data's own units. Around place x along the bar (0 to 1), w either side; its outer share f fades
+// (feathered) and the rest is whole. flip: the bar runs high to low. The places run on the bar's scale
+// (log for speed, square root for pressure), so a band is as wide on the bar whatever the scale.
+export function bandOf(field, x, w, f, lo, hi, flip = false) {
+  const at = (p) => valueAt(field, flip ? 1 - p : p, lo, hi);
+  const band = [x - w, x - w * (1 - f), x + w * (1 - f), x + w].map(at);
+  return flip ? band.reverse() : band;
+}
+// How much of value v the band takes: 1 in its core, falling to 0 at its edges.
+export function bandWeight(band, v) {
+  const [e0, c0, c1, e1] = band;
+  if (!(v >= e0 && v <= e1)) return 0;
+  if (v < c0) return (v - e0) / (c0 - e0 || 1);
+  if (v > c1) return (e1 - v) / (e1 - c1 || 1);
+  return 1;
+}
+
+// A particle's share of a band picked on a legend: none while a fill or surface bar is pointed at, its
+// weight in the band while particles of its field are, none for those of another field; all otherwise
+// (no band, or a category picked).
+export function particleMask(band, field, v) {
+  if (!band || band.on === 'cat') return 1;
+  if (band.on !== 'part' || field !== band.field) return 0;
+  return bandWeight(band.band, v);
+}
+
 // A range to suggest from the data's own lowest and highest: rounded outwards to a step that suits
 // the kind of data, never narrower than it can tell apart.
 export function niceRange(field, lo, hi) {

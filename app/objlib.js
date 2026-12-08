@@ -10,7 +10,7 @@
 // renamed, changed (every light or piece made from it follows: presets are linked), duplicated, or
 // deleted when it is one made here and nothing uses it. People (Seated, Standing) being drawn or last
 // clicked open their settings for the people drawn next (peopleSet(id), onPeopleSet(id, key, value):
-// activity, buffer (m), density (people per m2, null: the zone's)); those drawn keep their own.
+// activity, buffer (m), spacing (m, the least between them)); those drawn keep their own.
 //
 // new ObjLibrary(el, { lib(), people(), uses(id), state() -> { drawing: { cat, id } | null, selected:
 //   { cat, id } | null, many?: { n, byCat: { cat: { n, ids } }, same: { cat, id } | null } },
@@ -29,15 +29,32 @@
 // opens it again; folded or not, and each section's folding, are remembered in this browser.
 // key: name, w, d, h (m), watts, seats, sides, drop, height (m). An array's spacing is its own (its
 // pop-up and brackets), starting from the preset's.
+// Configurations (Populate, after Lights): a zone's people, furniture and lights saved under a name
+// (configs() -> { groups: [{ zone, tiles: [{ id, name, pic, fig, current, changed } | { id: 'new:zone', isNew }] }],
+// empty }: the selected zones' (one group each), else every zone's, grouped by zone). A tile clicked
+// opens it in its zone (onPick('config', id)); New saves the zone as it is, its name box ready to type.
+// The one clicked (or the selected zone's own, or its New: state().selected) opens below (configItem(id)):
+// its name (onConfigSet), whether the zone holds it as saved, Open (or Revert), Save over (onConfigSave:
+// made what the zone holds now), Save as new (onConfigNew(zone)) and Delete (onConfigDelete). A tile
+// right-clicked offers the same without opening it. Save all in view (onConfigSaveAll(name), viewZones():
+// how many it would save) saves every zone in the view that is not saved as it is, as new ones.
+// Templates (a fourth tab): space uses and assembly sets as rows to search (any words of a name or its
+// group), templates(cat) -> { items: [{ key, name, group }], current: [keys of the selected zones'],
+// n: zones selected }. A row clicked gives it to the zones selected (onPick); dragged onto a zone in a
+// plan or in 3D, to that zone (one of those selected: all of them) (dropAt, onDrop).
 
 import { seatsOf } from '../src/model/occupancy.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const mm = (m) => Math.round(m * 1000);
 const COL = { light: '#B8860B', furniture: '#4A4A4A', people: '#1FA39C', window: '#2F6F68', door: '#3A3A3A' };
-const TABS = { populate: [['people', 'People'], ['furniture', 'Furniture'], ['light', 'Lights']], openings: [['window', 'Windows'], ['door', 'Doors']], assemblies: [['asm-facade', 'Exterior walls'], ['asm-partition', 'Interior walls'], ['asm-roof', 'Roofs'], ['asm-intfloor', 'Interior floors'], ['asm-extfloor', 'Exposed floors'], ['asm-ground', 'Ground floors'], ['asm-glazing', 'Glazing']] };
+const TABS = { populate: [['people', 'People'], ['furniture', 'Furniture'], ['light', 'Lights'], ['config', 'Configurations']], openings: [['window', 'Windows'], ['door', 'Doors']], templates: [['space', 'Space uses'], ['zset', 'Assembly sets']], assemblies: [['asm-facade', 'Exterior walls'], ['asm-partition', 'Interior walls'], ['asm-roof', 'Roofs'], ['asm-intfloor', 'Interior floors'], ['asm-extfloor', 'Exposed floors'], ['asm-ground', 'Ground floors'], ['asm-glazing', 'Glazing']] };
 export const tabOf = (cat) => Object.keys(TABS).find((t) => TABS[t].some(([c]) => c === cat)) || 'populate';
 const isAsm = (cat) => String(cat).startsWith('asm-');
+const isTpl = (cat) => cat === 'space' || cat === 'zset';
+// a template row's words to search: its name and group, lower case
+const tplWords = (q) => `${q.name} ${q.group || ''}`.toLowerCase();
+const tplHit = (words, query) => String(query || '').toLowerCase().split(/\s+/).filter(Boolean).every((w) => words.includes(w));
 // its width: no narrower than two tiles, no wider than half the window
 const MIN_W = 190, maxW = () => Math.max(MIN_W, Math.min(640, Math.round(innerWidth / 2)));
 const SASHES = [['casement', 'Casement'], ['awning', 'Awning'], ['hopper', 'Hopper']];
@@ -126,7 +143,7 @@ export class ObjLibrary {
       // view its preview follows the pointer, over a thing it would replace that is lit; let go, it is
       // placed there (the command's first click) or replaces the thing
       const tile = e.target.closest('[data-ol-pick]');
-      if (tile && e.button === 0 && this.api.onDrop) {
+      if (tile && e.button === 0 && this.api.onDrop && tile.dataset.olCat !== 'config') {
         const x0 = e.clientX, y0 = e.clientY, cat = tile.dataset.olCat, id = tile.dataset.olPick;
         let ghost = null;
         const move = (ev) => {
@@ -159,6 +176,11 @@ export class ObjLibrary {
       const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); keep('nvv.objlib.split', String(this.botH)); };
       addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
     });
+    el.addEventListener('input', (e) => {
+      if (!e.target.matches('[data-ol-q]')) return;
+      this.tplQ = e.target.value;
+      this.tplFilter();
+    });
     el.addEventListener('click', (e) => {
       const t = e.target.closest('[data-ol-pick]');
       if (t && this.dragged) return;
@@ -170,11 +192,32 @@ export class ObjLibrary {
       const b = e.target.closest('[data-ol-act]');
       if (!b) return;
       const p = this.edited();
+      if (b.dataset.olAct === 'cfg-all') { this.allAsk = true; this.refresh(); this.el.querySelector('[data-cfg-allname]')?.select(); return; }
+      if (b.dataset.olAct === 'cfg-all-no') { this.allAsk = false; this.refresh(); return; }
+      if (b.dataset.olAct === 'cfg-all-go') { this.saveAll(); return; }
+      if (b.dataset.olAct === 'key-all') { this.api.onKeyAll?.(); return; }
+      if (p?.cat === 'config') {
+        const act = b.dataset.olAct;
+        if (act === 'save') { if (p.isNew) this.api.onConfigNew?.(p.zone, this.el.querySelector('.olbot input[data-ol="name"]')?.value.trim() || ''); else this.api.onConfigSave?.(p.id); }
+        if (act === 'new') this.api.onConfigNew?.(p.zone);
+        if (act === 'open') this.api.onPick('config', p.id);
+        if (act === 'key') this.api.onConfigKey?.(p.id);
+        if (act === 'del') this.api.onConfigDelete?.(p.id);
+        return;
+      }
       if (b.dataset.olAct === 'dup' && p) this.api.onDuplicate(p.id);
       if (b.dataset.olAct === 'save' && p) this.api.onSave?.(p.id);
       if (b.dataset.olAct === 'del' && p) this.api.onDelete(p.id);
       if (b.dataset.olAct === 'fold') this.setFolded(!this.folded);
     });
+    // a configuration's tile right-clicked: Open, Save over, Rename, Delete, without opening it first
+    el.addEventListener('contextmenu', (e) => {
+      const t = e.target.closest('[data-ol-cat="config"][data-ol-pick]');
+      if (!t || t.dataset.olPick.startsWith('new:')) return;
+      e.preventDefault();
+      this.configMenu(t.dataset.olPick, e.clientX, e.clientY);
+    });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-cfg-allname]')) { e.preventDefault(); this.saveAll(); } });
     // Esc in one of its fields leaves the field (what was typed kept), and does nothing else
     addEventListener('keydown', (e) => {
       const a = document.activeElement;
@@ -184,13 +227,14 @@ export class ObjLibrary {
     }, true);
     el.addEventListener('change', (e) => {
       const t = e.target, key = t.dataset.ol, p = this.edited();
+      if (t.matches('[data-cfg-allname]')) return;
       if (!key || !p) return;
       let v = t.value;
+      if (p.cat === 'config') { if (key === 'name' && v.trim() && !p.isNew) this.api.onConfigSet?.(p.id, 'name', v.trim()); else if (!p.isNew) this.refresh(); return; }
       if (p.cat === 'people') {
-        // the people drawn next: buffer in mm, density per 100 m2 (blank: the zone's)
+        // the people drawn next: buffer and spacing in mm
         const n = Number(String(v).replace(',', '.').trim());
-        if (key === 'buffer') { if (!Number.isFinite(n)) { this.refresh(); return; } v = Math.max(0, n / 1000); }
-        if (key === 'density') { if (String(v).trim() === '') v = null; else if (Number.isFinite(n) && n >= 0) v = n / 100; else { this.refresh(); return; } }
+        if (key === 'buffer' || key === 'spacing') { if (!Number.isFinite(n)) { this.refresh(); return; } v = key === 'buffer' ? Math.max(0, n / 1000) : Math.max(0.3, n / 1000); }
         this.api.onPeopleSet?.(p.id, key, v);
         return;
       }
@@ -208,6 +252,57 @@ export class ObjLibrary {
     });
   }
   show() { this.el.hidden = false; this.refresh(); }
+  // a configuration's own menu at the pointer
+  configMenu(id, x, y) {
+    document.querySelector('.olmenu')?.remove();
+    const q = this.api.configItem?.(id);
+    if (!q) return;
+    const m = document.createElement('div');
+    m.className = 'olmenu';
+    const item = (act, word, tip, on = true) => (on ? `<button type="button" data-cfg-menu="${act}" title="${esc(tip)}">${word}</button>` : '');
+    m.innerHTML = item('open', q.current && q.changed ? 'Revert' : 'Open', q.current && q.changed ? `Open it as it was saved: what ${q.zone} holds now is replaced` : `Open it in ${q.zone}: what the zone holds now is replaced`, !q.current || q.changed)
+      + item('save', `Save ${esc(q.zone)} over it`, `What ${q.zone} holds now saved as this configuration (what it held is replaced)`)
+      + item('key', `◆ Keyframe at ${esc(q.when || '')}`, `${q.zone} holds it from ${q.when} until its next keyframe (opened there now)`, !!this.api.onConfigKey && !q.keyNow)
+      + item('rename', 'Rename', 'Its name, below')
+      + item('del', 'Delete', 'Take this configuration out (what the zone holds now stays)');
+    document.body.appendChild(m);
+    Object.assign(m.style, { left: `${Math.min(x, innerWidth - m.offsetWidth - 4)}px`, top: `${Math.min(y, innerHeight - m.offsetHeight - 4)}px` });
+    const close = () => { m.remove(); removeEventListener('pointerdown', away, true); removeEventListener('keydown', esc1, true); };
+    const away = (e) => { if (!m.contains(e.target)) close(); };
+    const esc1 = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close(); } };
+    addEventListener('pointerdown', away, true); addEventListener('keydown', esc1, true);
+    m.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-cfg-menu]');
+      if (!b) return;
+      close();
+      const act = b.dataset.cfgMenu;
+      if (act === 'open') { this.focus = { cat: 'config', id: String(id) }; this.api.onPick('config', id); }
+      if (act === 'save') { this.focus = { cat: 'config', id: String(id) }; this.api.onConfigSave?.(id); }
+      if (act === 'rename') this.rename(id);
+      if (act === 'key') { this.focus = { cat: 'config', id: String(id) }; this.api.onConfigKey?.(id); }
+      if (act === 'del') this.api.onConfigDelete?.(id);
+    });
+  }
+  // a configuration opened below, its name box ready to type (New, Rename)
+  rename(id) {
+    this.focus = { cat: 'config', id: String(id) };
+    this.api.onConfigFocus?.(id);
+    this.refresh();
+    const i = this.el.querySelector('.olbot input[data-ol="name"]');
+    if (i) { i.focus(); i.select(); i.classList.add('olflash'); setTimeout(() => i.classList.remove('olflash'), 900); }
+  }
+  saveAll() {
+    const name = this.el.querySelector('[data-cfg-allname]')?.value.trim() || '';
+    this.allAsk = false;
+    this.api.onConfigSaveAll?.(name);
+  }
+  // the templates' rows shown that match the search (a group's name with none of its rows hidden too)
+  tplFilter() {
+    for (const r of this.el.querySelectorAll('.oltpl')) r.hidden = !tplHit(r.dataset.q, this.tplQ);
+    for (const g of this.el.querySelectorAll('.oltplgrp')) { let n = g.nextElementSibling, any = false; while (n && n.classList.contains('oltpl')) { if (!n.hidden) any = true; n = n.nextElementSibling; } g.hidden = !any; }
+    const none = this.el.querySelector('.oltplnone');
+    if (none) none.hidden = !!this.el.querySelector('.oltpl:not([hidden])');
+  }
   setTab(tab) { this.tab = TABS[tab] ? tab : 'populate'; this.keep('nvv.objlib.tab', this.tab); this.refresh(); this.api.onTab?.(this.tab); }
   hide() { this.el.hidden = true; }
   setFolded(folded) {
@@ -227,6 +322,7 @@ export class ObjLibrary {
       if (!w) continue;
       if (!TABS[this.tab].some(([c]) => c === w.cat)) continue; // only the tab's own
       if (w.cat === 'people') { if (w !== st.selected) { const q = this.api.peopleSet?.(w.id); if (q) return q; } continue; }
+      if (w.cat === 'config') { const q = this.api.configItem?.(w.id); if (q) return q; continue; }
       const p = lib.find((q) => q.id === w.id && q.cat === w.cat);
       if (p) return p;
     }
@@ -261,7 +357,7 @@ export class ObjLibrary {
       // (their activity is their zone's: its pop-up)
       const rows = [];
       rows.push(num('buffer', mm(q.buffer || 0), 'mm', 'Buffer: how far in from the boundary they are kept (beyond the 600 mm they keep from walls)', 50));
-      rows.push(`<label class="olrow"><span class="tipped" title="Density: people per 100 m² of the boundary drawn. Blank: the zone's own (its People density, or 5 without one)">Density</span><span><input class="popnum short" type="number" data-ol="density" value="${q.density == null ? '' : +(q.density * 100).toFixed(2)}" step="1" min="0" placeholder="zone's"> /100 m²</span></label>`);
+      rows.push(num('spacing', mm(q.spacing), 'mm', "Spacing: the least distance between two people's centres. As many as the zone's density gives are drawn, spread as evenly as the boundary allows", 50));
       rows.push('<span class="muted tipped" title="People already drawn keep their own settings: change them in their pop-up">For the people drawn next</span>');
       return `<div class="oledit"><b class="oleditname">${esc(q.name)} people</b>${rows.join('')}</div>`;
     };
@@ -291,7 +387,28 @@ export class ObjLibrary {
       rows.push(`<div class="poprow"><button type="button" class="pbtn" data-ol-act="dup" title="${mine(q) ? "A copy of this assembly, with materials of its own, given to the selection alone (others keep this one)" : 'A copy of this assembly, with materials of its own'}">Duplicate</button>${q.uses ? '' : '<button type="button" class="pbtn danger" data-ol-act="del" title="Take this assembly out of the model (nothing uses it)">Delete</button>'}</div>`);
       return `<div class="oledit"><b class="oleditname">${esc(q.name)}</b>${rows.join('')}</div>`;
     };
+    // a configuration: its name, its zone, and Save (what the zone holds now) and Delete
+    const configOf = (q) => {
+      const rows = [`<label class="olrow"><span>Name</span><input class="popname" data-ol="name" value="${esc(q.name)}"></label>`];
+      if (q.isNew) {
+        rows.push(`<span class="muted">${esc(q.zone)} as it is now · ${esc(q.fig)}</span>`);
+        rows.push(`<div class="poprow"><button type="button" class="pbtn" data-ol-act="save" title="What ${esc(q.zone)} holds now (its people, furniture and lights) saved under this name, to open again later">Save as new</button></div>`);
+        return `<div class="oledit"><b class="oleditname tipped" title="${esc(q.zone)} is not saved as a configuration yet">New configuration</b>${rows.join('')}</div>`;
+      }
+      rows.push(`<span class="muted">${esc(q.zone)} · ${esc(q.fig)}</span>`);
+      rows.push(q.current ? (q.changed ? `<span class="warn tipped" title="${esc(q.zone)} has changed since this was saved or opened: Save over keeps the changes in it, Save as new keeps them apart, Revert opens it as it was saved">Changes not saved</span>` : `<span class="muted">Open in ${esc(q.zone)}, as saved</span>`) : `<span class="muted">Not open in ${esc(q.zone)}</span>`);
+      const btn = (act, word, tip, cls = '') => `<button type="button" class="pbtn${cls}" data-ol-act="${act}" title="${esc(tip)}"${cls.includes('off') ? ' disabled' : ''}>${word}</button>`;
+      if (this.api.onConfigKey) {
+        const kb = q.keyNow ? btn('key', '◆ Keyframed', `${q.zone} is keyframed to it at ${q.when}`, ' off')
+          : q.changed ? btn('key', '◆ Keyframe', `${q.zone} keyframed at ${q.when} as it is now: its changes, not saved, kept with the keyframe (save them to open again elsewhere)`)
+          : btn('key', '◆ Keyframe', `${q.zone} holds it from ${q.when} until its next keyframe${q.current ? '' : ' (opened there now)'}`);
+        rows.push(`<div class="poprow">${kb}${q.keys?.length ? `<span class="muted tipped" title="${esc(`Its keyframes: ${q.keys.join(', ')}. The calendar, beside the date, moves them`)}">${q.keys.length} keyframe${q.keys.length === 1 ? '' : 's'}: ${esc(q.keys.slice(0, 3).join(', '))}${q.keys.length > 3 ? '…' : ''}</span>` : ''}</div>`);
+      }
+      rows.push(`<div class="poprow">${!q.current || q.changed ? btn('open', q.current ? 'Revert' : 'Open', q.current ? `Open it as it was saved: what ${q.zone} holds now is replaced` : `Open it in ${q.zone}: what the zone holds now is replaced (save that first to keep it)`) : ''}${!q.current || q.changed ? btn('save', 'Save over', `What ${q.zone} holds now saved as this configuration (what it held is replaced)`) : ''}${q.changed || !q.current ? btn('new', 'Save as new', `What ${q.zone} holds now saved as a new configuration (this one stays as it is)`) : ''}${btn('del', 'Delete', 'Take this configuration out (what the zone holds now stays)', ' danger')}</div>`);
+      return `<div class="oledit"><b class="oleditname">${esc(q.name)}</b>${rows.join('')}</div>`;
+    };
     const editOf = (q) => {
+      if (q.cat === 'config') return configOf(q);
       if (isAsm(q.cat)) return asmOf(q);
       if (q.cat === 'people') return peopleOf(q);
       if (q.cat === 'window' || q.cat === 'door') return openingOf(q);
@@ -316,17 +433,49 @@ export class ObjLibrary {
       return `<div class="oledit"><b class="oleditname">${esc(q.name)}</b>${rows.join('')}</div>`;
     };
     const lib = this.api.lib();
-    const secs = TABS[this.tab].map(([cat, word]) => {
+    // the configurations: a group of tiles for each zone (named over them where there are several)
+    const configSec = (word) => {
+      const c = this.api.configs?.();
+      if (!c) return '';
+      const shut = this.shut.has('config');
+      const one = (q) => (q.isNew
+        ? `<button type="button" class="oltile olnew${p?.cat === 'config' && p.id === q.id ? ' olsel' : ''}" data-ol-cat="config" data-ol-pick="${esc(q.id)}" title="New: what ${esc(q.zone)} holds now (its people, furniture and lights) saved as a configuration, to open again later"><svg viewBox="0 0 64 44" width="64" height="44" aria-hidden="true"></svg><span class="olname">New</span></button>`
+        : `<button type="button" class="oltile${p?.cat === 'config' && p.id === String(q.id) ? ' olsel' : ''}${q.current ? ' olcur' : ''}" data-ol-cat="config" data-ol-pick="${q.id}" title="${esc(q.name)}: ${esc(q.fig)}. ${q.current ? (q.changed ? `Open in ${esc(q.zone)}, changed since it was saved (Save, below, keeps the changes; click to open it as saved)` : `Open in ${esc(q.zone)}`) : `Click to open it in ${esc(q.zone)}: what the zone holds now is replaced (save that first to keep it)`}">${q.pic}<span class="olname">${esc(q.name)}${q.current && q.changed ? ' *' : ''}</span><span class="olfig">${esc(q.fig)}</span></button>`);
+      const n = this.api.viewZones?.() || 0;
+      const all = !this.api.viewZones ? '' : !n ? `<div class="poprow"><button type="button" class="pbtn" disabled title="Every zone in the active view (a plan's on its level; the 3D view's all) that holds people, furniture or lights is saved as it is">Save all in view</button></div>` : this.allAsk
+        ? `<div class="poprow olall"><input class="popname" data-cfg-allname placeholder="Name (empty: numbered)" title="Their name: the same for each zone's (a name already in a zone numbered on). Left empty: each its zone's next Configuration n"><button type="button" class="pbtn" data-ol-act="cfg-all-go" title="Save the ${n} zone${n === 1 ? '' : 's'}">Save ${n}</button><button type="button" class="pbtn" data-ol-act="cfg-all-no">Cancel</button></div>`
+        : `<div class="poprow"><button type="button" class="pbtn" data-ol-act="cfg-all" title="Every zone in the active view (a plan's on its level; the 3D view's all) that is not saved as it is, saved as a new configuration of its own, under one name: ${n} now">Save all in view (${n})</button></div>`;
+      const kn = this.api.viewKeyable?.() ?? null;
+      const keyAll = kn == null ? '' : `<div class="poprow"><button type="button" class="pbtn" data-ol-act="key-all"${kn ? '' : ' disabled'} title="${kn ? `Every zone in the active view that holds a configuration as saved, keyframed to it at this date and hour: ${kn} now` : 'Every zone in the active view is keyframed at this hour to what it holds, or is not saved as it is (save first)'}">◆ Keyframe all in view${kn ? ` (${kn})` : ''}</button></div>`;
+      const body = c.groups.length ? c.groups.map((g) => `${c.groups.length > 1 || !g.tiles.some((q) => q.isNew) ? `<div class="olgrp">${esc(g.zone)}</div>` : ''}<div class="oltiles">${g.tiles.map(one).join('')}</div>`).join('') : `<div class="muted olempty">${esc(c.empty || '')}</div>`;
+      return `<section class="olsec"><button type="button" class="olsechd" data-ol-sec="config" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} the configurations: each a zone's people, furniture and lights saved under a name. Right-click one for its menu">${shut ? '▸' : '▾'} ${word}</button>${shut ? '' : all + keyAll + body}</section>`;
+    };
+    // a template's rows, grouped (the library's sets by standard), the selected zones' own outlined
+    const tplSec = (cat, word) => {
+      const t = this.api.templates?.(cat);
+      if (!t) return '';
+      const shut = this.shut.has(cat), cur = new Set(t.current || []);
+      let body = '', grp = null;
+      for (const q of t.items) {
+        if (q.group !== grp) { grp = q.group; body += `<div class="olgrp oltplgrp">${esc(grp || '')}</div>`; }
+        const on = cur.has(q.key), tip = `${q.name}${q.group ? ` (${q.group})` : ''}${on ? `: ${t.n > 1 ? 'one of the selected zones has it' : 'the selected zone has it'}` : ''}. ${t.n ? `Click to give it to the ${t.n > 1 ? `${t.n} selected zones` : 'selected zone'}; or drag` : 'Drag'} it onto a zone, in a plan or in 3D (onto one of several selected: all of them)`;
+        body += `<button type="button" class="oltpl${on ? ' olsel' : ''}" data-ol-cat="${cat}" data-ol-pick="${esc(q.key)}" data-q="${esc(tplWords(q))}" title="${esc(tip)}">${esc(q.name)}</button>`;
+      }
+      return `<section class="olsec"><button type="button" class="olsechd" data-ol-sec="${cat}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} the ${word.toLowerCase()}">${shut ? '▸' : '▾'} ${word}</button>${shut ? '' : `<div class="oltpls">${body}</div>`}</section>`;
+    };
+    const secs = (this.tab === 'templates' ? `<input class="popname olq" data-ol-q value="${esc(this.tplQ || '')}" placeholder="Search space uses and sets" title="Type any words of a space use's or assembly set's name or group (as ASHRAE, NECB, office, climate zone 5) to find it">` : '') + TABS[this.tab].map(([cat, word]) => {
+      if (cat === 'config') return configSec(word);
+      if (isTpl(cat)) return tplSec(cat, word);
       const items = cat === 'people' ? this.api.people() : lib.filter((q) => q.cat === cat), shut = this.shut.has(cat);
       const tiles = items.map((q) => (cat === 'people' ? tile(cat, q, peopleIcon(q), q.note) : tile(cat, q, isAsm(cat) ? q.pic : cat === 'window' || cat === 'door' ? openingIcon(q) : icon(q), figures(q)))).join('');
       if (!items.length && isAsm(cat)) return '';
       return `<section class="olsec"><button type="button" class="olsechd" data-ol-sec="${cat}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} the ${word.toLowerCase()}">${shut ? '▸' : '▾'} ${word}</button>${shut ? '' : `<div class="oltiles">${tiles}</div>`}</section>`;
-    }).join('');
+    }).join('') + (this.tab === 'templates' ? '<div class="muted olempty oltplnone" hidden>None match</div>' : '');
     // each pane keeps its scroll across the redraw (the settings' only while the same preset is open)
     const top0 = this.el.querySelector('.oltop')?.scrollTop || 0, bot0 = p && p.id === this.botId ? this.el.querySelector('.olbot')?.scrollTop || 0 : 0;
     this.botId = p?.id ?? null;
     const tabBtn = (t, word, tip) => `<button type="button" class="oltab" data-ol-tab="${t}" aria-pressed="${this.tab === t}" title="${tip}">${word}</button>`;
-    const head = `<div class="olhd"><span class="oltabs">${tabBtn('populate', 'Populate', 'People, furniture and lights to draw in the plans: click a tile to draw it (Esc stops drawing, the library stays open). The preset being drawn, or the selection&#39;s, opens below the tiles to change; everything made from it follows.')}${tabBtn('openings', 'Openings', 'Window and door types to place in walls: click a tile, then a wall. The type being placed, or the selection&#39;s, opens below the tiles to change.')}${tabBtn('assemblies', 'Assemblies', 'The model&#39;s assemblies: walls, roofs, floors and glazing. Click one to open it below with its layers; with a surface selected, click one to give it to it; while drawing walls, click one to draw them of it.')}</span>${fold}</div>`;
+    const head = `<div class="olhd"><span class="oltabs">${tabBtn('populate', 'Populate', 'People, furniture and lights to draw in the plans: click a tile to draw it (Esc stops drawing, the library stays open). The preset being drawn, or the selection&#39;s, opens below the tiles to change; everything made from it follows.')}${tabBtn('openings', 'Openings', 'Window and door types to place in walls: click a tile, then a wall. The type being placed, or the selection&#39;s, opens below the tiles to change.')}${tabBtn('templates', 'Templates', 'Space uses (people, lights, equipment, their schedules and outdoor air) and assembly sets (an assembly for each class of surface) to give zones: search, then click one to give it to the selected zones, or drag it onto a zone in a plan or in 3D.')}${tabBtn('assemblies', 'Assemblies', 'The model&#39;s assemblies: walls, roofs, floors and glazing. Click one to open it below with its layers; with a surface selected, click one to give it to it; while drawing walls, click one to draw them of it.')}</span>${fold}</div>`;
     // many selected: their number and, for this tab's kinds, how many of each type
     let manyOf = '';
     if (many) {
@@ -339,5 +488,6 @@ export class ObjLibrary {
     this.el.querySelector('.oltop').scrollTop = top0;
     if (p) this.el.querySelector('.olbot').scrollTop = bot0;
     if (selNew) this.el.querySelector('.oltop .oltile.olsel')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (this.tab === 'templates') this.tplFilter();
   }
 }
