@@ -5,14 +5,15 @@
 // Where it departs from the shading tool, for this tool's views and data:
 //  - The view is in the model's axes, so the sky is turned to the model's north axis (Building,
 //    north_axis) - and the camera turns with it, so on screen the sky and compass stay still and the
-//    building turns under them, as in the shading tool. The knob is on the model's own north (its +y):
-//    dragged round, the building turns so that its north points at the pointer.
+//    building turns under them, as in the shading tool. Two arrows on the horizon are grips: the
+//    model's own north (its +y), dragged round, turns the building so its north points at the pointer
+//    under a still sky; true north's triangle, dragged, turns the sky round a still building.
 //  - The weather is hourly: the clock is the weather file's standard time, the sun stands at the
 //    middle of the hour picked, and a sun dragged on the dome sets the date and the hour ending.
 //  - The weather dots are coloured by whether the windows may open that hour: too cold, within the
 //    model's outdoor limits for natural ventilation, too hot, or too humid.
 //  - Lines are three.js lines sized to the model; the part behind the building shows faintly through
-//    it (a copy drawn without the depth test). Labels, the sun disc and the knob are an SVG over the
+//    it (a copy drawn without the depth test). Labels, the sun disc and the building's north arrow are an SVG over the
 //    view, in screen pixels, so they keep their size at every zoom.
 
 import * as THREE from 'three';
@@ -116,11 +117,16 @@ export class SkyDome {
 
   // R: the dome's radius (m); north: the model's north axis (°); doy and hour: the day picked and the
   // weather file's hour ending; weather: its hours, for the dots; limits: [lo, hi] °C outdoors.
-  // The sky turned to a north axis, and the camera with it: the sky stays still on screen and the
-  // building turns - unless the view cube has the building's north chosen: then the building stays
-  // still and the sky turns round it. The first north a model is shown with only sets the sky.
-  turnTo(north) {
-    if (this.turned !== null && this.turned !== undefined && north !== this.turned && this.view.cube?.northUp !== 'building') this.view.turnCamera(north - this.turned);
+  // The sky turned to a north axis, and the camera with it: the sky and its compass stay still on
+  // screen and the building turns under them (its north's arrow dragged, or the axis typed); the view cube turns with the building, its true north
+  // kept pointing at the compass's as it goes. The first north a model is shown with only sets the sky.
+  // hold 'building': the building held still and the sky turned round it instead (true north's arrow dragged).
+  turnTo(north, hold = null) {
+    if (this.turned !== null && this.turned !== undefined && north !== this.turned) {
+      if (hold !== 'building') this.view.turnCamera(north - this.turned);
+      const c = this.view.cube;
+      if (this.drag && c?.norths) c.setNorth(north, c.norths.building); // (the model's own, on release)
+    }
     this.turned = north;
     this.group.rotation.z = north * D2R;
   }
@@ -149,12 +155,12 @@ export class SkyDome {
     add('grid', lines(gr.rings.map((r) => r.pts), rule, 1));
     add('grid', lines(gr.meridians, rule, 0.8));
     add('compass', lines([ringPts(R)], ink3, 0.8));
-    // Compass ticks every 15° in from the horizon, and the north triangle.
+    // Compass ticks every 15° in from the horizon, and the north triangle beyond it.
     const ticks = [];
     for (let b = 0; b < 360; b += 15) ticks.push([compassPt(b, R), compassPt(b, R * (1 - (b % 90 === 0 ? 0.1 : b % 45 === 0 ? 0.06 : 0.035)))]);
     add('compass', lines(ticks, ink3, 0.9));
     const tri = new THREE.BufferGeometry();
-    tri.setAttribute('position', new THREE.Float32BufferAttribute([...compassPt(-2.6, R * 0.9), ...compassPt(2.6, R * 0.9), ...compassPt(0, R)], 3));
+    tri.setAttribute('position', new THREE.Float32BufferAttribute([...compassPt(-2.2, R * 1.04), ...compassPt(2.2, R * 1.04), ...compassPt(0, R * 1.11)], 3)); // (outside the ring, clear of the north knob)
     const north = new THREE.Mesh(tri, new THREE.MeshBasicMaterial({ color: ink, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
     north.userData.strength = 1;
     add('compass', north);
@@ -237,7 +243,7 @@ export class SkyDome {
       if (z) out.push(circle(z[0], z[1], 1.6, { fill: 'var(--ink3)' }), label(z[0] + 4, z[1] - 3, 'zenith', { size: 8, fill: 'var(--ink3)', anchor: 'start' }));
     }
     if (this.labels && on('compass')) {
-      for (const [b, t] of [[0, 'N 0°'], [90, 'E 90°'], [180, 'S 180°'], [270, 'W 270°']]) tag(compassPt(b, R * 1.14), t, { size: 10, fill: b ? 'var(--ink2)' : 'var(--ink)' });
+      for (const [b, t] of [[0, 'N 0°'], [90, 'E 90°'], [180, 'S 180°'], [270, 'W 270°']]) tag(compassPt(b, R * (b ? 1.14 : 1.2)), t, { size: 10, fill: b ? 'var(--ink2)' : 'var(--ink)' });
       for (const [b, t] of [[45, 'NE'], [135, 'SE'], [225, 'SW'], [315, 'NW']]) tag(compassPt(b, R * 1.1), t, { size: 8, fill: 'var(--ink3)' });
     }
     if (this.labels && on('hours')) for (const h of this.hours || []) if (h.tag && h.h % 2 === 0) tag(h.tag, `${h.h}h`, { size: 7.5, fill: 'var(--ink3)', bg: 0.75 });
@@ -258,48 +264,39 @@ export class SkyDome {
           out.push(line(q[0], q[1], o[0] - u[0] * 2, o[1] - u[1] * 2, { stroke: 'var(--sun)', w: 1.1 }), head(o[0], o[1], u[0], u[1], 'var(--sun)', 7, 3));
           out.push(circle(q[0], q[1], 11, { fill: 'var(--sun)', opacity: 0.18 }), circle(q[0], q[1], 7, { fill: 'var(--sun)', stroke: 'var(--panel)', 'stroke-width': 1.2 }));
           // Azimuth from due south, east negative, as sun charts give it.
-          if (this.sunLabels) out.push(`<g opacity="${this.sunLabelOpacity}">${label(q[0], q[1] - 14, `β ${sun.alt.toFixed(1)}° · az ${wrap180(sun.az - 180).toFixed(1)}°`, { size: 9, fill: 'var(--ink2)' })}</g>`);
+          if (this.sunLabels) out.push(`<g opacity="${this.sunLabelOpacity}">${label(q[0], q[1] - 14, `β ${sun.alt.toFixed(1)}° | az ${wrap180(sun.az - 180).toFixed(1)}°`, { size: 9, fill: 'var(--ink2)' })}</g>`);
           this.marks.sun = q; this.marks.ray = [q, o];
         }
       }
       out.push('</g>');
     }
-    // The building's own north (its +y): an arrow on the ground out to a knob on the horizon, which
-    // turns the building under the sky.
+    // The two norths as grips on the horizon: the building's own (its +y), an arrow just inside the ring,
+    // which turns the building under a still sky, and true north's triangle outside it (drawn with the
+    // compass), which turns the sky round a still building. The line out to the one dragged shows while
+    // it is dragged.
     if (this.shown && on('compass')) {
       const M = (p) => { const q = this.view.sections.screen(new THREE.Vector3(...p)); return [q.x, q.y]; };
-      const k = M([0, R, 0]), tip = M([0, R * 0.97, 0]), o = M([0, 0, 0]), from = M([0, R * 0.45, 0]);
-      const L = Math.hypot(tip[0] - o[0], tip[1] - o[1]) || 1, u = [(tip[0] - o[0]) / L, (tip[1] - o[1]) / L];
-      // the arrow only where the building does not stand in front of it
-      const seen = (y) => this.view.visibleAt?.(new THREE.Vector3(0, y, 0)) ?? true, N = 40, end = R * 0.97 - (6 / L) * R * 0.97;
-      let run = null;
-      for (let i = 0; i <= N; i++) {
-        const y = (end * i) / N, v = seen(y);
-        if (v && run === null) run = y;
-        if ((!v || i === N) && run !== null) {
-          const a = M([0, run, 0]), b = M([0, v ? y : (end * (i - 1)) / N, 0]);
-          out.push(line(a[0], a[1], b[0], b[1], { stroke: 'var(--glass)', w: 1.3 }));
-          run = null;
-        }
-      }
-      const tipSeen = seen(R * 0.97), knobSeen = seen(R);
-      if (tipSeen) out.push(head(tip[0], tip[1], u[0], u[1], 'var(--glass)', 8, 3.5));
-      if (knobSeen) {
-        out.push(circle(k[0], k[1], 6, { fill: 'var(--panel)', stroke: 'var(--glass)', 'stroke-width': 1.6 }), circle(k[0], k[1], 2.4, { fill: 'var(--glass)' }));
-        out.push(label(k[0], k[1] - 13, `north axis ${Math.round(this.drag?.north ?? s.north)}°`, { size: 9, edit: 'north' }));
-        this.marks.knob = k;
-      }
-      this.marks.arrow = [from, k];
+      const n = (this.drag?.north ?? s.north) * D2R, T = (r) => [-Math.sin(n) * r, Math.cos(n) * r, 0];
+      const o = M([0, 0, 0]), base = M([0, R * 0.9, 0]), tip = M([0, R * 0.985, 0]), tn = M(T(R * 1.075));
+      const L = Math.hypot(tip[0] - base[0], tip[1] - base[1]) || 1, u = [(tip[0] - base[0]) / L, (tip[1] - base[1]) / L];
+      const d = this.drag;
+      if (d?.moved && d.kind === 'north') out.push(line(o[0], o[1], tip[0] - u[0] * 10, tip[1] - u[1] * 10, { stroke: 'var(--glass)', w: 1.3 }));
+      if (d?.moved && d.kind === 'truenorth') { const e = M(T(R * 1.04)); out.push(line(o[0], o[1], e[0], e[1], { stroke: 'var(--ink)', w: 1.1 })); }
+      out.push(head(tip[0], tip[1], u[0], u[1], 'var(--glass)', 12, 5.5));
+      out.push(label(base[0] - u[0] * 8, base[1] - u[1] * 8 + 4, `north axis ${Math.round(this.drag?.north ?? s.north)}°`, { size: 9, edit: 'north' }));
+      this.marks.knob = [tip[0] - u[0] * 6, tip[1] - u[1] * 6];
+      this.marks.trueN = tn;
     }
     const html = out.join('');
     if (this.html !== html) this.svg.innerHTML = this.html = html; // only when it changed
   }
 
-  // What a press here would take: the sun, its ray, the north knob or its arrow.
+  // What a press here would take: the sun, its ray, or either north's arrow.
   handleAt(e) {
     if (!this.marks || !this.state) return null;
     const r = this.view.renderer.domElement.getBoundingClientRect(), m = [e.clientX - r.left, e.clientY - r.top], k = this.marks;
     if (k.knob && Math.hypot(m[0] - k.knob[0], m[1] - k.knob[1]) < 11) return { kind: 'north' };
+    if (k.trueN && Math.hypot(m[0] - k.trueN[0], m[1] - k.trueN[1]) < 11) return { kind: 'truenorth' };
     if (k.sun && Math.hypot(m[0] - k.sun[0], m[1] - k.sun[1]) < 16) return { kind: 'sun', off: [m[0] - k.sun[0], m[1] - k.sun[1]] };
     if (k.ray) {
       const [a, b] = k.ray, L = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -308,7 +305,6 @@ export class SkyDome {
         if (segDist(m, a, end) < 6) return { kind: 'sun', off: [m[0] - a[0], m[1] - a[1]] };
       }
     }
-    if (k.arrow && segDist(m, ...k.arrow) < 9 && !this.view.hitAt?.(e)) return { kind: 'north' };
     return null;
   }
 
@@ -344,9 +340,10 @@ export class SkyDome {
         ray.setFromCamera(new THREE.Vector2((m[0] / r.width) * 2 - 1, -(m[1] / r.height) * 2 + 1), this.view.camera);
         const g = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
         if (!g) return;
-        const step = e.shiftKey ? 15 : 1;
-        d.north = wrap360(Math.round((Math.atan2(g.x, g.y) * R2D + this.turned) / step) * step);
-        this.turnTo(d.north);
+        // (true north's: the sky turned so true north points at the pointer, the building held still)
+        const step = e.shiftKey ? 15 : 1, b = Math.atan2(g.x, g.y) * R2D;
+        d.north = wrap360(Math.round((d.kind === 'truenorth' ? -b : b + this.turned) / step) * step);
+        this.turnTo(d.north, d.kind === 'truenorth' ? 'building' : null);
         this.castShadows(d.north);
         this.view.render();
       }
@@ -357,8 +354,8 @@ export class SkyDome {
       this.drag = null;
       canvas.releasePointerCapture?.(e.pointerId);
       canvas.style.cursor = '';
-      if (!d.moved) { if (d.kind === 'north') this.typeNorth(e); return; }
-      if (d.kind === 'north' && d.north !== this.state.north) this.onNorth(d.north);
+      if (!d.moved) { if (d.kind !== 'sun') this.typeNorth(e); return; }
+      if (d.kind !== 'sun' && d.north !== this.state.north) this.onNorth(d.north);
       else this.update(this.state);
     };
     canvas.addEventListener('pointerup', end);

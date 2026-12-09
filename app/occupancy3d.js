@@ -27,6 +27,7 @@
 // new OccupancyView(view) ; .update(state, peopleOf(crowd), selected, ghost, lit) ; .dispose()
 
 import * as THREE from 'three';
+import { thermoCanvas, ANCHOR, BOX, FACE_H } from './thermo.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { fittings, LIGHT_TYPES, seatsOf } from '../src/model/occupancy.js';
 import { removes, frameOf } from './sections.js';
@@ -170,6 +171,7 @@ const nearDepth = (shader) => {
   shader.vertexShader = shader.vertexShader.replace(/\}\s*$/, `  gl_Position.z = gl_Position.z * ${NEAR_K.toFixed(2)} - ${(1 - NEAR_K).toFixed(2)} * gl_Position.w;\n}\n`);
 };
 
+const SIGN_AT = new THREE.Vector3();
 export class OccupancyView {
   constructor(view) {
     this.view = view;
@@ -219,6 +221,10 @@ export class OccupancyView {
     // each colour's own material and its second drawing, made as asked
     this.tintOf = null;
     this.feelOf = null; // key -> -1 (cold) to 1 (hot), 0 comfortable
+    // the sign over an uncomfortable person's head (thermo.js): key -> { kind: 'hot' or 'cold', level
+    // (0 to 1), hex } or null; a sprite material for each look, made as asked
+    this.iconOf = null;
+    this.iconMats = new Map();
     this.tints = new Map();
     this.timer = 0;
   }
@@ -462,7 +468,7 @@ export class OccupancyView {
   // name }); ghost: { crowds, lights } shown pale (a paste being placed), or null
   // lit: how lit each fitting is (occupancy.js lightsAt: 'l<id>.<k>' -> 0..1), or null: all lit
   update(state, figures, selected = null, ghost = null, lit = null) {
-    for (const c of [...this.group.children]) { this.group.remove(c); c.traverse((x) => { if (x.geometry && !shared.has(x.geometry)) x.geometry.dispose(); }); }
+    for (const c of [...this.group.children]) { this.group.remove(c); c.traverse((x) => { if (x.geometry && !x.isSprite && !shared.has(x.geometry)) x.geometry.dispose(); }); }
     this.objects = [];
     const o = this.view.origin || [0, 0, 0];
     const put = (g, figure = null, name = null, kind = 'people') => { this.group.add(g); g.updateMatrixWorld(true); this.objects.push({ g, box: new THREE.Box3().setFromObject(g), figure, name, kind }); };
@@ -477,6 +483,7 @@ export class OccupancyView {
         f.yaw = p.yaw; f.phase = p.phase;
         this.pose(f, null);
         put(f.g, f, lookOf === ghostLook ? null : p.name);
+        if (!look) this.icon(f); // (after its box is taken: the sign is not part of it)
       }
       this.mat = this.mats.lights;
       for (const L of st.lights) { const look = lookOf(`light:${L.id}`); fittings(L).forEach(([x, y], k) => put(this.fitting(L, x, y, look, st === state ? lit?.get(`l${L.id}.${k}`) ?? null : null), null, st === state ? `light:${L.id}` : null, 'lights')); }
@@ -509,7 +516,7 @@ export class OccupancyView {
         let shown = true;
         for (let o = h.object; o && o !== ob.g; o = o.parent) if (!o.visible) { shown = false; break; }
         if (!shown || (this.layers.cutPlans ? v.sections.removed(h.point) : v.sections.planes.some((p) => !p.off && Math.abs(frameOf(p).n.z) <= 0.7 && removes(p, h.point)))) continue;
-        best = { name: ob.name, distance: h.distance };
+        best = { name: ob.name, distance: h.distance, key: ob.figure?.key ?? null };
         break;
       }
     }
@@ -517,15 +524,80 @@ export class OccupancyView {
   }
   // The places (keys) of the people shown: not those a clipping plane takes away whole.
   shownKeys() { this.clip(); return new Set(this.objects.filter((ob) => ob.figure && ob.g.visible).map((ob) => ob.figure.key)); }
-  // The outline of all that is drawn of one (its name): each piece's box, as segment ends (view coordinates).
-  edgesOf(name) {
-    const pos = [];
-    for (const ob of this.objects) {
-      if (ob.name !== name) continue;
-      const { min: a, max: b } = ob.box, c = (k) => [k & 1 ? b.x : a.x, k & 2 ? b.y : a.y, k & 4 ? b.z : a.z];
+  // The outline of all that is drawn of one (its name): one box about all its pieces shown (a crowd or
+  // an array as a whole), and the person pointed at (key) in a box of their own, as segment ends (view
+  // coordinates).
+  edgesOf(name, key = null, alone = false) { // (alone: the person's box only, not their array's)
+    const box = new THREE.Box3(), pos = [];
+    const edges = ({ min: a, max: b }) => {
+      const c = (k) => [k & 1 ? b.x : a.x, k & 2 ? b.y : a.y, k & 4 ? b.z : a.z];
       for (const [i, j] of [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]) pos.push(...c(i), ...c(j));
+    };
+    for (const ob of this.objects) if (ob.name === name && ob.g.visible) box.union(ob.box);
+    if (box.isEmpty()) return pos;
+    if (!alone) edges(box);
+    const one = key != null && this.objects.find((ob) => ob.name === name && ob.figure?.key === key);
+    if (one) { // (their body as it stands now, not their chair)
+      one.g.updateMatrixWorld(true);
+      const b = new THREE.Box3();
+      for (const m of one.figure.body) b.expandByObject(m);
+      if (!b.isEmpty()) edges(b.expandByScalar(0.04));
     }
     return pos;
+  }
+
+  // The sign over a figure's head as it is now (iconOf: a face in five steps and a thermometer), the face
+  // centred over the head, facing the camera, signSize() metres tall (the face), so it grows as the
+  // view comes nearer; hidden behind walls as the figure is, and with it (signShown).
+  icon(f) {
+    const ic = this.iconOf?.(f.key) ?? null, key = ic ? `${ic.kind}|${Math.round(ic.level * 24)}|${ic.hex}` : '';
+    if (key === (f.iconKey || '')) return;
+    f.iconKey = key;
+    if (f.icon) { f.g.remove(f.icon); f.icon = null; }
+    if (!ic) return;
+    // Two drawings, as the people have (firstPass, secondPass): the first only marks the stencil where the
+    // sign is seen at its own depth (not behind a wall or the poche); the second draws it there, depth
+    // tested in the nearest range (nearDepth) with the people, furniture and lights drawn over the cuts,
+    // so it hides behind those in front of it and never behind those beyond it.
+    let m = this.iconMats.get(key);
+    if (!m) {
+      const tex = new THREE.CanvasTexture(thermoCanvas(ic.kind, Math.round(ic.level * 24) / 24, ic.hex));
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      const mark = new THREE.SpriteMaterial({ map: tex, alphaTest: 0.05, transparent: true, depthTest: true, depthWrite: false, colorWrite: false,
+        stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
+      const draw = new THREE.SpriteMaterial({ map: tex, alphaTest: 0.05, transparent: true, depthTest: true, depthWrite: true,
+        stencilWrite: true, stencilRef: 1, stencilFunc: THREE.EqualStencilFunc, stencilZPass: THREE.KeepStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp });
+      draw.onBeforeCompile = nearDepth; draw.customProgramCacheKey = () => 'signnear';
+      // (not drawn over the cuts: the first drawn as any other, as the people are then)
+      mark.colorWrite = !this.layers.onTop; draw.visible = this.layers.onTop;
+      m = [mark, draw];
+      this.iconMats.set(key, m);
+    }
+    const sp = new THREE.Sprite(m[0]), near = new THREE.Sprite(m[1]);
+    sp.center.set(ANCHOR[0], 1 - ANCHOR[1]); // (the bottom of its face on the point just over the head)
+    near.center.copy(sp.center);
+    sp.position.set(0, 0, f.uz + 0.69 + 0.12);
+    sp.onBeforeRender = () => {
+      const h = ((this.signSize?.() ?? 0.4) * BOX[1]) / FACE_H;
+      if (Math.abs(sp.scale.y - h) > 1e-6) { sp.scale.set((h * BOX[0]) / BOX[1], h, 1); sp.updateMatrixWorld(); }
+    };
+    sp.renderOrder = 3; near.renderOrder = 4; // (after the cuts' fills; with the people drawn over them)
+    sp.add(near);
+    near.raycast = () => {};
+    near.userData.noSection = true;
+    sp.raycast = () => {}; // (picked by the figure, not its sign)
+    sp.userData.noSection = true; // (not cut itself: shown while the head under it is, signShown)
+    f.icon = sp;
+    f.g.add(sp);
+    sp.visible = this.signShown(sp);
+  }
+  // A sign shows while the head under it does: not where its figure is hidden, nor past a clipping plane
+  // that cuts the figure (a section; a plan cut only where they are set to be cut by it).
+  signShown(sp) {
+    if (!sp.parent?.visible) return false;
+    const v = this.view, at = sp.getWorldPosition(SIGN_AT);
+    return !(this.layers.cutPlans ? v.sections?.removed?.(at) : (v.sections?.planes || []).some((p) => !p.off && Math.abs(frameOf(p).n.z) <= 0.7 && removes(p, at)));
   }
 
   // A colour's material for people (and its second drawing), patched as the others are.
@@ -548,6 +620,7 @@ export class OccupancyView {
       const f = ob.figure;
       if (!f || f.look) continue;
       f.feel = this.feelOf?.(f.key) ?? 0;
+      this.icon(f);
       const hex = this.tintOf?.(f.key) ?? null, m = hex ? this.tinted(hex) : this.mats.people.white;
       if (m === f.bodyMat) continue;
       f.bodyMat = m;
@@ -589,6 +662,7 @@ export class OccupancyView {
         if (all) { gone = true; break; }
       }
       ob.g.visible = !gone;
+      if (ob.figure?.icon) ob.figure.icon.visible = this.signShown(ob.figure.icon);
     }
     this.cut(planes);
   }
@@ -694,6 +768,7 @@ export class OccupancyView {
     const top = this.layers.onTop;
     for (const t of this.twin.values()) t.visible = top; // (the second drawings: over the cuts' fills)
     for (const m of this.capMats.values()) for (const k of ['fill2', 'edge2']) m[k].visible = top;
+    for (const [mark, draw] of this.iconMats.values()) { mark.colorWrite = !top; draw.visible = top; } // (the signs as their people)
     this.fadeMats();
     this.capKey = '';
     this.clip();

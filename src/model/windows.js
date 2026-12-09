@@ -240,7 +240,7 @@ export function unitOf(L, ref, i) { const b = ref.broken && ref.broken[i]; retur
 
 /* ---------- breaking a window from its array, and binding it back ----------
    Broken, window i takes a copy of the array's unit type as its own, named
-   "<unit> · window 3", so its edits are its own. It keeps its place in the
+   "<unit> | window 3", so its edits are its own. It keeps its place in the
    array: the layout and the wall still follow the array. Bound back, it either
    drops its own unit (revert) or gives it to the array (apply) - and then the
    other broken windows can take the array's new unit too, or stay as they are.
@@ -249,7 +249,7 @@ export function unitOf(L, ref, i) { const b = ref.broken && ref.broken[i]; retur
 export function breakUnit(L, ref, i) {
   if (ref.broken && ref.broken[i]) return false;
   const u = L.units[L.systems[ref.sys].unit];
-  const id = duplicateEntry(L, 'units', u.id, nextName(L, 'units', (u.name || 'Window') + ' · window ' + (i + 1)));
+  const id = duplicateEntry(L, 'units', u.id, nextName(L, 'units', (u.name || 'Window') + ' | window ' + (i + 1)));
   L.units[id].auto = true;
   ref.broken = Object.assign(ref.broken || {}, { [i]: { unit: id, offU: 0 } });
   return true;

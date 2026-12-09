@@ -175,4 +175,6 @@ export function installDevHooks(app) {
     undo: async () => { app.undo(); return after(300); },
     redo: async () => { app.redo(); return after(300); },
   };
+  // ?demo: the storyboard's beats played with a drawn cursor (demo.js)
+  if (/[?&]demo(=|&|$)/.test(location.search)) import('./demo.js').then((m) => m.startDemo(window.__seep));
 }

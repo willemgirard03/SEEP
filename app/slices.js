@@ -361,19 +361,15 @@ export class FieldSlices {
     const parts = { temperature: `${T.toFixed(1)} °C`, speed: `${Math.hypot(...vel).toFixed(2)} m/s`, co2: `${Math.round(C)} ppm` };
     const first = plane.air.field || 'temperature';
     if ((first === 'adaptive' || first === 'pmv') && s.comfortNote) { const c = s.comfortNote(first, x, y, z, !!cells); if (c) { const rest = { ...parts }; for (const k of Object.keys(parts)) delete parts[k]; Object.assign(parts, { [first]: c }, rest); } }
-    let html = `<b>${parts[first]}</b>${Object.entries(parts).filter(([k]) => k !== first).map(([, t]) => ` · ${t}`).join('')}`;
-    html += `<br><span class="probezone">${cells ? 'This cell' : 'At this point, between cell centres'}${plane.air.arrows || cells ? ` · velocity ${vel.map((a) => a.toFixed(2)).join(', ')} m/s (x, y, z)` : ''}</span>`;
-    // the zone the point is in: its air on average, and what is known of it
+    let html = `<b>${parts[first]}</b>${Object.entries(parts).filter(([k]) => k !== first).map(([, t]) => ` | ${t}`).join('')}`;
+    // (the point is the pointer's, so no words for it; the velocity where arrows or cells show it)
+    if (plane.air.arrows || cells) html += `<br><span class="probezone">velocity ${vel.map((a) => a.toFixed(2)).join(', ')} m/s (x, y, z)</span>`;
+    // the zone the point is in: its air on average. (Not EnergyPlus's zone values beside it: the room
+    // air holds each zone's mean to them, METHODS.md, so they agree once it has settled.)
     const zi = s.zoneAt?.(x, y, z) ?? -1, zm = zi >= 0 && s.zoneMean(zi);
     if (zm) {
       const avg = { temperature: Number.isFinite(zm.temperature) ? `${zm.temperature.toFixed(1)} °C` : null, speed: `${zm.speed.toFixed(2)} m/s`, co2: zm.co2 !== null ? `${Math.round(zm.co2)} ppm` : null };
-      html += `<br><span class="probezone">${esc(zm.name)} average: ${[first, ...Object.keys(avg).filter((k) => k !== first)].map((k) => avg[k]).filter(Boolean).join(' · ')}</span>`;
-      const k = s.zoneKnown?.(zm.name);
-      if (k) {
-        const src = k.fromResults ? 'EnergyPlus' : 'Indoor setting';
-        const co2 = k.co2Results !== null ? ` · ${Math.round(k.co2Results)} ppm` : k.co2Tool !== null ? ` · CO₂ by the tool's balance ${Math.round(k.co2Tool)} ppm` : '';
-        if (k.t !== null) html += `<br><span class="probezone">${src}: ${k.t.toFixed(1)} °C${co2}</span>`;
-      }
+      html += `<br><span class="probezone">${esc(zm.name)} average: ${[first, ...Object.keys(avg).filter((k) => k !== first)].map((k) => avg[k]).filter(Boolean).join(' | ')}</span>`;
     }
     return html;
   }

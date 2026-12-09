@@ -69,10 +69,10 @@ export function addPrototype(tx, s, freeName) {
 }
 
 // A day profile of a library schedule in the model (a template), its name returned: "<building>
-// <schedule> · <shape>"; one of that name with the same hours already there is used.
+// <schedule> | <shape>"; one of that name with the same hours already there is used.
 const same = (o, v) => v.every((x, h) => Number(o?.[`hour_${h + 1}`]) === x);
 function dayProfile(tx, s, i, freeName) {
-  const ep = tx.epjson, v = s.profiles[i], base = `${s.modelName || `${s.building} ${s.name}`} · ${shapeOf(v)}`;
+  const ep = tx.epjson, v = s.profiles[i], base = `${s.modelName || `${s.building} ${s.name}`} | ${shapeOf(v)}`;
   for (let k = 1; k < 50; k++) {
     const n = k === 1 ? base : `${base} ${k}`, o = ep['Schedule:Day:Hourly']?.[n];
     if (!o) break;
@@ -86,19 +86,19 @@ function dayProfile(tx, s, i, freeName) {
 export const addPrototypeProfile = (tx, s, i, freeName) => dayProfile(tx, s, i, freeName);
 
 // The library's day profiles of a kind, for a calendar's Profile list, grouped by set and building:
-// [{ group, items: [{ key ("set|building|schedule|index"), label ("<schedule> · <shape>, <days>") }] }].
+// [{ group, items: [{ key ("set|building|schedule|index"), label ("<schedule> | <shape>, <days>") }] }].
 // A profile two schedules of a building share is offered once; one used only on holidays is left out.
 export function prototypeProfiles(kind) {
   const groups = new Map();
   for (const s of prototypeSchedules(kind)) {
-    const g = `${SETS[s.set][0]} · ${s.building}`;
+    const g = `${SETS[s.set][0]} | ${s.building}`;
     if (!groups.has(g)) groups.set(g, { group: g, items: [], seen: new Set() });
     const G = groups.get(g);
     s.profiles.forEach((v, i) => {
       const ks = WEEKDAYS.filter((k) => s.periods.some((p) => p.days[k] === i));
       if (!ks.length || G.seen.has(v.join())) return;
       G.seen.add(v.join());
-      G.items.push({ key: `${s.set}|${s.building}|${s.name}|${i}`, label: `${s.name} · ${shapeOf(v)} (${dayWord(ks)})` });
+      G.items.push({ key: `${s.set}|${s.building}|${s.name}|${i}`, label: `${s.name} | ${shapeOf(v)} (${dayWord(ks)})` });
     });
   }
   return [...groups.values()].filter((G) => G.items.length).map(({ group, items }) => ({ group, items }));

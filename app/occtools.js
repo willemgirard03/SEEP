@@ -398,7 +398,7 @@ export const OccTools = {
     const col = r.overlaps ? COL : furn ? FCOL : LCOL, shown = r.pts.slice(0, 800);
     const g = this.parentLit(r.zoneLoops) + `<g opacity="0.6">${shown.map((q) => this.pieceAt(q, r.spec, col, r.u)).join('')}</g>`;
     const name = (r.spec?.name || (furn ? 'piece' : 'light')).toLowerCase(), n = r.pts.length;
-    return { g, word: `${n} ${n === 1 ? name : name.endsWith('s') ? name : `${name}s`}${r.zone ? ` in ${r.zone}` : ''}${r.seats ? ` · ${r.seats}` : ''}${r.overlaps ? ': overlaps another array' : ''}` };
+    return { g, word: `${n} ${n === 1 ? name : name.endsWith('s') ? name : `${name}s`}${r.zone ? ` in ${r.zone}` : ''}${r.seats ? ` | ${r.seats}` : ''}${r.overlaps ? ': overlaps another array' : ''}` };
   },
   // a parent zone's floor outline (the tools' axes), lit while what belongs to it is drawn
   parentLit(loops) {
@@ -546,7 +546,7 @@ export const OccTools = {
       const sh = this.dragShape(e);
       if (!sh) return { what: '', mutate: null, draw: () => '' };
       const P = outline(sh).map((q) => this.P(q)), f = sh.hw > 0.15 && sh.hh > 0.15 ? this.fillOf(this.fillSpec(sh), this.sketch.level) : { g: '', word: '' };
-      return { what: '', mutate: null, draw: () => f.g + pl(P, true, `stroke="${COL}" stroke-width="1.6" stroke-dasharray="6 4"`) + label((P[0][0] + P[Math.floor(P.length / 2)][0]) / 2, (P[0][1] + P[Math.floor(P.length / 2)][1]) / 2, `${(2 * sh.hw).toFixed(1)} × ${(2 * sh.hh).toFixed(1)} m${f.word ? ` · ${f.word}` : ''}`, { size: 10, fill: COL, bg: 0.9 }) };
+      return { what: '', mutate: null, draw: () => f.g + pl(P, true, `stroke="${COL}" stroke-width="1.6" stroke-dasharray="6 4"`) + label((P[0][0] + P[Math.floor(P.length / 2)][0]) / 2, (P[0][1] + P[Math.floor(P.length / 2)][1]) / 2, `${(2 * sh.hw).toFixed(1)} × ${(2 * sh.hh).toFixed(1)} m${f.word ? ` | ${f.word}` : ''}`, { size: 10, fill: COL, bg: 0.9 }) };
     }
     if ((mode.shape === 'rect' || mode.shape === 'ellipse') && this.ctx && e) {
       const k = this.crowdClick?.level === this.ctx.level?.() ? this.crowdClick : null, sn = this.boundSnap(e, k?.pts.at(-1) ?? null), mark = sn.kind ? this.snapMark(this.P(sn.p), sn.kind === 'angle' ? 'align' : sn.kind) : '';
@@ -555,7 +555,7 @@ export const OccTools = {
         if (!sh) { const a = this.P(k.pts[0]), b = this.P(sn.p); return { what: '', mutate: null, draw: () => pl([a, b], false, `stroke="${COL}" stroke-width="1.6" stroke-dasharray="6 4"`) + dots + mark + note(`${Math.hypot(sn.p[0] - k.pts[0][0], sn.p[1] - k.pts[0][1]).toFixed(2)} m: click the next corner (the first side)`) }; }
         const P = outline(sh).map((q) => this.P(q)), f = sh.hw > 0.15 && sh.hh > 0.15 ? this.fillOf({ shape: sh }, k.level) : { g: '', word: '' };
         const next = mode.three ? 'click the far side' : mode.centre ? 'click the corner' : 'click the opposite corner';
-        return { what: '', mutate: null, draw: () => f.g + pl(P, true, `stroke="${COL}" stroke-width="1.6" stroke-dasharray="6 4"`) + dots + mark + note(`${(2 * sh.hw).toFixed(1)} × ${(2 * sh.hh).toFixed(1)} m${f.word ? ` · ${f.word}` : ''}: ${next}`) };
+        return { what: '', mutate: null, draw: () => f.g + pl(P, true, `stroke="${COL}" stroke-width="1.6" stroke-dasharray="6 4"`) + dots + mark + note(`${(2 * sh.hw).toFixed(1)} × ${(2 * sh.hh).toFixed(1)} m${f.word ? ` | ${f.word}` : ''}: ${next}`) };
       }
       if (!this.sketch) {
         const first = mode.three ? (mode.centre ? 'click the middle, then the middle of a side, then the far side' : 'click a corner, the next corner, then the far side') : mode.centre ? 'click the middle, then a corner' : 'click a corner, then the opposite corner (or press and drag)';

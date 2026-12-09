@@ -636,6 +636,7 @@ export class View3D {
     this.drawPaths();
     this.group.add(this.front, this.back, this.glass, this.doorMesh, this.openDoorMesh, this.openDoorPick, this.shading, this.edges, this.problemLayer());
     this.shadowSkins();
+    this.drawReveals();
     this.setFloating(this.floatZones);
     if (keep) {
       if (this.othersNames?.length) this.markOthers(this.othersNames.filter((n) => this.find(n))); // the rest of a selection, drawn again
@@ -860,6 +861,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     const L = this.shadowLight, on = !!dir && !!this.front;
     L.visible = on;
     if (this.skin) this.skin.visible = this.ground.visible = on;
+    if (this.revealSkin) this.revealSkin.visible = on;
     if (on) {
       const b = bounds(this.surfaces.flatMap((s) => s.vertices)), span = Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
       const reach = span * 3, c = new THREE.Vector3(0, 0, (b.max[2] - b.min[2]) / 2);
@@ -1001,6 +1003,47 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     return depth === 'exterior' ? b - 0.02 : depth === 'interior' ? a + 0.02 : (a + b) / 2;
   }
 
+  // Thin walls with Reveals on (this.reveals): round each window in an outside wall, its reveal standing
+  // out from the wall by the wall's thickness (the wall's outer face, the modelled surface its inside
+  // finish), the glass in the wall's plane: the depth EnergyPlus shades the glass by (airflow-network.js
+  // windowReveals sets the glass back instead, the same reveal). Thick walls draw it as they are; 0 where none.
+  revealDepth(w) {
+    if (this.reveals === false || (this.walls && this.walls !== 'thin')) return 0;
+    const wall = this.model?.surfaces[w?.parent];
+    return wall?.boundary === 'Outdoors' ? this.model.constructions[wall.construction]?.thickness || 0 : 0;
+  }
+  setReveals(on) { this.reveals = on; this.redrawWindows(); }
+  // the reveals' four sides round each window, in the wall's colour, casting and taking shadow
+  drawReveals() {
+    if (this.revealGroup) { this.revealGroup.traverse((o) => o.geometry?.dispose()); this.group.remove(this.revealGroup); this.revealGroup = null; }
+    this.revealSkin = null;
+    const sides = [];
+    for (const w of this.windows || []) {
+      const t = this.revealDepth(w);
+      if (!(t > 0)) continue;
+      const n = unitNormal(w.vertices), P = w.vertices, out = (p) => p.map((x, k) => x + n[k] * t);
+      P.forEach((a, i) => { const b = P[(i + 1) % P.length]; sides.push({ wall: this.model.surfaces[w.parent], vertices: [a, b, out(b), out(a)] }); });
+    }
+    if (!sides.length || !this.front) return;
+    const white = this.colorBy === 'white';
+    const geo = polygonGeometry(sides, this.origin, (q) => this.surfaceColor(white ? q : q.wall));
+    this.revealMat ||= new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, clippingPlanes: this.clipping });
+    const mesh = new THREE.Mesh(geo, this.revealMat);
+    mesh.castShadow = true;
+    mesh.customDepthMaterial = this.front.customDepthMaterial;
+    mesh.raycast = () => {};
+    const g = new THREE.Group();
+    g.add(mesh, new THREE.LineSegments(edgeGeometry(sides, this.origin), this.edges.material));
+    if (this.skin) {
+      this.revealSkin = new THREE.Mesh(geo, this.skin.material);
+      Object.assign(this.revealSkin, { receiveShadow: true, renderOrder: 2, visible: this.skin.visible });
+      this.revealSkin.raycast = () => {};
+      g.add(this.revealSkin);
+    }
+    this.revealGroup = g;
+    this.group.add(g);
+  }
+
   // Places windows at the exterior face, centre or interior face of thick walls (drawing only).
   setWindowDepth(depth) {
     this.windowDepth = depth;
@@ -1009,6 +1052,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
 
   redrawWindows() {
     if (!this.glass) return;
+    this.drawReveals();
     const [open, sashes] = this.lastWindows || [new Set(), new Map()];
     this.setOpenWindows(open, sashes, true);
   }
@@ -1120,10 +1164,11 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
   // pick but not drawn, so what is inside shows through. Called before each frame (things redrawn,
   // the sashes, are made again shown).
   applyBuilding() {
-    const on = this.buildingOn !== false, wire = !!this.wire, faces = [this.front, this.back, this.glass, this.doorMesh, this.openDoorMesh, this.sashGroup];
+    const on = this.buildingOn !== false, wire = !!this.wire, faces = [this.front, this.back, this.glass, this.doorMesh, this.openDoorMesh, this.sashGroup, this.revealGroup];
     for (const o of [...faces, this.edges]) if (o) o.visible = on;
     if (this.caps?.group) { this.caps.group.visible = on; for (const c of this.caps.group.children) if (!c.isLineSegments2) c.visible = !wire; } // (wireframe: the cuts' edges, not their fills)
     if (this.skin) this.skin.visible = on && !wire && !!this.sunAt && !!this.front;
+    if (this.revealSkin) this.revealSkin.visible = !!this.skin?.visible;
     // Its faces clear the stencil the people, furniture and lights mark where they are seen, so their
     // second drawing (over the cuts' fills, occupancy3d.js) is not drawn over the building in front of
     // them: seen through a building made see-through only as much as it lets through. Made see-through,

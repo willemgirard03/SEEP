@@ -53,7 +53,10 @@ export class SectionCaps {
       if (fill.length) {
         const pts = [];
         for (const poly of fill) for (let k = 1; k + 1 < poly.length; k++) pts.push(to3(poly[0]), to3(poly[k]), to3(poly[k + 1]));
-        const material = new THREE.MeshBasicMaterial({ color: PAPER, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+        // (the stencil cleared where it is seen, so people, furniture and lights drawn over the cuts' fills,
+        // occupancy3d.js secondPass, never come out over the poche in front of them)
+        const material = new THREE.MeshBasicMaterial({ color: PAPER, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+          stencilWrite: true, stencilRef: 0, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
         v.sections.patch(material, i, (shader) => {
           shader.uniforms.hatchPx = { value: dpr };
           shader.fragmentShader = shader.fragmentShader

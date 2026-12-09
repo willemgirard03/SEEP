@@ -328,11 +328,14 @@ export function toAirflowNetwork(model, options = {}) {
     };
   }
   if (doors.some((d) => !d.own)) writeDoors(ep, doors.filter((d) => !d.own));
+  if (o.reveals !== false) windowReveals(ep, model);
+  const kf = windowKeyframes(ep, links, surfaces, o.windowKeys);
   if (o.systemLess) {
-    freshAirControl(ep, model, links, surfaces, setpointOf, o);
+    freshAirControl(ep, model, links, surfaces, setpointOf, o, kf);
     writeExhaust(ep, links);
     if (Object.keys(exhaustFans).length) ep['AirflowNetwork:MultiZone:Component:ZoneExhaustFan'] = exhaustFans;
-  } else if (o.gradual) gradualVenting(ep, model, links, surfaces, setpointOf);
+  } else if (o.gradual) gradualVenting(ep, model, links, surfaces, setpointOf, kf);
+  keyframeVenting(ep, model, links, surfaces, setpointOf, o, kf);
   ep['AirflowNetwork:MultiZone:Surface:Crack'] = cracks;
   ep['AirflowNetwork:MultiZone:Component:SimpleOpening'] = openings;
   if (Object.keys(detailed).length) ep['AirflowNetwork:MultiZone:Component:DetailedOpening'] = detailed;
@@ -366,12 +369,96 @@ export function toAirflowNetwork(model, options = {}) {
   return ep;
 }
 
+// ----- window keyframes (options.windowKeys: { window: 8760 openings, a share of fully open }) -----
+// Each keyframed window opens to at least its keyframe's opening; its zone's venting (above its "Windows
+// open above" temperature and warmer than outdoors, as EnergyPlus's Temperature control; in a run without
+// systems, the fresh air by CO2 and area too) opens it further, to fully open, and as that lets go it
+// returns to the keyframe's: factor x max(F, K), set every timestep by EMS. Its surface is Constant
+// (the actuator governs it, whatever its zone's control). **own** (the floor; the venting rule is
+// EnergyPlus's, as in the other EMS programs here)
+// A Schedule:Compact's fields from hourly values (a run of days with the same hours one block)
+export function compactHours(v) {
+  const r = (x) => Math.round(x * 1000) / 1000, data = [], MD = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const md = (d) => { let m = 0; while (m < 11 && d >= MD[m]) d -= MD[m++]; return `${m + 1}/${d + 1}`; };
+  const dayKey = (d) => Array.from({ length: 24 }, (_, h) => r(v[d * 24 + h])).join(',');
+  for (let d = 0; d < 365;) {
+    const key = dayKey(d);
+    let e = d;
+    while (e + 1 < 365 && dayKey(e + 1) === key) e++;
+    data.push({ field: `Through: ${md(e)}` }, { field: 'For: AllDays' });
+    const hs = key.split(',').map(Number);
+    for (let h = 0; h < 24; h++) if (h === 23 || hs[h + 1] !== hs[h]) data.push({ field: `Until: ${String(h + 1).padStart(2, '0')}:00` }, { field: hs[h] });
+    d = e + 1;
+  }
+  return data;
+}
+// The keyframed windows' schedules and surfaces: { name: its schedule's EMS sensor } (empty: none)
+function windowKeyframes(ep, links, surfaces, keys) {
+  const out = {};
+  Object.defineProperty(out, 'done', { value: new Set() }); // (the windows a program has set)
+  if (!keys) return out;
+  const scheds = {}, sensors = {};
+  for (const l of links) {
+    const v = keys[l.name], s = surfaces[`AFN Surface ${l.name}`];
+    if (!v || !s || l.door || l.type === 'crack') continue;
+    const name = `AFN Keyframes ${l.name}`, sensor = `AFN_K${Object.keys(out).length}`;
+    scheds[name] = { schedule_type_limits_name: 'AFN Fraction', data: compactHours(v) };
+    sensors[sensor] = { output_variable_or_output_meter_index_key_name: name, output_variable_or_output_meter_name: 'Schedule Value' };
+    s.ventilation_control_mode = 'Constant';
+    out[l.name] = sensor;
+  }
+  if (!Object.keys(out).length) return out;
+  ep.ScheduleTypeLimits = { ...ep.ScheduleTypeLimits, 'AFN Fraction': { lower_limit_value: 0, upper_limit_value: 1, numeric_type: 'Continuous' } };
+  ep['Schedule:Compact'] = { ...ep['Schedule:Compact'], ...scheds };
+  ep['EnergyManagementSystem:Sensor'] = { ...ep['EnergyManagementSystem:Sensor'], ...sensors };
+  return out;
+}
+// a window's opening factor line: f x F, or for a keyframed one f x max(F, its keyframe's)
+function setLine(kf, l, name, f, F) {
+  if (!kf?.[l.name]) return `SET ${name} = ${f} * ${F}`;
+  kf.done.add(l.name);
+  return `SET ${name} = ${f} * (@Max ${F} ${kf[l.name]})`;
+}
+// Keyframed windows no other program sets (no systems' fresh air, no gradual venting, or a zone without
+// venting): their zone's venting open or shut (EnergyPlus's Temperature control's rule), or 0 where it
+// has none.
+function keyframeVenting(ep, model, links, surfaces, setpointOf, o, kf) {
+  const left = links.filter((l) => kf[l.name] && !kf.done.has(l.name));
+  if (!left.length) return;
+  const sensors = {}, actuators = {}, lines = [];
+  sensors.AFN_KTout = { output_variable_or_output_meter_index_key_name: 'Environment', output_variable_or_output_meter_name: 'Site Outdoor Air Drybulb Temperature' };
+  Object.values(model.zones).forEach((z, i) => {
+    const wins = left.filter((l) => l.from === z.name);
+    if (!wins.length) return;
+    lines.push('SET AFN_kF = 0');
+    if (z.ventilation) {
+      sensors[`AFN_KT${i}`] = { output_variable_or_output_meter_index_key_name: z.name, output_variable_or_output_meter_name: 'Zone Mean Air Temperature' };
+      if (o.gradual) lines.push(`SET AFN_kF = (AFN_KT${i} - ${setpointOf(z)}) / ${GRADUAL_BAND}`, 'IF AFN_kF > 1', 'SET AFN_kF = 1', 'ENDIF', 'IF AFN_kF < 0', 'SET AFN_kF = 0', 'ENDIF');
+      else lines.push(`IF AFN_KT${i} > ${setpointOf(z)}`, 'SET AFN_kF = 1', 'ENDIF');
+      lines.push(`IF AFN_KT${i} <= AFN_KTout`, 'SET AFN_kF = 0', 'ENDIF');
+      if (z.ventilation.schedule) {
+        sensors[`AFN_KA${i}`] = { output_variable_or_output_meter_index_key_name: z.ventilation.schedule, output_variable_or_output_meter_name: 'Schedule Value' };
+        lines.push(`IF AFN_KA${i} <= 0`, 'SET AFN_kF = 0', 'ENDIF');
+      }
+    }
+    for (const l of wins) {
+      const name = `AFN_KW${Object.keys(actuators).length}`;
+      actuators[name] = { actuated_component_unique_name: l.name, actuated_component_type: 'AirFlow Network Window/Door Opening', actuated_component_control_type: 'Venting Opening Factor' };
+      lines.push(setLine(kf, l, name, surfaces[`AFN Surface ${l.name}`].window_door_opening_factor_or_crack_factor, 'AFN_kF'));
+    }
+  });
+  ep['EnergyManagementSystem:Sensor'] = { ...ep['EnergyManagementSystem:Sensor'], ...sensors };
+  ep['EnergyManagementSystem:Actuator'] = { ...ep['EnergyManagementSystem:Actuator'], ...actuators };
+  ep['EnergyManagementSystem:Program'] = { ...ep['EnergyManagementSystem:Program'], AFN_Keyframes: { lines: lines.map((program_line) => ({ program_line })) } };
+  ep['EnergyManagementSystem:ProgramCallingManager'] = { ...ep['EnergyManagementSystem:ProgramCallingManager'], 'AFN Window Keyframes': { energyplus_model_calling_point: 'BeginTimestepBeforePredictor', programs: [{ program_name: 'AFN_Keyframes' }] } };
+}
+
 // Gradual opening (options.gradual): an EMS program run at the start of every timestep sets each
 // zone-controlled window's opening factor to its full factor x (T_zone - its zone's setpoint) / GRADUAL_BAND,
 // kept within 0 and 1, and 0 when the zone is no warmer than outdoors or its venting schedule is 0.
 // The zone temperature is the last timestep's, as EnergyPlus's own venting control reads it.
 export const GRADUAL_BAND = 2; // K above the setpoint at which windows are fully open (the tool's own choice)
-function gradualVenting(ep, model, links, surfaces, setpointOf) {
+function gradualVenting(ep, model, links, surfaces, setpointOf, kf = null) {
   const sensors = {}, actuators = {}, lines = [];
   sensors.AFN_Tout = { output_variable_or_output_meter_index_key_name: 'Environment', output_variable_or_output_meter_name: 'Site Outdoor Air Drybulb Temperature' };
   Object.values(model.zones).forEach((z, i) => {
@@ -387,7 +474,7 @@ function gradualVenting(ep, model, links, surfaces, setpointOf) {
     for (const l of wins) {
       const s = surfaces[`AFN Surface ${l.name}`], name = `AFN_W${Object.keys(actuators).length}`;
       actuators[name] = { actuated_component_unique_name: l.name, actuated_component_type: 'AirFlow Network Window/Door Opening', actuated_component_control_type: 'Venting Opening Factor' };
-      lines.push(`SET ${name} = ${s.window_door_opening_factor_or_crack_factor} * AFN_f`);
+      lines.push(setLine(kf, l, name, s.window_door_opening_factor_or_crack_factor, 'AFN_f'));
     }
   });
   if (!lines.length) return;
@@ -421,6 +508,30 @@ function skipSizing(ep) {
 // Writes the tool's interior doors as door subsurfaces, one in each zone, pointing at each other.
 // Corners follow the model's GlobalGeometryRules: EnergyPlus reads a rectangle's width and height
 // from the corner order, so a door listed from the wrong corner would be read lying on its side.
+// Window reveals: each window (and glass door) in an outside wall set back from the wall's plane by
+// the wall's thickness (its assembly's), so EnergyPlus shades the glass by the reveal (the depth it
+// works out from the geometry: Energy+.idd, WindowProperty:FrameAndDivider, Inside Reveal Depth's
+// note). The glass at the wall's inside face, as the 3D view draws it by default. Only the run's copy
+// moves; the model keeps its windows in the wall's plane. (EnergyPlus's own; the depth chosen here)
+export function windowReveals(ep, model) {
+  const cw = Object.values(ep.GlobalGeometryRules || {})[0]?.vertex_entry_direction === 'Clockwise';
+  for (const [name, f] of Object.entries(ep['FenestrationSurface:Detailed'] || {})) {
+    if (f.surface_type === 'Door') continue;
+    const w = model.windows[name], wall = model.surfaces[w?.parent ?? f.building_surface_name];
+    const t = model.constructions[wall?.construction]?.thickness;
+    if (!wall || wall.boundary !== 'Outdoors' || !(t > 0)) continue;
+    const n = f.number_of_vertices || 4, P = [];
+    for (let i = 1; i <= n; i++) P.push(['x', 'y', 'z'].map((c) => f[`vertex_${i}_${c}_coordinate`]));
+    if (P.some((p) => p.some((x) => typeof x !== 'number'))) continue;
+    // Newell's normal: outward with the vertices counterclockwise seen from outside
+    const N = [0, 0, 0];
+    P.forEach((p, i) => { const q = P[(i + 1) % n]; N[0] += (p[1] - q[1]) * (p[2] + q[2]); N[1] += (p[2] - q[2]) * (p[0] + q[0]); N[2] += (p[0] - q[0]) * (p[1] + q[1]); });
+    const L = Math.hypot(...N) * (cw ? -1 : 1);
+    if (!L) continue;
+    const r = (x) => Math.round(x * 1e6) / 1e6;
+    P.forEach((p, i) => ['x', 'y', 'z'].forEach((c, k) => { f[`vertex_${i + 1}_${c}_coordinate`] = r(p[k] - (N[k] / L) * t); }));
+  }
+}
 function writeDoors(ep, doors) {
   const rules = Object.values(ep.GlobalGeometryRules || {})[0] || {};
   const relative = String(rules.coordinate_system || 'Relative').toLowerCase() === 'relative';
@@ -490,7 +601,7 @@ function writeExhaust(ep, links) {
 // without windows (not a toilet, which has its exhaust) opens its doors that would otherwise stay shut by
 // max(fC, fA). The tracer is EnergyPlus's generic contaminant: each zone gives off Ra x area x 1e-6 m3/s,
 // so it settles at 1 ppm when the zone receives exactly Ra x area of outdoor air; outdoors it is 0.
-function freshAirControl(ep, model, links, surfaces, setpointOf, o) {
+function freshAirControl(ep, model, links, surfaces, setpointOf, o, kf = null) {
   const targets = freshAirTargets(model);
   const co2Band = o.co2Band ?? FRESH_AIR.co2Band, areaBand = o.areaBand ?? FRESH_AIR.areaBand;
   const cb = Object.values(ep.ZoneAirContaminantBalance || {})[0] || {};
@@ -551,7 +662,7 @@ function freshAirControl(ep, model, links, surfaces, setpointOf, o) {
     for (const l of wins) {
       const s = surfaces[`AFN Surface ${l.name}`], name = `AFN_W${Object.keys(actuators).length}`;
       actuators[name] = { actuated_component_unique_name: l.name, actuated_component_type: 'AirFlow Network Window/Door Opening', actuated_component_control_type: 'Venting Opening Factor' };
-      lines.push(`SET ${name} = ${s.window_door_opening_factor_or_crack_factor} * AFN_F${i}`);
+      lines.push(setLine(kf, l, name, s.window_door_opening_factor_or_crack_factor, `AFN_F${i}`));
     }
   });
   // doors of rooms without windows, where they would otherwise stay shut

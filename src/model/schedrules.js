@@ -238,7 +238,7 @@ export function loadProfiles(epjson) {
 // Day profiles (Schedule:Day:Hourly) given readable names where they have none: ClimateStudio names its
 // yearly schedules ("OfficeMedium BLDG_OCC_SCH") but each day profile by a random id. Such a profile is
 // called by the first yearly schedule using it (those of people, lights and equipment first) and its
-// shape - the hours it is on and its peak ("... · 6–24 h, peak 0.95"; "... · off") - not by the days
+// shape - the hours it is on and its peak ("... | 6–24 h, peak 0.95"; "... · off") - not by the days
 // using it, which are its calendars' business. Returns Map name -> label (a profile with a name of its
 // own: its name).
 const RANDOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -260,7 +260,7 @@ export function profileLabels(epjson) {
   const used = new Set();
   for (const [n, o] of Object.entries(epjson['Schedule:Day:Hourly'] || {})) {
     if (!unnamed(n)) { out.set(n, n); continue; }
-    const base = `${owner.get(n) || 'Profile'} · ${profileShape(o)}`;
+    const base = `${owner.get(n) || 'Profile'} | ${profileShape(o)}`;
     let label = base, i = 2;
     while (used.has(label) || (epjson['Schedule:Day:Hourly'][label] && label !== n)) label = `${base} (${i++})`;
     used.add(label); out.set(n, label);

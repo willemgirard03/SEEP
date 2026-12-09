@@ -56,7 +56,7 @@ export class HoverPick {
   // between windows); a choice made with Tab holds only while the likeliest stays the same.
   hover(e) {
     if (!this.enabled || this.view.sections.placing || this.view.busy?.(e)) { this.clear(); return; }
-    const list = this.candidatesAt(e), key = (c) => (c ? `${c.kind}:${c.name}` : '');
+    const list = this.candidatesAt(e), key = (c) => (c ? `${c.kind}:${c.name}:${c.key ?? ''}` : '');
     const now = this.current, same = key(list[0]) === key(this.list[0]);
     const keep = same && now ? list.findIndex((c) => key(c) === key(now)) : -1;
     this.list = list;
@@ -90,7 +90,7 @@ export class HoverPick {
     line.renderOrder = 16;
     this.outline.add(line);
     const r = this.view.container.getBoundingClientRect();
-    this.tag.textContent = this.list.length > 1 ? `${c.label}  ·  Tab ${this.index + 1}/${this.list.length}` : c.label;
+    this.tag.textContent = this.list.length > 1 ? `${c.label}  |  Tab ${this.index + 1}/${this.list.length}` : c.label;
     this.tag.hidden = this.labels === false;
     this.tag.style.transform = `translate(${this.at[0] - r.left + 14}px, ${this.at[1] - r.top + 14}px)`;
     this.view.render();

@@ -23,7 +23,7 @@ was built when) and METHODS.md (every method and its source) only for the part y
   await S.tool('wall');
   const c = S.centre('GF_Office_2_1');
   await S.click([c[0] - 2, c[1] + 2]);
-  await S.move([c[0], c[1] - 3], { shift: true });   // -> { notes: ['5195 mm · 276°', ...], tool }
+  await S.move([c[0], c[1] - 3], { shift: true });   // -> { notes: ['5195 mm | 276°', ...], tool }
   await S.lib('furniture', 'desk'); await S.drag([c[0] - 4, c[1] + 2], [c[0] + 4, c[1] - 2]);
   S.state();   // { tool, selected, undo, last: 'array of furniture drawn', zones, notice, ... }
   await S.undo();
@@ -42,7 +42,7 @@ was built when) and METHODS.md (every method and its source) only for the part y
   `S.open('populated')` opens the Rhino example already set up (assemblies, space uses, Max, activity,
   people, furniture and lights), made by `node tools/populated-example.mjs`. It opens with a year of EnergyPlus results,
   `data/rhino/pancake-slab populated.eso` (listed in data/index.json; .eso files are ignored by Git):
-  run in the page (Run ▸ whole year, Windows: As in results, Vancouver CWEC 2020) and copied from
+  run in the page (Run ▸ whole year, Windows: As in results, weather gw1.0: data/weatherfile-fsstat-typical-year-gw1.0-1108395.epw, the examples' own but Emmenweid's, which is the TDY; last run 9 Dec, with window reveals) and copied from
   runs/live. Run it again whenever the example is made again.
 - **Patching big files:** prefer Edit; for many replacements write a Python script to the scratchpad
   and run it (heredocs inside heredocs fail in this shell).

@@ -379,3 +379,28 @@ test('keyframes over an event: start and back, tied, following its dates', async
   const st2 = O.newOccupancy();
   assert.equal(O.keyOverEvent(st2, 'B', 'Occ', 'e1', [[363, 364]], { items: { crowds: [] } }, { cfg: 1 }).length, 1);
 });
+
+test('window keyframes: kept apart from the zone\'s own, held to the next, the year round', async () => {
+  const O = await import('../src/model/occupancy.js');
+  const st = O.newOccupancy();
+  O.setKey(st, 'A', 100, null, { crowds: [] });
+  O.setWinKey(st, 'A', 100, { w1: 0.5, w2: 0 });
+  O.setWinKey(st, 'A', 300, { w1: 0 });
+  O.setWinKey(st, 'A', 300, { w1: 1.4 }); // (merged, kept within 0-1)
+  assert.equal(O.keysOf(st, 'A').length, 1); // the zone's own alone
+  assert.equal(O.winKeysOf(st, 'A').length, 2);
+  assert.equal(O.keyAt(st, 'A', 400).h, 100);
+  assert.equal(O.winKeyAt(st, 'A', 'w1', 200).amount, 0.5);
+  assert.equal(O.winKeyAt(st, 'A', 'w1', 350).amount, 1);
+  assert.equal(O.winKeyAt(st, 'A', 'w1', 50).amount, 1); // before the first: the last
+  assert.equal(O.winKeyAt(st, 'A', 'w2', 350).amount, 0); // (not named at 300: holds 100's)
+  assert.equal(O.winKeyAt(st, 'A', 'w3', 350), null);
+  const v = O.winKeyHours(st, () => 'A');
+  assert.equal(v.w1[0], 1); assert.equal(v.w1[150], 0.5); assert.equal(v.w1[8759], 1);
+  // moved onto the zone's own keyframe's hour: neither taken out
+  const wk = O.winKeysOf(st, 'A')[1];
+  O.shiftKeys(st, [wk.id], -200);
+  assert.equal(O.keysOf(st, 'A').length, 1);
+  assert.equal(O.winKeysOf(st, 'A').length, 1); // (the window keyframe at 100 taken out, the moved one there)
+  assert.equal(O.winKeysOf(st, 'A')[0].wins.w1, 1);
+});

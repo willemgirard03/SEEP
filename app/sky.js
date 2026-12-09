@@ -34,8 +34,8 @@ export function clockNames(tz = SITE.tz) {
   const utc = n => 'UTC' + (n < 0 ? '−' : '+') + Math.abs(n);
   return { sol: 'Solar time', std: utc(tz) + ' standard', dst: utc(tz + 1) + ' daylight' };
 }
-/** the place as a chip shows it: 49.19°N 123.18°W · Vancouver */
-export const placeLabel = (p = SITE) => Math.abs(p.lat).toFixed(2) + '°' + (p.lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(p.lon).toFixed(2) + '°' + (p.lon >= 0 ? 'E' : 'W') + (p.place ? ' · ' + p.place : '');
+/** the place as a chip shows it: 49.19°N 123.18°W | Vancouver */
+export const placeLabel = (p = SITE) => Math.abs(p.lat).toFixed(2) + '°' + (p.lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(p.lon).toFixed(2) + '°' + (p.lon >= 0 ? 'E' : 'W') + (p.place ? ' | ' + p.place : '');
 /** the highest the sun climbs here, on a solstice - what a sky chart's altitude scale needs to reach */
 export const peakAltitude = (lat = SITE.lat) => Math.min(90, 90 - Math.abs(lat) + 23.45);
 
@@ -113,7 +113,7 @@ export function siteFromEpw(epw) {
 /* ---------- the dome, as polylines ---------- */
 // the solstices and an equinox - March's and September's paths all but lie on each other, so one stands for both
 export const PATH_DOYS = [355, 80, 172];
-export const PATH_LABELS = { 172: '21 Jun', 80: '21 Mar · Sep', 355: '21 Dec' };
+export const PATH_LABELS = { 172: '21 Jun', 80: '21 Mar | Sep', 355: '21 Dec' };
 /** a point on the ground (or at height z) at a compass bearing, r out */
 export const compassPt = (brg, r, z = 0) => [r * Math.sin(brg * D2R), r * Math.cos(brg * D2R), z];
 /** a level circle: the horizon at z = 0, or an altitude ring */

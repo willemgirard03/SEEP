@@ -46,7 +46,7 @@ const fmt = (x, d = 2) => String(+Number(x).toFixed(d));
 //   views()            the named plan and section views ([] when none)
 //   levels()           the building's levels [{ name, z }] (model z), or null
 //   planeOf(id)        the clipping plane linked to a named view, if it still stands
-//   setCut(id, cut)    a plan's cut height above its level typed (m)
+//   setCut(id, cut, live) a plan's cut height above its level typed or dragged (m); live: while dragging, no undo
 //   onTake(record)     a view taken off the page: keep the record so Undo can put it back
 //   editorFor(drawing) a plan's editor (planedit.js), or null; toolsHTML: the modelling tools' buttons
 //   hasTools()         whether the tools apply (a massing is open)
@@ -187,7 +187,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
   class Drawing {
     constructor(type, pin) {
       const shell = viewShell(type, { [type]: KIND_LABEL[type] }, {
-        controls: '<details class="dd vlayers" data-plan-layers><summary title="What the view shows over its drawing: for a plan, its compass, wind, zone names and which north is up, and the people\'s comfort; and the air on its cut (Data plane)">Display settings</summary><div class="ddmenu"><div data-plan-only>'
+        controls: '<details class="dd vlayers keep" data-plan-layers><summary title="What the view shows over its drawing: for a plan, its compass, wind, zone names and which north is up, and the people\'s comfort; and the air on its cut (Data plane)">Display settings</summary><div class="ddmenu"><div data-plan-only>'
           + '<label class="chk" title="A compass in the corner: true north (N) and the building\'s own north (B); click it to put the other up"><input type="checkbox" data-pl="compass"> Compass</label>'
           + '<label class="chk" title="The wind now (at the time picked): an arrow at the compass blowing the way it blows, its speed beside it"><input type="checkbox" data-pl="wind"> Wind</label>'
           + '<div class="layrow"><label class="chk" title="The names of the zones, at the middle of each zone the plan cuts"><input type="checkbox" data-pl="names"> Zone names</label><span class="lop" data-plop="namesOp" title="Opacity: drag left or right; click to type">100%</span></div>'
@@ -212,11 +212,41 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       this.lgd = document.createElement('div');
       this.lgd.className = 'legend tblock vlegend';
       this.foot.before(this.lgd);
+      // the room air's state in its corner (airStatus), while its plane's data is drawn
+      this.airNote = document.createElement('div');
+      this.airNote.className = 'fpsbox planair';
+      this.airNote.hidden = true;
+      this.host.appendChild(this.airNote);
       this.sel = this.el.querySelector('.vtype');
       this.sel.title = 'Show another plan or section here';
       this.sel.addEventListener('change', () => { const v = this.sel.value; if (v === '3d') showIn(this.el, '3d'); else if (v.startsWith('rcp:')) showIn(this.el, Number(v.slice(4)), true); else showIn(this.el, Number(v)); this.options(); });
-      // the cut height, typed over in the foot line
+      // the cut height, dragged sideways (its label or figure: 1 cm a pixel, the plan and its plane
+      // following live, one undo on letting go) or typed over (its figure clicked)
+      this.foot.addEventListener('pointerdown', (e) => {
+        const f = e.target.closest('[data-cutfig],[data-cutscrub]'), v = this.item;
+        if (!f || e.button !== 0 || !v || v.kind !== 'plan' || !Number.isInteger(v.level)) return;
+        e.preventDefault();
+        const x0 = e.clientX, c0 = v.cut, id = v.id;
+        let cut = c0, moved = false, raf = 0;
+        const move = (m) => {
+          if (!moved && Math.abs(m.clientX - x0) < 3) return;
+          moved = true;
+          cut = Math.min(20, Math.max(0.05, Math.round((c0 + (m.clientX - x0) * 0.01) * 100) / 100));
+          if (!raf) raf = requestAnimationFrame(() => { raf = 0; setCut(id, cut, true); });
+        };
+        const up = () => {
+          removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+          cancelAnimationFrame(raf); document.body.classList.remove('cutscrub');
+          if (!moved) return;
+          this.scrubbed = true; setTimeout(() => { this.scrubbed = false; }, 0);
+          setCut(id, c0, true);
+          if (cut !== c0) setCut(id, cut);
+        };
+        addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+        document.body.classList.add('cutscrub');
+      });
       this.foot.addEventListener('click', (e) => {
+        if (this.scrubbed) return;
         const f = e.target.closest('[data-cutfig]'), v = this.item;
         if (!f || !v || v.kind !== 'plan' || !Number.isInteger(v.level)) return;
         askNumber(this.el, { clientX: e.clientX, clientY: e.clientY, target: f }, `cut height m, now ${fmt(v.cut)}`, (x) => { if (x > 0) setCut(v.id, x); }, false);
@@ -241,6 +271,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       airBox.addEventListener('keydown', (e) => { if (e.target.matches('input') && e.key === 'Enter') e.target.blur(); if (e.target.matches('input, select')) e.stopPropagation(); });
       const cfOn = (e) => { if (planComfort && this.item && planComfort.on(this.item, e)) { this.fillCf(); this.keys(); } };
       cfBox.addEventListener('change', cfOn);
+      cfBox.addEventListener('input', (e) => { if (planComfort && this.item && e.target.matches('[data-pcf-size]')) planComfort.on(this.item, e); });
       cfBox.addEventListener('click', (e) => { if (e.target.closest('[data-pcf-ramp], [data-pcf-flip], [data-pcf-sync]')) cfOn(e); });
       // a layer's opacity: its figure dragged left or right (1% a pixel), or clicked and typed
       lay.addEventListener('pointerdown', (e) => {
@@ -416,7 +447,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       settle(this);
       const lv = levels(), p = planeOf(v.id);
       const where = v.kind === 'plan'
-        ? (Number.isInteger(v.level) && lv?.[v.level] ? `<span class="m" title="How high above ${esc(lv[v.level].name)} the plan is cut: click the figure to type another">Cut height <b class="editable" data-cutfig>${fmt(v.cut)}</b> m</span>` : `<span class="m">cut at <b>${fmt(v.elev)} m</b></span>`)
+        ? (Number.isInteger(v.level) && lv?.[v.level] ? `<span class="m" title="How high above ${esc(lv[v.level].name)} the plan is cut: drag sideways to move it, or click the figure to type another"><span class="cutscrub" data-cutscrub>Cut height</span> <b class="editable cutscrub" data-cutfig>${fmt(v.cut)}</b> m</span>` : `<span class="m">cut at <b>${fmt(v.elev)} m</b></span>`)
         : '<span class="m">section</span>';
       this.keys();
       this.foot.innerHTML = `<h3>${esc(this.rcp ? rcpName(v.name) : v.name)}</h3>${where}${p ? `<span class="m">linked to <b>${esc(p.name)}</b></span>` : ''}${scaleBar(this.cam.s)}`;
@@ -769,6 +800,16 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
     airDrawn() { for (const d of drawings) if (d.el.isConnected) d.airLayer.draw(); },
     airFrame() { for (const d of drawings) if (d.el.isConnected) d.airLayer.frame(); },
     keys() { for (const d of drawings) if (d.el.isConnected) d.keys(); },
+    // The room air's state (how it is worked out, settling or settled) in the corner of each plan or
+    // section whose linked plane shows data (shows(plane)); hidden in the rest.
+    airStatus(text, title, shows) {
+      for (const d of drawings) {
+        const on = !!text && d.el.isConnected && !!d.item && shows(planeOf(d.item.id));
+        d.airNote.hidden = !on;
+        if (on && d.airNote.textContent !== text) d.airNote.textContent = text;
+        if (on) d.airNote.title = title;
+      }
+    },
     layersChanged() { for (const d of drawings) if (d.el.isConnected) d.drawLayers(); },
     setTools(t) { toolsRef = t; },
     setLevels(l) { levelsRef = l; for (const d of drawings) d.setEditor(); },

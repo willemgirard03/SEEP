@@ -66,3 +66,34 @@ test('a window closed by hand is written closed, never with an opening factor of
   const act = Object.entries(ep['EnergyManagementSystem:Actuator'] || {}).find(([, a]) => a.actuated_component_unique_name === name)?.[0];
   assert.ok(!act || !lines.some((l) => l.startsWith(`SET ${act} =`)));
 });
+
+test('window keyframes in the rerun: a schedule, its sensor and the opening floor in each program', { skip: existsSync(EM) ? false : 'no Emmenweid' }, async () => {
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { toAirflowNetwork, compactHours } = await import('../src/model/airflow-network.js');
+  const model = importEpJSON(JSON.parse(readFileSync(EM, 'utf8')));
+  const win = Object.keys(model.windows)[0], v = new Float32Array(8760);
+  for (let h = 0; h < 8760; h++) v[h] = (h % 24) >= 8 && (h % 24) < 18 ? 0.5 : 0;
+  // the schedule: one block for the year, open half from 08:00 to 18:00
+  assert.deepEqual(compactHours(v).map((x) => x.field), ['Through: 12/31', 'For: AllDays', 'Until: 08:00', 0, 'Until: 18:00', 0.5, 'Until: 24:00', 0]);
+  for (const o of [{}, { systemLess: false }, { systemLess: false, gradual: true }]) {
+    const ep = toAirflowNetwork(model, { runPeriod: [1, 13, 1, 19], windowKeys: { [win]: v }, ...o });
+    assert.ok(ep['Schedule:Compact'][`AFN Keyframes ${win}`]);
+    const sensor = Object.entries(ep['EnergyManagementSystem:Sensor']).find(([, s]) => s.output_variable_or_output_meter_index_key_name === `AFN Keyframes ${win}`)[0];
+    const lines = Object.values(ep['EnergyManagementSystem:Program']).flatMap((p) => p.lines.map((x) => x.program_line));
+    assert.equal(lines.filter((x) => x.includes(sensor)).length, 1, JSON.stringify(o));
+    assert.equal(ep['AirflowNetwork:MultiZone:Surface'][`AFN Surface ${win}`].ventilation_control_mode, 'Constant');
+  }
+});
+
+const POP = 'data/rhino/pancake-slab populated.epJSON';
+test('window reveals in the run: the glass set back by its wall\'s thickness, inward; the model untouched', { skip: existsSync(POP) ? false : 'no populated example' }, async () => {
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { toAirflowNetwork } = await import('../src/model/airflow-network.js');
+  const model = importEpJSON(JSON.parse(readFileSync(POP, 'utf8')));
+  const t = model.constructions[model.surfaces['Room A Wall 3'].construction].thickness;
+  const y = (ep) => ep['FenestrationSurface:Detailed']['Room A Wall 3 window'].vertex_1_y_coordinate;
+  // Room A's Wall 3 lies at y = 0 facing south, the room north of it: the glass moves north by t
+  assert.ok(Math.abs(y(toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16] })) - t) < 1e-6);
+  assert.equal(y(toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16], reveals: false })), 0);
+  assert.equal(y(model.epjson), 0);
+});

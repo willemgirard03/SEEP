@@ -54,3 +54,35 @@ A title card at the start, and one at the end with the tool's name and a single 
 1. Which room has the event: Room B (a conference room, its own schedule) reads well.
 2. Before and after (beat 14): a split screen in editing, or a compare in the tool?
 3. Add the airflow beat?
+
+## Demo mode (built 8–9 Dec)
+
+The beats are scripted (app/demo.js plays app/demobeats.js), so a take is the same every time: a drawn
+cursor moves and clicks, drags and types as a user would, at an even pace, waiting on what the page
+does rather than on time. Only on this computer's server (it needs the test hooks).
+
+- **In the browser:** `/app/import.html?demo=2-14` plays beats 2 to 14; `?demo=7` fast-forwards 2–6
+  (no cursor, no pauses) and plays 7. Add `&hold` to wait for Space before playing (to start a screen
+  recorder), `&captions` for a line under each beat, `&pace=0.8` for slower. `?demo` alone shows a
+  panel of the beats.
+- **To video, with no screen recorder:** `node tools/record-demo.mjs 2-14 --stills 3` (the dev server
+  running) opens its own headless Chrome at 1920 × 1080, films the take and writes
+  `runs/demo/take-2-14/take-2-14.mp4`, `beats.txt` (each beat's start in the video) and `stills/`.
+  Options: `--name`, `--captions`, `--pace`, `--headed`, `--no-video`. The two EnergyPlus waits play
+  as a 2.5 s time-lapse (the progress line counting up); `beats.txt` names them.
+
+Changes from the beats above, made while scripting them:
+
+- The event is in **Room A**, on **14–15 August** (Mon–Tue), so the week round it runs on its regular
+  schedule; they are among the hottest days in the Vancouver weather file (28.6 and 29.2 °C); 19 July peaks at 23 °C, too mild for comfort to show. Room A's Max is set to
+  40 in beat 6, so the event's profile (to 1.8) expects 33.6 people.
+- Beat 7 draws two meeting tables (12 seats) and a standing crowd whose number is dragged up to what
+  is still short (22): 34 places. It saves "Open house" but does not keyframe it: beat 8's event bar
+  does, at the event's first day and back to Workday after it.
+- Beat 11 plays 08:00–18:00 at the fastest speed; the fill's and particles' upper limits are typed
+  over (23 → 26 °C, the 19 °C low end kept) and both are given another gradient (Spectral).
+- Beat 12 turns on the people's comfort colours and their signs (a thermometer with drops: too hot;
+  a snowflake: too cold; a smiling face: comfortable), then syncs the range (about comfortable).
+- Beats 13–14 do **not** show an improvement: with every window open, Room A changes its air about
+  32 times an hour and sits at the outdoor temperature (29.3 °C at 15:00 with Max 40, 29.2 °C with
+  Max 20). A change that matters needs choosing (see the review notes in runs/demo/).

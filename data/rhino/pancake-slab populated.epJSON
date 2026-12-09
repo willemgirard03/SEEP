@@ -398,7 +398,7 @@
    "hour_24": 0.3,
    "schedule_type_limits_name": "Fraction"
   },
-  "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95": {
+  "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95": {
    "schedule_type_limits_name": "Fraction",
    "interpolate_to_timestep": "No",
    "hour_1": 0,
@@ -426,7 +426,7 @@
    "hour_23": 0.05,
    "hour_24": 0.05
   },
-  "OfficeMedium BLDG_OCC_SCH · 6–19 h, peak 0.3": {
+  "OfficeMedium BLDG_OCC_SCH | 6–19 h, peak 0.3": {
    "schedule_type_limits_name": "Fraction",
    "interpolate_to_timestep": "No",
    "hour_1": 0,
@@ -454,7 +454,7 @@
    "hour_23": 0,
    "hour_24": 0
   },
-  "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78": {
+  "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78": {
    "schedule_type_limits_name": "Fraction",
    "interpolate_to_timestep": "No",
    "hour_1": 0.05,
@@ -482,7 +482,7 @@
    "hour_23": 0.0862,
    "hour_24": 0.0431
   },
-  "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.26": {
+  "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.26": {
    "schedule_type_limits_name": "Fraction",
    "interpolate_to_timestep": "No",
    "hour_1": 0.05,
@@ -510,7 +510,7 @@
    "hour_23": 0.05,
    "hour_24": 0.05
   },
-  "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86": {
+  "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86": {
    "schedule_type_limits_name": "Fraction",
    "interpolate_to_timestep": "No",
    "hour_1": 0.3077,
@@ -538,7 +538,7 @@
    "hour_23": 0.3812,
    "hour_24": 0.3812
   },
-  "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.48": {
+  "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.48": {
    "schedule_type_limits_name": "Fraction",
    "interpolate_to_timestep": "No",
    "hour_1": 0.2308,
@@ -611,46 +611,46 @@
    "customday2_schedule_day_name": "Office Equipment weekday"
   },
   "OfficeMedium BLDG_OCC_SCH week 1": {
-   "sunday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "monday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "tuesday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "wednesday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "thursday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "friday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "saturday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–19 h, peak 0.3",
-   "holiday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "customday1_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
-   "customday2_schedule_day_name": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95"
+   "sunday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "monday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "tuesday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "wednesday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "thursday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "friday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "saturday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–19 h, peak 0.3",
+   "holiday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "customday1_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
+   "customday2_schedule_day_name": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95"
   },
   "OfficeMedium BLDG_LIGHT_SCH_2013 week 1": {
-   "sunday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "monday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "tuesday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "wednesday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "thursday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "friday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "saturday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.26",
-   "holiday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "customday1_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
-   "customday2_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78"
+   "sunday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "monday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "tuesday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "wednesday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "thursday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "friday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "saturday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.26",
+   "holiday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "customday1_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
+   "customday2_schedule_day_name": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78"
   },
   "OfficeMedium BLDG_EQUIP_SCH_2013 week 1": {
-   "sunday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "monday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "tuesday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "wednesday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "thursday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "friday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "saturday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.48",
-   "holiday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "customday1_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
-   "customday2_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86"
+   "sunday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "monday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "tuesday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "wednesday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "thursday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "friday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "saturday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.48",
+   "holiday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "summerdesignday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "winterdesignday_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "customday1_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
+   "customday2_schedule_day_name": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86"
   }
  },
  "Schedule:Year": {
@@ -2485,7 +2485,7 @@
    "zone_or_zonelist_or_space_or_spacelist_name": "Room B",
    "number_of_people_schedule_name": "OfficeMedium BLDG_OCC_SCH",
    "number_of_people_calculation_method": "People/Area",
-   "people_per_floor_area": 0.538196,
+   "people_per_floor_area": 0.083333,
    "fraction_radiant": 0.3,
    "sensible_heat_fraction": "Autocalculate",
    "activity_level_schedule_name": "Activity",
@@ -2517,7 +2517,7 @@
    "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor 2",
    "number_of_people_schedule_name": "OfficeMedium BLDG_OCC_SCH",
    "number_of_people_calculation_method": "People/Area",
-   "people_per_floor_area": 0.538196,
+   "people_per_floor_area": 0.056511,
    "fraction_radiant": 0.3,
    "sensible_heat_fraction": "Autocalculate",
    "activity_level_schedule_name": "Activity",
@@ -2565,7 +2565,7 @@
    "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor 2",
    "schedule_name": "OfficeMedium BLDG_LIGHT_SCH_2013",
    "design_level_calculation_method": "Watts/Area",
-   "watts_per_zone_floor_area": 6.3507,
+   "watts_per_zone_floor_area": 6.566,
    "return_air_fraction": 0,
    "fraction_radiant": 0.42,
    "fraction_visible": 0.18,
@@ -2604,7 +2604,7 @@
    "zone_or_zonelist_or_space_or_spacelist_name": "Upper floor 2",
    "schedule_name": "OfficeMedium BLDG_EQUIP_SCH_2013",
    "design_level_calculation_method": "Watts/Area",
-   "watts_per_zone_floor_area": 60.0626,
+   "watts_per_zone_floor_area": 10.3334,
    "fraction_latent": 0,
    "fraction_radiant": 0.2,
    "fraction_lost": 0
@@ -3194,12 +3194,12 @@
  },
  "NVV:ScheduleRules": {
   "OfficeMedium BLDG_OCC_SCH": {
-   "def": "OfficeMedium BLDG_OCC_SCH · 6–24 h, peak 0.95",
+   "def": "OfficeMedium BLDG_OCC_SCH | 6–24 h, peak 0.95",
    "defName": "Sun, Mon, Tue, Wed, Thu, Fri",
    "rules": [
     {
      "id": "p0.1",
-     "profile": "OfficeMedium BLDG_OCC_SCH · 6–19 h, peak 0.3",
+     "profile": "OfficeMedium BLDG_OCC_SCH | 6–19 h, peak 0.3",
      "repeats": true,
      "days": [
       "saturday"
@@ -3212,12 +3212,12 @@
    ]
   },
   "OfficeMedium BLDG_LIGHT_SCH_2013": {
-   "def": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.78",
+   "def": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.78",
    "defName": "Sun, Mon, Tue, Wed, Thu, Fri",
    "rules": [
     {
      "id": "p0.1",
-     "profile": "OfficeMedium BLDG_LIGHT_SCH_2013 · 0–24 h, peak 0.26",
+     "profile": "OfficeMedium BLDG_LIGHT_SCH_2013 | 0–24 h, peak 0.26",
      "repeats": true,
      "days": [
       "saturday"
@@ -3230,12 +3230,12 @@
    ]
   },
   "OfficeMedium BLDG_EQUIP_SCH_2013": {
-   "def": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.86",
+   "def": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.86",
    "defName": "Sun, Mon, Tue, Wed, Thu, Fri",
    "rules": [
     {
      "id": "p0.1",
-     "profile": "OfficeMedium BLDG_EQUIP_SCH_2013 · 0–24 h, peak 0.48",
+     "profile": "OfficeMedium BLDG_EQUIP_SCH_2013 | 0–24 h, peak 0.48",
      "repeats": true,
      "days": [
       "saturday"
@@ -3259,7 +3259,7 @@
    "use": "cs|90.1-2019 MediumOffice - ClosedOffice"
   },
   "Upper floor 2": {
-   "use": "cs|90.1-2019 MediumOffice - Breakroom"
+   "use": "cs|90.1-2019 MediumOffice - OpenOffice"
   }
  },
  "NVV:ZoneMax": {
@@ -3305,7 +3305,7 @@
    "schedule": "OfficeMedium BLDG_OCC_SCH"
   },
   "Upper floor 2": {
-   "typ": "standing",
+   "typ": "typing",
    "min": "seated",
    "max": "walking",
    "schedule": "OfficeMedium BLDG_OCC_SCH"
@@ -3313,32 +3313,7 @@
  },
  "NVV:Populate": {
   "Populate": {
-   "crowds": [
-    {
-     "id": 8,
-     "level": 1,
-     "z": 3.5,
-     "shape": {
-      "kind": "rect",
-      "c": [
-       16,
-       6
-      ],
-      "u": [
-       1,
-       0
-      ],
-      "hw": 5,
-      "hh": 4
-     },
-     "count": 20,
-     "posture": "mixed",
-     "activity": "standing",
-     "seed": 2026,
-     "buffer": 0,
-     "zone": "Upper floor 2"
-    }
-   ],
+   "crowds": [],
    "lights": [
     {
      "id": 2,
@@ -3829,6 +3804,61 @@
      },
      "zone": "Upper floor",
      "seed": 6
+    },
+    {
+     "id": 8,
+     "level": 1,
+     "z": 3.5,
+     "box": {
+      "c": [
+       16,
+       6
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "bw": 9,
+      "bh": 8
+     },
+     "arr": {
+      "x": {
+       "by": "number",
+       "n": 4,
+       "sp": 2.4,
+       "just": "centre"
+      },
+      "y": {
+       "by": "number",
+       "n": 3,
+       "sp": 2.6,
+       "just": "centre"
+      }
+     },
+     "preset": "desk",
+     "kind": "table",
+     "w": 1.2,
+     "d": 0.6,
+     "h": 0.74,
+     "seats": 1,
+     "sides": 1,
+     "confine": {
+      "shape": {
+       "kind": "rect",
+       "c": [
+        16,
+        6
+       ],
+       "u": [
+        1,
+        0
+       ],
+       "hw": 4.5,
+       "hh": 4
+      }
+     },
+     "zone": "Upper floor 2",
+     "seed": 8
     }
    ],
    "next": 11

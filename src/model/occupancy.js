@@ -81,7 +81,7 @@ export function deleteConfig(state, id) {
 // a configuration (cfg), or what the zone held when it was keyframed, not saved (items, cfg null). From
 // a keyframe's hour the zone holds it until the zone's next keyframe; before its first, its last (the
 // year round). **own**
-export const keysOf = (state, zone) => (state.keys || []).filter((k) => k.zone === zone).sort((a, b) => a.h - b.h);
+export const keysOf = (state, zone) => (state.keys || []).filter((k) => k.zone === zone && !k.wins).sort((a, b) => a.h - b.h);
 export function keyAt(state, zone, h) {
   const ks = keysOf(state, zone);
   if (!ks.length) return null;
@@ -91,11 +91,49 @@ export function keyAt(state, zone, h) {
 // A zone keyframed at hour h to a configuration, or to items of its own (one there already given it); its id.
 export function setKey(state, zone, h, cfg, items = null) {
   state.keys ||= [];
-  let k = state.keys.find((x) => x.zone === zone && x.h === h);
+  let k = state.keys.find((x) => x.zone === zone && x.h === h && !x.wins);
   if (!k) { k = { id: state.next++, zone, h }; state.keys.push(k); }
   k.cfg = items ? null : cfg;
   if (items) k.items = cfgClone(items); else delete k.items;
   return k.id;
+}
+// ----- window keyframes (PLAN.md, Window keyframes) -----
+// In state.keys too, apart from the zone's own: { id, zone, h, wins: { window: amount } }, each window's
+// opening at that hour as a share of its fully open (0 shut, 1 fully open). From a keyframe's hour each
+// window it names holds that opening until the next of its zone's keyframes that names it; before its
+// first, its last (the year round). **own**
+export const winKeysOf = (state, zone) => (state.keys || []).filter((k) => k.zone === zone && k.wins).sort((a, b) => a.h - b.h);
+// A zone's windows keyframed at hour h (merged into one there already); its id.
+export function setWinKey(state, zone, h, wins) {
+  state.keys ||= [];
+  let k = state.keys.find((x) => x.zone === zone && x.h === h && x.wins);
+  if (!k) { k = { id: state.next++, zone, h, wins: {} }; state.keys.push(k); }
+  for (const [n, a] of Object.entries(wins)) k.wins[n] = Math.max(0, Math.min(1, Number(a) || 0));
+  return k.id;
+}
+// A window's keyframe at hour h: { k, amount }, or null where none of its zone's names it.
+export function winKeyAt(state, zone, name, h) {
+  const ks = winKeysOf(state, zone).filter((k) => name in k.wins);
+  if (!ks.length) return null;
+  let k = ks[ks.length - 1];
+  for (let i = ks.length - 1; i >= 0; i--) if (ks[i].h <= h) { k = ks[i]; break; }
+  return { k, amount: k.wins[name] };
+}
+// Every keyframed window's opening through the year: { window: Float32Array(8760) } (zoneOf: a
+// window's zone).
+export function winKeyHours(state, zoneOf) {
+  const out = {};
+  const byWin = new Map();
+  for (const k of state.keys || []) if (k.wins) for (const n of Object.keys(k.wins)) (byWin.get(n) || byWin.set(n, []).get(n)).push(k);
+  for (const [n, ks0] of byWin) {
+    const z = zoneOf(n), ks = ks0.filter((k) => k.zone === z).sort((a, b) => a.h - b.h);
+    if (!ks.length) continue;
+    const v = new Float32Array(8760);
+    let i = -1;
+    for (let h = 0; h < 8760; h++) { while (i + 1 < ks.length && ks[i + 1].h <= h) i++; v[h] = (i < 0 ? ks[ks.length - 1] : ks[i]).wins[n]; }
+    out[n] = v;
+  }
+  return out;
 }
 // what a keyframe puts its zone to
 export const keyItems = (state, k) => k.items ?? state.configs?.find((c) => c.id === k.cfg)?.items ?? null;
@@ -105,8 +143,8 @@ export function shiftKeys(state, ids, dh, copy = false) {
   const mv = (state.keys || []).filter((k) => ids.includes(k.id));
   if (!mv.length || (copy && !dh)) return [];
   const to = mv.map((k) => ({ k, h: Math.max(0, Math.min(8759, Math.round(k.h + dh))) }));
-  const taken = new Set(to.map((t) => `${t.k.zone}|${t.h}`));
-  state.keys = state.keys.filter((x) => (!copy && mv.includes(x)) || !taken.has(`${x.zone}|${x.h}`));
+  const slot = (k, h) => `${k.zone}|${h}|${k.wins ? 'w' : 'z'}`, taken = new Set(to.map((t) => slot(t.k, t.h)));
+  state.keys = state.keys.filter((x) => (!copy && mv.includes(x)) || !taken.has(slot(x, x.h)));
   return to.map((t) => {
     if (!copy) { t.k.h = t.h; delete t.k.tie; return t.k.id; } // (moved by hand: no longer tied to an event)
     const n = { ...cfgClone(t.k), id: state.next++, h: t.h };
@@ -120,7 +158,7 @@ export function moveKey(state, id, h) {
   const k = state.keys?.find((x) => x.id === id);
   if (!k) return false;
   h = Math.max(0, Math.min(8759, Math.round(h)));
-  state.keys = state.keys.filter((x) => x === k || x.zone !== k.zone || x.h !== h);
+  state.keys = state.keys.filter((x) => x === k || x.zone !== k.zone || x.h !== h || !x.wins !== !k.wins);
   k.h = h;
   delete k.tie;
   return true;

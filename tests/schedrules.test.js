@@ -121,7 +121,7 @@ test('profiles with random ids are named from the schedule using them, and renam
   const labels = profileLabels(ex), occ = ex['Schedule:Year']['OfficeMedium BLDG_OCC_SCH'];
   const week = ex['Schedule:Week:Daily'][occ.schedule_weeks[0].schedule_week_name], sat = week.saturday_schedule_day_name;
   assert.ok(unnamed(sat));
-  assert.equal(labels.get(sat), 'OfficeMedium BLDG_OCC_SCH · 6–19 h, peak 0.3', 'named by its schedule and its shape, not its days');
+  assert.equal(labels.get(sat), 'OfficeMedium BLDG_OCC_SCH | 6–19 h, peak 0.3', 'named by its schedule and its shape, not its days');
   const { loadProfiles, loadSchedules } = await import('../src/model/schedrules.js');
   assert.equal(loadSchedules(ex).size, 6, 'people, lights and equipment: 6 schedules');
   assert.equal(loadProfiles(ex).size, 11, 'using 11 profiles between them (of 705 in the model)');
@@ -171,16 +171,16 @@ test('library profiles: offered by building, standby schedules kept out, brought
   assert.ok(findPrototype('ashrae2019', 'OfficeMedium', 'BLDG_OCC_SCH_w_SB'), 'the standby schedule is still in the data');
   assert.ok(!prototypeSchedules('occupancy').some((s) => /_w_SB/i.test(s.name)), 'but not offered');
   const groups = prototypeProfiles('occupancy');
-  const office = groups.find((g) => g.group === 'ASHRAE 90.1-2019 prototype · OfficeMedium');
+  const office = groups.find((g) => g.group === 'ASHRAE 90.1-2019 prototype | OfficeMedium');
   assert.ok(office && office.items.length >= 3, 'weekday, Saturday and Sunday profiles');
-  assert.ok(groups.some((g) => g.group.startsWith('DOE reference building, 2004 · ')));
+  assert.ok(groups.some((g) => g.group.startsWith('DOE reference building, 2004 | ')));
   assert.ok(!prototypeProfiles('lighting').some((g) => g.items.some((x) => /OCC/.test(x.key))), 'only the kind asked for');
   const wd = office.items.find((x) => /\(Weekdays\)/.test(x.label));
   const { s, i } = findPrototypeProfile(wd.key);
   const ep = base();
   let n, again;
   edit(ep, (tx) => { n = addPrototypeProfile(tx, s, i, free(ep)); });
-  assert.equal(n, 'OfficeMedium BLDG_OCC_SCH_wo_SB · 6–24 h, peak 0.98', 'named by its shape, not its days');
+  assert.equal(n, 'OfficeMedium BLDG_OCC_SCH_wo_SB | 6–24 h, peak 0.98', 'named by its shape, not its days');
   assert.equal(Number(ep['Schedule:Day:Hourly'][n].hour_10), 0.95, '09:00-10:00');
   edit(ep, (tx) => { again = addPrototypeProfile(tx, s, i, free(ep)); });
   assert.equal(again, n, 'the same profile again: the one there');

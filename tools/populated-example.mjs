@@ -4,9 +4,9 @@
 // be tried on a building already set up. Run from the project folder: node tools/populated-example.mjs
 //
 // Ground floor: Room A an open office (12 desks; lights in two on orders, as drawn, dimming), Room B a
-// conference room (two meeting tables, 12 seats; suspended lights over them, as drawn, switched).
-// Upper floor: an enclosed office (6 desks, ceiling lights at the template's watts) and a break room
-// (20 people standing and sitting about, suspended lights and floor lamps).
+// conference room (two meeting tables, 12 seats, its people those 12; suspended lights over them, as drawn, switched).
+// Upper floor: an enclosed office (6 desks, ceiling lights at the template's watts) and an open office
+// (12 desks, suspended lights and floor lamps).
 import { writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -44,11 +44,15 @@ if (need.some((z) => !zones.includes(z))) throw new Error(`zones are ${zones.joi
 const free = (types, n) => freeName(epjson, types, n);
 edit(epjson, (tx) => Z.applyZoneSet(tx, model, zones, 'cs|90.1-2019 Nonresidential CZ 5'));
 model = importEpJSON(epjson, { fileName: name });
-const USE = { 'Room A': 'MediumOffice - OpenOffice', 'Room B': 'MediumOffice - Conference', 'Upper floor': 'MediumOffice - ClosedOffice', 'Upper floor 2': 'MediumOffice - Breakroom' };
+const USE = { 'Room A': 'MediumOffice - OpenOffice', 'Room B': 'MediumOffice - Conference', 'Upper floor': 'MediumOffice - ClosedOffice', 'Upper floor 2': 'MediumOffice - OpenOffice' };
 for (const [z, u] of Object.entries(USE)) {
   edit(epjson, (tx) => Z.applySpaceUse(tx, [z], `cs|90.1-2019 ${u}`, free));
   model = importEpJSON(epjson, { fileName: name });
 }
+// Room B's people its 12 seats, not the conference template's 0.54 people/m2 (77 in its 144 m2, all
+// day on the office schedule: far more than the room seats)
+edit(epjson, (tx) => { tx.get('People', 'People Room B').people_per_floor_area = +(12 / model.zones['Room B'].floorArea.value).toFixed(6); });
+model = importEpJSON(epjson, { fileName: name });
 // Max (VBBL 2025's occupant load for offices), lighting settings and activity: the tool's own records
 const offices = VBBL_2025.find((r) => r[1] === 'offices');
 const A = (z) => model.zones[z].floorArea.value;
@@ -60,7 +64,7 @@ edit(epjson, (tx) => {
   Object.assign(tx.get(ACTIVITY_TYPE, 'Room A', true), { typ: 'typing', min: 'seated', max: 'walking', schedule: occS('Room A') });
   Object.assign(tx.get(ACTIVITY_TYPE, 'Room B', true), { typ: 'seated', min: 'seated', max: 'standing', schedule: occS('Room B') });
   Object.assign(tx.get(ACTIVITY_TYPE, 'Upper floor', true), { typ: 'typing', min: 'reading', max: 'filing', schedule: occS('Upper floor') });
-  Object.assign(tx.get(ACTIVITY_TYPE, 'Upper floor 2', true), { typ: 'standing', min: 'seated', max: 'walking', schedule: occS('Upper floor 2') });
+  Object.assign(tx.get(ACTIVITY_TYPE, 'Upper floor 2', true), { typ: 'typing', min: 'seated', max: 'walking', schedule: occS('Upper floor 2') });
 });
 model = importEpJSON(epjson, { fileName: name });
 
@@ -97,8 +101,8 @@ array('light', 'suspended', [14.5, 4.6], [21.5, 6.4], 0, z1, { zone: 'Room B', n
 // Upper floor: 6 desks, ceiling lights
 array('furniture', 'desk', [1.5, 1], [6.5, 10], 1, z2, { zone: 'Upper floor', nx: 2, ny: 3, spX: 2.6, spY: 3 });
 array('light', 'ceiling', [1, 0], [7, 11], 1, z2, { zone: 'Upper floor' });
-// Upper floor 2: a break room of 20 people standing and sitting about; suspended lights, floor lamps
-occ.crowds.push({ id: occ.next++, level: 1, z: z2, shape: { kind: 'rect', c: [16, 6], u: [1, 0], hw: 5, hh: 4 }, count: 20, posture: 'mixed', activity: 'standing', seed: 2026, buffer: 0, zone: 'Upper floor 2' });
+// Upper floor 2: an open office of 12 desks, 4 along x 3 rows; suspended lights, floor lamps
+array('furniture', 'desk', [11.5, 2], [20.5, 10], 1, z2, { zone: 'Upper floor 2', nx: 4, ny: 3, spX: 2.4, spY: 2.6 });
 array('light', 'suspended', [10, 1], [22, 11], 1, z2, { zone: 'Upper floor 2', spX: 3, spY: 2.5 });
 array('light', 'floor', [9, 0], [10, 10], 1, z2, { zone: 'Upper floor 2', nx: 1, ny: 3, spY: 4.5 });
 
@@ -107,5 +111,5 @@ epjson[O.POPULATE_TYPE] = { Populate: { crowds: occ.crowds, lights: occ.lights, 
 const out = path.join(P, 'data', 'rhino', name);
 writeFileSync(out, JSON.stringify(epjson, null, 1));
 const n = (k) => occ[k].length;
-console.log(`${out}: ${zones.length} zones; ${n('furniture')} furniture arrays, ${n('lights')} light arrays, ${n('crowds')} crowd`);
+console.log(`${out}: ${zones.length} zones; ${n('furniture')} furniture arrays, ${n('lights')} light arrays, ${n('crowds')} crowds`);
 for (const z of zones) { const s = zoneSettings(epjson, z); console.log(' ', z, `${A(z).toFixed(0)} m2`, '| people', (s.peoplePerArea * A(z)).toFixed(1), '| lights', (s.lightsPerArea * A(z)).toFixed(0), 'W'); }

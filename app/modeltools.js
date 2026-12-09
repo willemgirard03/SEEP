@@ -396,7 +396,7 @@ export class ModelTools {
       what: 'zone split from a corner',
       mutate: (x) => splitZone(x, i, c.p, b, { fromCorner: true }),
       draw: () => this.box(m.zones[i].plate, z0, z1, true) + faint + this.sharedEdges(chosen.trial, i, chosen.j).map(([p, r]) => this.cut(p, r, z0, z1)).join('')
-        + this.note(c.p, z1, `${['along one face', 'along the other face', 'at 45°'][pick]} · Space for the next`),
+        + this.note(c.p, z1, `${['along one face', 'along the other face', 'at 45°'][pick]} | Space for the next`),
     };
   }
 
@@ -412,7 +412,7 @@ export class ModelTools {
     return {
       what: 'zone split',
       mutate: (x) => splitZone(x, i, a, b, { within: true }),
-      draw: () => this.box(z.plate, z0, z1, true) + shared.map(([p, r]) => this.cut(p, r, z0, z1)).join('') + this.note(a, z1, `along ${along ? 'y' : 'x'} · Space for ${along ? 'x' : 'y'}`),
+      draw: () => this.box(z.plate, z0, z1, true) + shared.map(([p, r]) => this.cut(p, r, z0, z1)).join('') + this.note(a, z1, `along ${along ? 'y' : 'x'} | Space for ${along ? 'x' : 'y'}`),
     };
   }
   // The edges two zones (after a split) share: where the cut runs.
@@ -445,7 +445,7 @@ export class ModelTools {
     return {
       what: 'wall split',
       mutate: (x) => this.splitShared(x, i, k, u, p),
-      draw: () => this.face(m, i, k, true) + line(a[0], a[1], b[0], b[1], { stroke: 'var(--glass)', w: 2.2 }) + (joint ? this.snapMark(a, 'end') : '') + this.note(p, z1, `${Math.round(u * 1000)} | ${Math.round((len - u) * 1000)} mm${joint ? ' · where a wall meets it' : ''}`),
+      draw: () => this.face(m, i, k, true) + line(a[0], a[1], b[0], b[1], { stroke: 'var(--glass)', w: 2.2 }) + (joint ? this.snapMark(a, 'end') : '') + this.note(p, z1, `${Math.round(u * 1000)} | ${Math.round((len - u) * 1000)} mm${joint ? ' | where a wall meets it' : ''}`),
     };
   }
 
@@ -772,7 +772,7 @@ export class ModelTools {
           }
           g += line(a[0], a[1], at[0], at[1], { stroke: 'var(--glass)', w: 1.2, dash: '6 3' });
           const ang = (Math.atan2(r.p[1] - s0[1], r.p[0] - s0[0]) * 180) / Math.PI;
-          if (len > 0.01) g += label((a[0] + at[0]) / 2, (a[1] + at[1]) / 2 - 12, `${Math.round(len * 1000)} mm · ${Math.round(((ang % 360) + 360) % 360)}°`, { size: 9, fill: 'var(--glass)' });
+          if (len > 0.01) g += label((a[0] + at[0]) / 2, (a[1] + at[1]) / 2 - 12, `${Math.round(len * 1000)} mm | ${Math.round(((ang % 360) + 360) % 360)}°`, { size: 9, fill: 'var(--glass)' });
         }
         return g + this.snapMark(at, r.kind) + (e ? this.noteAt(e, pts.length ? "click the wall's end, across the rooms to cut" : "click the wall's start") : '');
       },
@@ -1162,7 +1162,7 @@ export class ModelTools {
           }
           const a = this.P([s0[0], s0[1], z0]);
           g += line(a[0], a[1], at[0], at[1], { stroke: 'var(--glass)', w: 1.2, dash: '6 3' });
-          g += label((a[0] + at[0]) / 2, (a[1] + at[1]) / 2 - 12, `${typed ? `${this.wall.typed}${/[a-z'"″′]/i.test(this.wall.typed) ? '' : ' mm'} typed = ${Math.round(typed * 1000)} mm` : `${Math.round(len * 1000)} mm`} · ${Math.round(((ang % 360) + 360) % 360)}°`, { size: 9, fill: 'var(--glass)' });
+          g += label((a[0] + at[0]) / 2, (a[1] + at[1]) / 2 - 12, `${typed ? `${this.wall.typed}${/[a-z'"″′]/i.test(this.wall.typed) ? '' : ' mm'} typed = ${Math.round(typed * 1000)} mm` : `${Math.round(len * 1000)} mm`} | ${Math.round(((ang % 360) + 360) % 360)}°`, { size: 9, fill: 'var(--glass)' });
         }
         return g;
       },

@@ -530,8 +530,10 @@ body.bartucked .calcbar>.ribbon{display:none}
 .pick-info .scrubnum{cursor:ew-resize}
 .rampmenu{z-index:120; box-shadow:0 6px 18px rgba(0,0,0,.14)}
 .airbox{top:22px}
+.cutscrub{cursor:ew-resize}
+body.cutscrub, body.cutscrub *{cursor:ew-resize !important; user-select:none}
 /* figures beside sliders keep their width, so the sliders do not move as they change */
-.playmenu #play-speed-value{min-width:19ch; text-align:right}
+.playmenu #play-speed-value{width:21ch; min-width:21ch; text-align:right; white-space:nowrap} /* (its longest: 1 h in 9.5 min (6.3×)) */
 .playmenu #play-step-value{min-width:13ch; text-align:right}
 .playmenu #play-max{white-space:normal; max-width:310px; min-height:2.6em}
 .playmenu .layrow:first-child{justify-content:flex-start; gap:14px}
@@ -539,7 +541,7 @@ body.bartucked .calcbar>.ribbon{display:none}
 .ddmenu.playmenu{width:360px; min-width:360px; box-sizing:border-box}
 .playmenu #play-max{display:block; width:100%; max-width:none; height:2.8em; overflow:hidden}
 /* Run ▸ Playback: the speed's figure and the estimate keep their width */
-#play-speed-value{display:inline-block; min-width:19ch; text-align:right; font-variant-numeric:tabular-nums}
+#play-speed-value{display:inline-block; width:21ch; min-width:21ch; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums}
 .ribbon #play-max{display:inline-block; width:46ch; white-space:normal; line-height:1.25}
 
 /* the time picked falls between the data's own times */
@@ -913,3 +915,11 @@ svg.zcls .k{stroke:var(--ink); stroke-width:2.6}
 .kclegend{display:flex; flex-wrap:wrap; gap:4px 10px; margin-top:4px; font-size:11px}
 .kfhint{font-size:11px; margin-top:4px}
 .kfsel{gap:6px; align-items:center; font-size:12px}
+.popsel.changed{border-color:var(--warn);color:var(--warn)}
+.kcsvg .kmark.kwin .kdia{fill:var(--glass)}
+.kflay{position:relative; display:inline-block}
+.kflay>summary{list-style:none}
+.kflay>summary::-webkit-details-marker{display:none}
+.kflaybox{position:absolute; bottom:100%; left:0; z-index:5; background:var(--panel); border:1px solid var(--rule); padding:4px 8px; display:flex; flex-direction:column; gap:2px; white-space:nowrap}
+.box3d{position:absolute; pointer-events:none; border:1px solid var(--glass); background:color-mix(in srgb, var(--glass) 8%, transparent); z-index:4}
+.box3d.crossing{border-style:dashed}

@@ -67,7 +67,7 @@ function daysLabel(ks) {
 function summary(r) {
   if (!r.repeats) return r.dates?.length ? r.dates.map(runLabel).join(', ') : 'no dates yet';
   const every = Math.max(1, r.every || 1);
-  return `${daysLabel(r.days || [])} · ${every === 1 ? 'weekly' : `every ${every} weeks`} · ${r.from === 0 && r.to === YEAR_DAYS - 1 ? 'all year' : `${dayLabel(r.from)} – ${dayLabel(r.to)}`}`;
+  return `${daysLabel(r.days || [])} | ${every === 1 ? 'weekly' : `every ${every} weeks`} | ${r.from === 0 && r.to === YEAR_DAYS - 1 ? 'all year' : `${dayLabel(r.from)} – ${dayLabel(r.to)}`}`;
 }
 // a schedule's name: its own, else one suggested from its days
 function suggested(r) {
@@ -216,8 +216,8 @@ function cards(st, v, ep) {
   const nameBox = (name, hint) => `<div class="scrow"><span class="sclabel">Name</span><input class="popname scnamein" data-sf="name" value="${esc(name || '')}" placeholder="${esc(hint)}" title="Its name (empty: the one suggested; Tab takes it)"></div>`;
   const out = rs.rules.map((r, i) => {
     const on = i === sel, c = cov[i];
-    const status = !r.repeats && !r.dates?.length ? '' : c.wins === 0 ? '<span class="warn">never applies</span>' : `${c.wins} day${c.wins === 1 ? '' : 's'}${c.applies > c.wins ? ` · covered on ${c.applies - c.wins}` : ''}`;
-    let g = `<div class="schedcard${on ? ' on' : ''}${share[i] ? '' : ' dim'}" data-rule="${esc(r.id)}"><div class="scrow scmain"><span class="scgrip" data-grip title="Drag to reorder: a calendar higher up takes the days it shares with those below">⠿</span><i class="scsw" style="background:${col.get(r.profile)}" title="${esc(L(r.profile))}"></i><b class="scname">${esc(nameOf(r))}</b><span class="scsum">${r.repeats ? '' : 'Event · '}${esc(summary(r))}</span><span class="scstat">${status}</span><button type="button" class="scx" data-sx="del" title="Delete this calendar">×</button></div>`;
+    const status = !r.repeats && !r.dates?.length ? '' : c.wins === 0 ? '<span class="warn">never applies</span>' : `${c.wins} day${c.wins === 1 ? '' : 's'}${c.applies > c.wins ? ` | covered on ${c.applies - c.wins}` : ''}`;
+    let g = `<div class="schedcard${on ? ' on' : ''}${share[i] ? '' : ' dim'}" data-rule="${esc(r.id)}"><div class="scrow scmain"><span class="scgrip" data-grip title="Drag to reorder: a calendar higher up takes the days it shares with those below">⠿</span><i class="scsw" style="background:${col.get(r.profile)}" title="${esc(L(r.profile))}"></i><b class="scname">${esc(nameOf(r))}</b><span class="scsum">${r.repeats ? '' : 'Event | '}${esc(summary(r))}</span><span class="scstat">${status}</span><button type="button" class="scx" data-sx="del" title="Delete this calendar">×</button></div>`;
     if (on) {
       g += nameBox(r.name, suggested(r)) + `<div class="scrow scprof">${pick(r.profile)}</div>`;
       g += `<div class="scrow"><label class="chk" title="On: on the days ticked, every week or every few, between From and To. Off: an event, on runs of dates."><input type="checkbox" data-sf="repeats"${r.repeats ? ' checked' : ''}> Repeats</label>`;
@@ -246,7 +246,7 @@ function bars(st, v) {
   for (const f of top > 1 ? [0, 0.25, 0.5, 0.75, 1, 1.5, 2] : [0, 0.25, 0.5, 0.75, 1]) {
     const y = TOP + H - hOf(H, top, f);
     g += `<line x1="${PAD}" x2="${PAD + 24 * W}" y1="${y}" y2="${y}" class="schedgrid${f === 1 && top > 1 ? ' strong' : ''}"/><text x="${PAD - 4}" y="${y + 3}" text-anchor="end" class="schedax">${f.toFixed(2)}</text>`;
-    const r = cnt.at ? cnt.at(f, true) : ppl ? (ppl(f) == null ? '' : `${Math.round(ppl(f))}${f === 1 ? ' typical' : f === top ? ' max' : ''}`) : [target != null ? Math.round(f * target) : null, measured ? Math.round(f * measured) : null].filter((x) => x !== null).join(' · ');
+    const r = cnt.at ? cnt.at(f, true) : ppl ? (ppl(f) == null ? '' : `${Math.round(ppl(f))}${f === 1 ? ' typical' : f === top ? ' max' : ''}`) : [target != null ? Math.round(f * target) : null, measured ? Math.round(f * measured) : null].filter((x) => x !== null).join(' | ');
     if (r) g += `<text x="${PAD + 24 * W + 4}" y="${y + 3}" class="schedax">${r}</text>`;
   }
   vals.forEach((val, i) => {
@@ -257,10 +257,10 @@ function bars(st, v) {
     if (W >= 17 || i === st.hover) g += `<text x="${x + bw / 2}" y="${y - (now ? 10 : 3)}" text-anchor="middle" class="schedval" data-hv="${i}">${val.toFixed(2).replace(/^0/, '')}</text>`;
     if (i % 3 === 0) g += `<text x="${x}" y="${TOP + H + 11}" class="schedax">${i}</text>`;
   });
-  st.prof.querySelector('.schedplot').innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" class="schedsvg"><title>${esc(v.profile ? `${profileLabels(st.epjson()).get(v.profile) || v.profile}: d` : 'D')}rag a bar up or down (Shift: 0.01 steps), or click it to type</title>${g}<text x="${PAD + 24 * W + 4}" y="${TOP - 5}" class="schedax" font-weight="600">${cnt.at ? cnt.head || '' : ppl ? 'people' : [target != null ? 'target' : null, measured ? 'measured' : null].filter(Boolean).join(' · ')}</text></svg>`;
+  st.prof.querySelector('.schedplot').innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" class="schedsvg"><title>${esc(v.profile ? `${profileLabels(st.epjson()).get(v.profile) || v.profile}: d` : 'D')}rag a bar up or down (Shift: 0.01 steps), or click it to type</title>${g}<text x="${PAD + 24 * W + 4}" y="${TOP - 5}" class="schedax" font-weight="600">${cnt.at ? cnt.head || '' : ppl ? 'people' : [target != null ? 'target' : null, measured ? 'measured' : null].filter(Boolean).join(' | ')}</text></svg>`;
   const at = st.hover >= 0 ? st.hover : nowHere, av = at >= 0 ? vals[at] : null;
-  const said = cnt.at ? (av === null ? '' : ` · ${cnt.at(av, false)}`) : ppl ? (ppl(av ?? 0) == null ? '' : ` · ${Math.round(ppl(av))} ${Math.round(ppl(av)) === 1 ? 'person' : 'people'} (typical ${Math.round(cnt.typical)}${cnt.max != null ? `, max ${Math.round(cnt.max)}` : ''})`) : `${target != null ? ` · ${n(av * target)} of ${n(target)} at the target` : ''}${measured ? ` · ${n(av * measured)} of ${n(measured)} measured` : ''}`;
-  st.prof.querySelector('.schedread').textContent = av === null ? '' : `${at === nowHere && st.hover < 0 ? 'Now ' : ''}${String(at).padStart(2, '0')}:00–${String(at + 1).padStart(2, '0')}:00 · ${av.toFixed(2)}${said}`;
+  const said = cnt.at ? (av === null ? '' : ` | ${cnt.at(av, false)}`) : ppl ? (ppl(av ?? 0) == null ? '' : ` | ${Math.round(ppl(av))} ${Math.round(ppl(av)) === 1 ? 'person' : 'people'} (typical ${Math.round(cnt.typical)}${cnt.max != null ? `, max ${Math.round(cnt.max)}` : ''})`) : `${target != null ? ` | ${n(av * target)} of ${n(target)} at the target` : ''}${measured ? ` | ${n(av * measured)} of ${n(measured)} measured` : ''}`;
+  st.prof.querySelector('.schedread').textContent = av === null ? '' : `${at === nowHere && st.hover < 0 ? 'Now ' : ''}${String(at).padStart(2, '0')}:00–${String(at + 1).padStart(2, '0')}:00 | ${av.toFixed(2)}${said}`;
 }
 
 // ----- the month calendar: a pop-up from a card, to pick a first and a last day -----
@@ -309,7 +309,7 @@ function drawPicker() {
     for (let i = 0; i < MONTH_DAYS[m]; i++) {
       const d = d0 + i, w = winnerOf(v.rs, d, v.wd0), who = w < 0 ? v.rs.defName || 'Default' : nameOf(v.rs.rules[w]), prof = w < 0 ? v.rs.def : v.rs.rules[w].profile;
       const cls = [lo !== null && d >= lo && d <= hi ? 'pick' : '', lo !== null && (d === lo || d === hi) ? 'end' : '', start === null && mine(d) ? 'mine' : '', d === st.dayIdx ? 'today' : ''].filter(Boolean).join(' ');
-      g += `<button type="button" class="spday ${cls}" data-pd="${d}" style="--c:${col.get(prof)}" title="${dayLabel(d)} (${SHORT[weekdayKey(d, v.wd0)]}): ${esc(who)}${d === st.dayIdx ? ' · the day picked' : ''}">${i + 1}</button>`;
+      g += `<button type="button" class="spday ${cls}" data-pd="${d}" style="--c:${col.get(prof)}" title="${dayLabel(d)} (${SHORT[weekdayKey(d, v.wd0)]}): ${esc(who)}${d === st.dayIdx ? ' | the day picked' : ''}">${i + 1}</button>`;
     }
     return `${g}</div></div>`;
   };
@@ -317,7 +317,7 @@ function drawPicker() {
   picker.el.innerHTML = `<div class="sphd"><b class="spttl">${esc(nameOf(r))}</b><button type="button" class="popx" data-pk="close" title="Close (Esc)">×</button></div>`
     + `<div class="spnav"><button type="button" class="minibtn" data-pk="mprev" title="The month before">‹</button><b>${MONTH_NAMES[picker.month]}</b><button type="button" class="minibtn" data-pk="mnext" title="The month after">›</button>`
     + `<span class="spyear tipped" title="The calendar year the schedules are set out on: its weekdays are written into the model's run period, so EnergyPlus counts them alike. Changing it moves every calendar's weekdays (events stay on their dates).">Year <button type="button" class="minibtn" data-pk="yprev">‹</button><b>${v.year}</b><button type="button" class="minibtn" data-pk="ynext">›</button></span>`
-    + `</div><div class="spmonths">${month(picker.month)}</div><div class="sphint muted">${esc(how)}${isLeap(v.year) ? ` · EnergyPlus's year has no 29 February, so from March each date falls a weekday earlier than on the ${v.year} calendar` : ''}</div>`;
+    + `</div><div class="spmonths">${month(picker.month)}</div><div class="sphint muted">${esc(how)}${isLeap(v.year) ? ` | EnergyPlus's year has no 29 February, so from March each date falls a weekday earlier than on the ${v.year} calendar` : ''}</div>`;
 }
 function onPick(e) {
   const b = e.target.closest('[data-pk], [data-pd]');

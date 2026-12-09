@@ -107,10 +107,10 @@ export function chair(s, size, X, Y, k, c) {
 // its key figures, short
 function figures(p) {
   if (isAsm(p.cat)) return p.fig || '';
-  if (p.cat === 'window' || p.cat === 'door') return `${mm(p.w)} × ${mm(p.h)} · max ${p.maxFactor.toFixed(2)}`;
-  if (p.cat === 'light') return `${mm(p.w)} × ${mm(p.d)} · ${p.watts} W`;
+  if (p.cat === 'window' || p.cat === 'door') return `${mm(p.w)} × ${mm(p.h)} | max ${p.maxFactor.toFixed(2)}`;
+  if (p.cat === 'light') return `${mm(p.w)} × ${mm(p.d)} | ${p.watts} W`;
   if (p.kind === 'chair') return `${mm(p.w)} × ${mm(p.d)}`;
-  return `${mm(p.w)} × ${mm(p.d)} · ${p.seats} seat${p.seats === 1 ? '' : 's'}`;
+  return `${mm(p.w)} × ${mm(p.d)} | ${p.seats} seat${p.seats === 1 ? '' : 's'}`;
 }
 
 export class ObjLibrary {
@@ -206,6 +206,7 @@ export class ObjLibrary {
         return;
       }
       if (b.dataset.olAct === 'dup' && p) this.api.onDuplicate(p.id);
+      if (/^sync-/.test(b.dataset.olAct) && p) this.api.onOpenSync?.(p.id, b.dataset.olAct.slice(5));
       if (b.dataset.olAct === 'save' && p) this.api.onSave?.(p.id);
       if (b.dataset.olAct === 'del' && p) this.api.onDelete(p.id);
       if (b.dataset.olAct === 'fold') this.setFolded(!this.folded);
@@ -364,10 +365,12 @@ export class ObjLibrary {
     // a window or door type: its size (a window's sill and sash) and its maximum opening factor
     const openingOf = (q) => {
       const uses = q.isNew ? 0 : this.api.uses(q.id), rows = [`<label class="olrow"><span>Name</span><input class="popname" data-ol="name" value="${esc(q.name)}"></label>`];
+      // the selected one changed in its pop-up from its type (its sash): shown here, not saved yet
+      const diff = !q.isNew && mine(q) ? this.api.openDiff?.(q) : null, sash = diff?.sash || q.sash;
       rows.push(num('w', mm(q.w), 'mm', 'Width: of the opening'), num('h', mm(q.h), 'mm', 'Height: of the opening'));
       if (q.cat === 'window') {
         rows.push(num('sill', mm(q.sill), 'mm', 'Sill: the opening above the floor'));
-        rows.push(`<label class="olrow"><span class="tipped" title="Sash: how it opens. Casement: hinged at one side, out; awning: at the top, out; hopper: at the bottom, in">Sash</span><select class="popsel" data-ol="sash">${SASHES.map(([v, l]) => `<option value="${v}"${v === q.sash ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`);
+        rows.push(`<label class="olrow"><span class="tipped" title="Sash: how it opens. Casement: hinged at one side, out; awning: at the top, out; hopper: at the bottom, in">Sash</span><select class="popsel${diff ? ' changed' : ''}" data-ol="sash">${SASHES.map(([v, l]) => `<option value="${v}"${v === sash ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`);
       }
       const asm = this.api.openAsm?.(q);
       if (asm) rows.push(`<label class="olrow"><span class="tipped" title="${q.cat === 'window' ? 'Glazing: the glazing assembly every window of this type takes (a tested one: bring others in from the library, Assemblies). As each is: each keeps its own' : 'Assembly: what every door of this type is made of (any opaque assembly; a door between rooms takes it on both sides). As each is: each keeps its own'}">${q.cat === 'window' ? 'Glazing' : 'Assembly'}</span>${asm}</label>`);
@@ -378,6 +381,12 @@ export class ObjLibrary {
         return `<div class="oledit"><b class="oleditname tipped" title="${q.from ? `From ${esc(q.from)}${n > 1 ? ` (the first of ${n})` : ''}, which has no type yet` : 'From scratch'}">New ${q.cat} type</b>${rows.join('')}</div>`;
       }
       rows.push(`<span class="muted">${uses ? `${uses} placed: ${uses === 1 ? 'it follows' : 'they follow'} a change here` : 'None placed yet'}</span>`);
+      if (diff) {
+        const word = (v) => SASHES.find(([k]) => k === v)?.[1] || v;
+        rows.push(`<span class="warn tipped" title="${esc(`The selected window's sash was changed in its pop-up to ${word(diff.sash)}; the type's is ${word(q.sash)}. Save over gives the type ${word(diff.sash)} (every window of it follows), Save as new makes a type of its own for it, Revert puts it back to ${word(q.sash)}`)}">Changes not saved</span>`);
+        rows.push(`<div class="poprow"><button type="button" class="pbtn" data-ol-act="sync-over" title="The type given this sash: every window of it follows">Save over</button><button type="button" class="pbtn" data-ol-act="dup" title="A copy of this type with the selected window's sash and size, given to it alone (the type stays as it is)">Save as new</button><button type="button" class="pbtn" data-ol-act="sync-revert" title="The selected window back to the type's sash">Revert</button></div>`);
+        return `<div class="oledit"><b class="oleditname">${esc(q.name)}</b>${rows.join('')}</div>`;
+      }
       rows.push(`<div class="poprow">${mine(q) ? `<button type="button" class="pbtn" data-ol-act="dup" title="A copy of this type with the selected one's own size, given to it alone (the type stays as it is)">Save as new</button>` : '<button type="button" class="pbtn" data-ol-act="dup" title="A copy of this type to change on its own, picked to place next">Duplicate</button>'}${q.own ? `<button type="button" class="pbtn danger" data-ol-act="del" ${uses ? 'disabled title="In use: give those another type first"' : 'title="Take this type out of the library"'}>Delete</button>` : ''}</div>`);
       return `<div class="oledit"><b class="oleditname">${esc(q.name)}</b>${rows.join('')}</div>`;
     };
@@ -391,11 +400,11 @@ export class ObjLibrary {
     const configOf = (q) => {
       const rows = [`<label class="olrow"><span>Name</span><input class="popname" data-ol="name" value="${esc(q.name)}"></label>`];
       if (q.isNew) {
-        rows.push(`<span class="muted">${esc(q.zone)} as it is now · ${esc(q.fig)}</span>`);
+        rows.push(`<span class="muted">${esc(q.zone)} as it is now | ${esc(q.fig)}</span>`);
         rows.push(`<div class="poprow"><button type="button" class="pbtn" data-ol-act="save" title="What ${esc(q.zone)} holds now (its people, furniture and lights) saved under this name, to open again later">Save as new</button></div>`);
         return `<div class="oledit"><b class="oleditname tipped" title="${esc(q.zone)} is not saved as a configuration yet">New configuration</b>${rows.join('')}</div>`;
       }
-      rows.push(`<span class="muted">${esc(q.zone)} · ${esc(q.fig)}</span>`);
+      rows.push(`<span class="muted">${esc(q.zone)} | ${esc(q.fig)}</span>`);
       rows.push(q.current ? (q.changed ? `<span class="warn tipped" title="${esc(q.zone)} has changed since this was saved or opened: Save over keeps the changes in it, Save as new keeps them apart, Revert opens it as it was saved">Changes not saved</span>` : `<span class="muted">Open in ${esc(q.zone)}, as saved</span>`) : `<span class="muted">Not open in ${esc(q.zone)}</span>`);
       const btn = (act, word, tip, cls = '') => `<button type="button" class="pbtn${cls}" data-ol-act="${act}" title="${esc(tip)}"${cls.includes('off') ? ' disabled' : ''}>${word}</button>`;
       if (this.api.onConfigKey) {

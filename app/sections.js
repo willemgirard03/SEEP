@@ -208,6 +208,7 @@ for (int i = 0; i < ${MAX}; i++) {
     if (this.planes.length >= MAX) return null;
     const before = this.state(), p = this.make(kind, at, along);
     p.flip = flip;
+    p.dataOff = true; // (its air not shown until Show data is ticked)
     p.id = ++this.count;
     p.name = `Clipping plane ${p.id}`;
     this.planes.push(p);
