@@ -13,9 +13,6 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Seep launcher setup")]
-[assembly: AssemblyProduct("Seep launcher")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
 
 static class Setup
 {
@@ -29,6 +26,13 @@ static class Setup
         try
         {
             EndRunning();
+            // an earlier version's files go (runs stay), so that none is left over
+            if (Directory.Exists(dir))
+            {
+                foreach (string d in Directory.GetDirectories(dir)) if (Path.GetFileName(d) != "runs") Directory.Delete(d, true);
+                foreach (string f in Directory.GetFiles(dir)) File.Delete(f);
+            }
+            long bytes = 0;
             var asm = Assembly.GetExecutingAssembly();
             foreach (string name in asm.GetManifestResourceNames())
             {
@@ -37,10 +41,10 @@ static class Setup
                 string path = Path.Combine(dir, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 using (var gz = new GZipStream(asm.GetManifestResourceStream(name), CompressionMode.Decompress))
-                using (var f = File.Create(path)) gz.CopyTo(f);
+                using (var f = File.Create(path)) { gz.CopyTo(f); bytes += f.Length; }
             }
             Directory.CreateDirectory(Path.Combine(dir, "runs", "live"));
-            Register(dir, exe);
+            Register(dir, exe, bytes);
             Shortcut(exe);
             Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = dir });
             return 0;
@@ -64,7 +68,7 @@ static class Setup
         Thread.Sleep(300); // (its runner ending with it)
     }
 
-    static void Register(string dir, string exe)
+    static void Register(string dir, string exe, long bytes)
     {
         using (var k = Registry.CurrentUser.CreateSubKey("Software\\Classes\\seep"))
         {
@@ -73,19 +77,17 @@ static class Setup
             using (var i = k.CreateSubKey("DefaultIcon")) i.SetValue("", "\"" + exe + "\",0");
             using (var c = k.CreateSubKey("shell\\open\\command")) c.SetValue("", "\"" + exe + "\" \"%1\"");
         }
-        long kb = 0;
-        foreach (var f in new DirectoryInfo(dir).GetFiles("*", SearchOption.AllDirectories)) kb += f.Length / 1024;
         using (var k = Registry.CurrentUser.CreateSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Seep"))
         {
             k.SetValue("DisplayName", "Seep launcher");
-            k.SetValue("DisplayVersion", "0.1.0");
+            k.SetValue("DisplayVersion", Build.Version);
             k.SetValue("Publisher", "Seep");
             k.SetValue("DisplayIcon", "\"" + exe + "\",0");
             k.SetValue("InstallLocation", dir);
             k.SetValue("UninstallString", "\"" + exe + "\" --uninstall");
             k.SetValue("NoModify", 1, RegistryValueKind.DWord);
             k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-            k.SetValue("EstimatedSize", (int)kb, RegistryValueKind.DWord);
+            k.SetValue("EstimatedSize", (int)(bytes / 1024), RegistryValueKind.DWord);
         }
     }
 

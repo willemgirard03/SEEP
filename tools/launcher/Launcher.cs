@@ -24,10 +24,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Seep launcher")]
-[assembly: AssemblyProduct("Seep launcher")]
 [assembly: AssemblyDescription("Seep launcher")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
 
 static class Launcher
 {
@@ -102,6 +99,7 @@ sealed class Runner : IDisposable
         si.CreateNoWindow = true;
         si.RedirectStandardOutput = true;
         si.RedirectStandardError = true;
+        si.EnvironmentVariables["SEEP_LAUNCHER"] = Build.Version; // (reported in /status)
         proc = new Process();
         proc.StartInfo = si;
         var log = Path.Combine(Launcher.Dir, "runner.log");

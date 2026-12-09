@@ -5,10 +5,20 @@
 // Node.js running this script, whose node.exe is the one bundled. The runner is the repository's own:
 // tools/serve.mjs and the modules it imports, found by following its relative imports.
 //
+// Node's licence goes beside node.exe: node-LICENSE-<version>.txt here, for the Node version running
+// this script (from https://github.com/nodejs/node/blob/<version>/LICENSE when Node is updated).
+//
+// Signing: with SEEP_SIGN set, both programs are signed with the Windows SDK's signtool (or the one
+// SIGNTOOL names), SEEP_SIGN giving its arguments between "sign" and the file. A certificate in the
+// user's store:  /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /sha1 <thumbprint>
+// Azure Trusted Signing:  /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256
+//   /dlib <folder>/Azure.CodeSigning.Dlib.dll /dmdf <folder>/metadata.json
+// Without it both are built unsigned, and SmartScreen warns about the downloaded setup.
+//
 //   node tools/launcher/build.mjs
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -18,6 +28,23 @@ const ROOT = path.resolve(HERE, '..', '..');
 const DIST = path.join(HERE, 'dist');
 const CSC = path.join(process.env.WINDIR || 'C:/Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
 if (process.platform !== 'win32' || !existsSync(CSC)) throw new Error(`Needs Windows and its C# compiler (${CSC}).`);
+// The launcher's version: in Settings > Apps, its files' properties and the runner's /status.
+const VERSION = '0.1.0';
+const NODE_LICENSE = path.join(HERE, `node-LICENSE-${process.version}.txt`);
+if (!existsSync(NODE_LICENSE)) throw new Error(`No ${path.basename(NODE_LICENSE)}: save https://github.com/nodejs/node/blob/${process.version}/LICENSE (raw) there.`);
+
+// signtool: SIGNTOOL, else the newest Windows SDK's
+function signtool() {
+  if (process.env.SIGNTOOL) return process.env.SIGNTOOL;
+  const kits = path.join(process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)', 'Windows Kits', '10', 'bin');
+  const found = existsSync(kits) ? readdirSync(kits).filter((d) => d.startsWith('10.')).sort().reverse()
+    .map((d) => path.join(kits, d, 'x64', 'signtool.exe')).find((f) => existsSync(f)) : null;
+  if (!found) throw new Error('SEEP_SIGN is set but no signtool.exe was found: install the Windows SDK, or set SIGNTOOL.');
+  return found;
+}
+// SEEP_SIGN's arguments, split at spaces outside double quotes
+const SIGN = process.env.SEEP_SIGN ? { tool: signtool(), args: [...process.env.SEEP_SIGN.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]) } : null;
+const sign = (file) => SIGN && execFileSync(SIGN.tool, ['sign', ...SIGN.args, file], { stdio: 'inherit' });
 
 rmSync(DIST, { recursive: true, force: true });
 mkdirSync(path.join(DIST, 'payload'), { recursive: true });
@@ -52,10 +79,20 @@ function icon(sizes) {
 const ICO = path.join(DIST, 'seep.ico');
 writeFileSync(ICO, icon([16, 32, 48]));
 
+// the version, compiled into both
+const VERSION_CS = path.join(DIST, 'Version.cs');
+writeFileSync(VERSION_CS, `using System.Reflection;
+[assembly: AssemblyProduct("Seep launcher")]
+[assembly: AssemblyCompany("Seep")]
+[assembly: AssemblyVersion("${VERSION}.0")]
+[assembly: AssemblyFileVersion("${VERSION}.0")]
+static class Build { public const string Version = "${VERSION}"; }
+`);
 const csc = (out, src, extra = []) => execFileSync(CSC, ['/nologo', '/target:winexe', '/optimize+', `/out:${out}`, `/win32icon:${ICO}`,
-  '/r:System.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', ...extra, path.join(HERE, src)], { stdio: 'inherit' });
+  '/r:System.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', ...extra, path.join(HERE, src), VERSION_CS], { stdio: 'inherit' });
 const SEEP = path.join(DIST, 'Seep.exe');
 csc(SEEP, 'Launcher.cs');
+sign(SEEP);
 
 // The runner and the modules it imports (relative imports only: the runner uses no packages).
 function imports(file, seen = new Set()) {
@@ -70,7 +107,7 @@ const nodeVersion = process.version;
 const payload = [
   ['Seep.exe', readFileSync(SEEP)],
   ['runtime/node.exe', readFileSync(process.execPath)],
-  ['runtime/NODE-LICENSE.txt', Buffer.from(`Node.js ${nodeVersion}, under the MIT licence and the licences of the parts it includes:\r\nhttps://github.com/nodejs/node/blob/${nodeVersion}/LICENSE\r\n`)],
+  ['runtime/LICENSE.txt', readFileSync(NODE_LICENSE)], // Node's, with the licences of the parts it includes
   // the runner's .js files are ES modules, as in the repository
   ['package.json', Buffer.from(JSON.stringify({ name: 'seep-launcher', private: true, type: 'module' }, null, 2))],
   ['LICENSE.txt', readFileSync(path.join(ROOT, 'LICENSE'))],
@@ -83,7 +120,9 @@ const resources = payload.map(([rel, body], k) => {
 });
 const SETUP = path.join(DIST, 'SeepSetup.exe');
 csc(SETUP, 'Setup.cs', resources);
+sign(SETUP);
 rmSync(path.join(DIST, 'payload'), { recursive: true, force: true });
+rmSync(VERSION_CS);
 
 const mb = (f) => (readFileSync(f).length / 1e6).toFixed(1);
-console.log(`Seep.exe ${mb(SEEP)} MB; SeepSetup.exe ${mb(SETUP)} MB (node ${nodeVersion}; runner: ${runner.map((f) => path.relative(ROOT, f)).join(', ')})`);
+console.log(`Seep launcher ${VERSION}: Seep.exe ${mb(SEEP)} MB; SeepSetup.exe ${mb(SETUP)} MB, ${SIGN ? 'signed' : 'unsigned'} (node ${nodeVersion}; runner: ${runner.map((f) => path.relative(ROOT, f)).join(', ')})`);

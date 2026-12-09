@@ -1914,6 +1914,10 @@ function setWeather(w) {
 // from, or one at RUNNER: the Seep launcher's (tools/launcher), which seep://start opens, or a
 // developer's npm run serve. runnerBase: where the runner is; runnerStatus: its answer.
 const RUNNER = 'http://localhost:8000';
+// The runner version this page is written for (RUNNER_VERSION in tools/serve.mjs): an older one, from
+// an old launcher, still runs, and the page offers the new launcher.
+const RUNNER_WANT = 2;
+const outdated = () => runner && !!runnerBase && (runnerStatus?.runner ?? 0) < RUNNER_WANT;
 const LAUNCHER = 'https://github.com/willemgirard03/natural-ventilation-visualizer/releases/latest/download/SeepSetup.exe';
 let runner = false, runnerBase = '', runnerStatus = null, yearPicked = false;
 // connecting: the launcher asked for and not yet answered; noLauncher: it did not answer in time.
@@ -1968,9 +1972,13 @@ function eplusStatus() {
   o.dataset.ok = ok ? '1' : '0';
   $('eplus-connect').hidden = runner;
   $('eplus-connect').disabled = !!connecting;
-  $('launcher-offer').hidden = runner || !noLauncher;
+  const old = outdated(), offer = $('launcher-offer');
+  offer.hidden = !old && (runner || !noLauncher);
+  offer.textContent = old ? 'Update the launcher' : 'Get the launcher';
+  offer.title = old ? 'The Seep launcher on this computer is older than this page: download the new one and double-click it to install over the old (runs are kept)'
+    : 'No Seep launcher answered: it links this page to EnergyPlus on this computer. Download and double-click it to install, then Run again';
   o.title = !runner ? `Runs need the Seep launcher on this computer, with EnergyPlus 23.1 (File ▸ Downloads): Run or Connect opens it; this page finds it at ${RUNNER.replace('http://', '')}`
-    : ok ? `EnergyPlus ${s.energyplus}, the version the tool's models are written for: runs are made on this computer`
+    : ok ? `EnergyPlus ${s.energyplus}, the version the tool's models are written for: runs are made on this computer${old ? '. The Seep launcher is older than this page: update it (beside Run, or File ▸ Downloads)' : ''}`
     : `EnergyPlus 23.1 is not installed where its installer puts it${s?.others?.length ? `; ${s.others.join(', ')} is, but the tool's models are written for 23.1 (a model of one version is not read by another without converting it)` : ''}: install 23.1 (File ▸ Downloads), beside any other`;
 }
 function applyHour() {

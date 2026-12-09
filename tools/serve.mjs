@@ -92,12 +92,16 @@ async function runEnergyPlus(req, res) {
 // The web demo calls the runner from its own address: it may use the runner's paths, nothing else.
 // Other sites get no CORS headers, so their pages cannot read the answers, and a run they post is
 // refused. RUNNER_ORIGINS adds addresses (comma separated), for a copy of the tool hosted elsewhere.
+// The runner's version, in /status: raised when the page needs something of the runner it did not
+// do before, so that a page finding an older one (an old Seep launcher) offers the new launcher.
+// SEEP_LAUNCHER: the launcher's own version, when it started this runner.
+const RUNNER_VERSION = 2;
 const ORIGINS = new Set(['https://willemgirard03.github.io', ...(process.env.RUNNER_ORIGINS || '').split(',').filter(Boolean)]);
 const RUNNER_PATH = /^\/(status|run|weather\/.*|runs\/live\/.*)$/;
 function status(res) {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   if (!EPLUS.exe) EPLUS = findEnergyPlus(); // (installed since the runner started)
-  res.end(JSON.stringify({ runner: 1, energyplus: EPLUS.exe ? EPLUS.version : null, want: WANT, others: EPLUS.others, busy: running, weather: weatherFiles() }));
+  res.end(JSON.stringify({ runner: RUNNER_VERSION, launcher: process.env.SEEP_LAUNCHER || null, energyplus: EPLUS.exe ? EPLUS.version : null, want: WANT, others: EPLUS.others, busy: running, weather: weatherFiles() }));
 }
 
 createServer(async (req, res) => {
