@@ -388,11 +388,12 @@ export class GridFlow {
       };
     });
   }
-  // Each person's column of cells in zone zi (0.1 m above their floor to their height), each person an
-  // equal share split over their cells: { cells, share, sum (the share placed) }
+  // Each person's column of cells in zone zi (0.1 m above their floor to their height), each person a
+  // share by their watts (pts' fifth figure; none: equal) split over their cells: { cells, share, sum (the share placed) }
   peopleCells(zi, pts) {
-    const { g } = this, cells = [], share = [], per = 1 / pts.length;
-    for (const [x, y, z, top] of pts) {
+    const { g } = this, cells = [], share = [], all = pts.reduce((s, p) => s + (p[4] ?? 1), 0);
+    for (const [x, y, z, top, w = 1] of pts) {
+      const per = w / all;
       const col = [];
       for (let k = z + 0.1 + g.h / 2; k <= z + top + 1e-9; k += g.h) { const c = cellAt(g, [x, y, k]); if (c >= 0 && g.zone[c] === zi && !col.includes(c)) col.push(c); }
       if (!col.length) { const c = cellAt(g, [x, y, z + 0.1 + g.h / 2]); if (c >= 0 && g.zone[c] === zi) col.push(c); }

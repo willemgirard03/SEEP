@@ -404,3 +404,26 @@ test('window keyframes: kept apart from the zone\'s own, held to the next, the y
   assert.equal(O.winKeysOf(st, 'A').length, 1); // (the window keyframe at 100 taken out, the moved one there)
   assert.equal(O.winKeysOf(st, 'A')[0].wins.w1, 1);
 });
+
+test("activity is each person's: a crowd's, the furniture's (its preset's); a zone's W per person the mean of those present", async () => {
+  const { newOccupancy, presetOf, applyPreset, setPreset, duplicatePreset, presentOf, actOf, wattsOf } = await import('../src/model/occupancy.js');
+  const st = newOccupancy(), desk = presetOf(st, 'desk');
+  const a = applyPreset({ id: 1 }, desk);
+  assert.equal(a.activity, 'seated');
+  assert.equal(actOf({ posture: 'standing' }), 'standing'); assert.equal(actOf({}), 'seated');
+  st.furniture.push(a);
+  const q = duplicatePreset(st, desk), b = applyPreset({ id: 2 }, q);
+  st.furniture.push(b);
+  setPreset(st, q, 'activity', 'typing');
+  assert.equal(b.activity, 'typing'); assert.equal(a.activity, 'seated'); // a duplicate for another activity
+  b.activity = 'writing'; setPreset(st, q, 'd', 0.7);
+  assert.equal(b.activity, 'writing'); // another figure changed: the activity kept
+  // two seated at desks first, then two standing
+  const seat = (i) => ({ key: `f${i}`, name: 'furn:1', zone: 'A', seat: true, unitRank: i, rank: 0, act: 'seated' });
+  const stand = (i) => ({ key: `c${i}`, name: 'crowd:1', zone: 'A', seat: false, unitRank: i, rank: 0, act: 'standing' });
+  const places = [seat(0), seat(1), stand(0), stand(1)], S = wattsOf('seated'), T = wattsOf('standing');
+  assert.ok(Math.abs(presentOf(places, () => 2).zones.A.watts - S) < 1e-9);
+  assert.ok(Math.abs(presentOf(places, () => 4).zones.A.watts - (S + T) / 2) < 1e-9);
+  assert.ok(Math.abs(presentOf(places, () => 6).zones.A.watts - (S + T) / 2) < 1e-9); // the unplaced at the mean of all
+  assert.ok(Math.abs(presentOf(places, () => 0).zones.A.watts - (S + T) / 2) < 1e-9);
+});

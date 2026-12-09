@@ -95,5 +95,8 @@ test('window reveals in the run: the glass set back by its wall\'s thickness, in
   // Room A's Wall 3 lies at y = 0 facing south, the room north of it: the glass moves north by t
   assert.ok(Math.abs(y(toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16] })) - t) < 1e-6);
   assert.equal(y(toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16], reveals: false })), 0);
+  // the windows at the wall's centre: half its thickness outside the glass; at its exterior face: none
+  assert.ok(Math.abs(y(toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16], reveals: 0.5 })) - t / 2) < 1e-6);
+  assert.equal(y(toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16], reveals: 0 })), 0);
   assert.equal(y(model.epjson), 0);
 });

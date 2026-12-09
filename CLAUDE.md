@@ -39,10 +39,10 @@ was built when) and METHODS.md (every method and its source) only for the part y
   drawn at the point; one covered by a pop-up or the library throws, naming it.
 - **Servers:** `.claude/launch.json` one folder up has `natvent` (port 8000) and `natvent-2` (8010),
   both `tools/serve.mjs`; the app is `/app/import.html`. Examples are on the landing page;
-  `S.open('populated')` opens the Rhino example already set up (assemblies, space uses, Max, activity,
-  people, furniture and lights), made by `node tools/populated-example.mjs`. It opens with a year of EnergyPlus results,
+  `S.open('populated')` opens the Rhino example already set up (assemblies, space uses, Max, people
+  (a Typing desk, standing groups: activity is each person's), furniture and lights), made by `node tools/populated-example.mjs`. It opens with a year of EnergyPlus results,
   `data/rhino/pancake-slab populated.eso` (listed in data/index.json; .eso files are ignored by Git):
-  run in the page (Run ▸ whole year, Windows: As in results, weather gw1.0: data/weatherfile-fsstat-typical-year-gw1.0-1108395.epw, the examples' own but Emmenweid's, which is the TDY; last run 9 Dec, with window reveals) and copied from
+  run in the page (Run ▸ whole year, Windows: As in results, weather gw1.0: data/weatherfile-fsstat-typical-year-gw1.0-1108395.epw, the examples' own but Emmenweid's, which is the TDY; last run 9 Dec, with window reveals and activity per person) and copied from
   runs/live. Run it again whenever the example is made again.
 - **Patching big files:** prefer Edit; for many replacements write a Python script to the scratchpad
   and run it (heredocs inside heredocs fail in this shell).

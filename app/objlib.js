@@ -239,7 +239,7 @@ export class ObjLibrary {
         this.api.onPeopleSet?.(p.id, key, v);
         return;
       }
-      if (key === 'sash' || key === 'asm') { this.api.onSet(p.id, key, v); return; }
+      if (key === 'sash' || key === 'asm' || key === 'activity') { this.api.onSet(p.id, key, v); return; }
       if (key !== 'name') {
         v = Number(String(v).replace(',', '.'));
         if (!Number.isFinite(v)) { this.refresh(); return; }
@@ -352,11 +352,17 @@ export class ObjLibrary {
     };
     // the one being changed is the selection's own (its Duplicate is Save as new)
     const mine = (q) => !drawing && st.selected?.cat === q.cat && st.selected.id === q.id;
+    // what people are doing (EnergyPlus's activity level), from the page's list
+    const actSel = (now, tip) => {
+      const acts = this.api.activities?.() || [];
+      if (!acts.length) return '';
+      const grp = [...new Set(acts.map((a) => a.group))].map((g) => `<optgroup label="${esc(g)}">${acts.filter((a) => a.group === g).map((a) => `<option value="${a.key}"${a.key === now ? ' selected' : ''}>${esc(`${a.label} | ${a.met} met`)}</option>`).join('')}</optgroup>`).join('');
+      return `<label class="olrow"><span class="tipped" title="${esc(tip)}">Activity</span><select class="popsel" data-ol="activity">${grp}</select></label>`;
+    };
     const num = (key, v, unit, tip, step = 50) => `<label class="olrow"><span class="tipped" title="${esc(tip)}">${esc(tip.split(':')[0])}</span><span><input class="popnum short" type="number" data-ol="${key}" value="${v}" step="${step}" min="0"> ${unit}</span></label>`;
     // the people drawn next: what they do, how far in from the boundary, how many to the area
     const peopleOf = (q) => {
-      // (their activity is their zone's: its pop-up)
-      const rows = [];
+      const rows = [actSel(q.activity, "Activity: what the people drawn next are doing, for the heat and CO2 each gives (metabolic rates from ASHRAE 55); how many are there at an hour is their zone's occupancy schedule's")];
       rows.push(num('buffer', mm(q.buffer || 0), 'mm', 'Buffer: how far in from the boundary they are kept (beyond the 600 mm they keep from walls)', 50));
       rows.push(num('spacing', mm(q.spacing), 'mm', "Spacing: the least distance between two people's centres. As many as the zone's density gives are drawn, spread as evenly as the boundary allows", 50));
       rows.push('<span class="muted tipped" title="People already drawn keep their own settings: change them in their pop-up">For the people drawn next</span>');
@@ -429,6 +435,7 @@ export class ObjLibrary {
         if (q.kind === 'floor') rows.push(num('height', mm(q.height ?? 1.6), 'mm', "Height: the lamp's shade above the floor"));
         rows.push(num('spacing', mm(q.spacing ?? 1.8), 'mm', 'Spacing: between fittings, both ways, in an array drawn from this preset (each array keeps its own after: its brackets)', 100));
       } else {
+        rows.push(actSel(q.activity || 'seated', `Activity: what those at ${q.kind === 'chair' ? 'these chairs' : 'it'} are doing, for the heat and CO2 each gives (metabolic rates from ASHRAE 55); every array of it follows. For another activity at the same furniture, duplicate it`));
         rows.push(num('h', mm(q.h), 'mm', q.kind === 'chair' ? 'Height: the seat' : 'Height: the top'));
         if (q.kind === 'table') {
           rows.push(num('seats', q.seats, '', 'Seats: the chairs set round it, about 700 mm each along a side', 1));

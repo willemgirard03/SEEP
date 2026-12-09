@@ -65,23 +65,25 @@ test("activity: 0 Min, 1 Typical, 2 Max in straight lines; the met table's watts
   for (const a of Object.values(ACTIVITIES)) { assert.ok(a.group && a.label && a.met > 0); if (a.range) assert.ok(a.range[0] <= a.met && a.met <= a.range[1]); }
 });
 
-test("activity for EnergyPlus: a W/person copy of its schedule, or a constant; the occupancy's copy apart", () => {
-  const busy = Array.from({ length: 24 }, (_, h) => (h === 14 ? 2 : h >= 8 && h < 18 ? 1 : 0));
+test("activity for EnergyPlus: a constant, or hourly as its keyframes change it; the occupancy's schedule apart", () => {
+  const busy = Array.from({ length: 24 }, (_, h) => (h >= 8 && h < 18 ? 1 : 0));
   const ep = {
     People: { P1: { zone_or_zonelist_or_space_or_spacelist_name: 'A', number_of_people_calculation_method: 'People/Area', people_per_floor_area: 0.1, number_of_people_schedule_name: 'Occ', activity_level_schedule_name: 'Act' }, P2: { zone_or_zonelist_or_space_or_spacelist_name: 'B', number_of_people_calculation_method: 'People/Area', people_per_floor_area: 0.1, number_of_people_schedule_name: 'Occ', activity_level_schedule_name: 'Act' } },
     'Schedule:Year': { Occ: year('W') }, 'Schedule:Week:Daily': { W: week('D') }, 'Schedule:Day:Hourly': { D: day(busy) },
   };
-  applyOccupancy(ep, { A: { typical: 10, max: 20 } });
-  assert.deepEqual(applyActivity(ep, { A: { watts: [80, 120, 200], schedule: 'Occ' }, B: { watts: [80, 120, 200], schedule: null } }), ['A', 'B']);
-  assert.equal(ep.People.P1.activity_level_schedule_name, 'Occ activity (A)');
-  assert.equal(ep.People.P1.number_of_people_schedule_name, 'Occ (A)'); // the occupancy's own copy, apart
-  const d = ep['Schedule:Day:Hourly']['D activity (A)'];
-  assert.equal(d.hour_1, 80); assert.equal(d.hour_10, 120); assert.equal(d.hour_15, 200);
-  assert.equal(d.schedule_type_limits_name, ACTIVITY_LIMITS);
-  assert.equal(ep['Schedule:Year']['Occ activity (A)'].schedule_type_limits_name, ACTIVITY_LIMITS);
+  // A: keyframed, seated (105 W) until noon each day, standing (126 W) after; B: one activity
+  const hours = Array.from({ length: 8760 }, (_, h) => (h % 24 < 12 ? 105 : 126));
+  assert.deepEqual(applyActivity(ep, { A: { hours }, B: { watts: 120 }, C: { watts: 120 } }), ['A', 'B']);
+  assert.equal(ep.People.P1.activity_level_schedule_name, 'Activity (A)');
+  assert.equal(ep.People.P1.number_of_people_schedule_name, 'Occ'); // how many: the occupancy's, untouched
+  assert.deepEqual(ep['Schedule:Compact']['Activity (A)'].data.map((x) => x.field), ['Through: 12/31', 'For: AllDays', 'Until: 12:00', 105, 'Until: 24:00', 126]);
+  assert.equal(ep['Schedule:Compact']['Activity (A)'].schedule_type_limits_name, ACTIVITY_LIMITS);
   assert.equal(ep.ScheduleTypeLimits[ACTIVITY_LIMITS].unit_type, 'ActivityLevel');
   assert.equal(ep.People.P2.activity_level_schedule_name, 'Activity (B)');
   assert.equal(ep['Schedule:Constant']['Activity (B)'].hourly_value, 120);
+  // hours all alike: a constant
+  applyActivity(ep, { A: { hours: new Float32Array(8760).fill(110) } });
+  assert.equal(ep['Schedule:Constant']['Activity (A)'].hourly_value, 110);
 });
 
 test("the tool's own CO2: people and activity as populated, else the model's own", async () => {

@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import { importEpJSON, MODEL_VERSION } from '../src/model/import-epjson.js';
 import { exportEpJSON, serializeEpJSON } from '../src/model/export-epjson.js';
 import { frameOf, askNumber } from './sections.js';
-import { View3D, fade, TYPE_COLORS, PROBLEM, OPEN_WINDOW, NO_PRESSURE, co2Color, CO2_SCALE, CATEGORICAL, FIELD_OF } from './view3d.js';
+import { View3D, fade, TYPE_COLORS, PROBLEM, OPEN_WINDOW, NO_PRESSURE, co2Color, CO2_SCALE, CATEGORICAL, FIELD_OF, REVEAL_SHARE } from './view3d.js';
 import { footprintAxis, toAirflowNetwork, freshAirTargets, isToilet } from '../src/model/airflow-network.js';
 import { outdoorAirByZone, requiredOutdoorAir } from '../src/solver/freshair.js';
-import { newOccupancy, POPULATE_TYPE, SPACING, spacingOf, scatter, floorsAt, fittings, lightFittings, lightsAt, LIGHT_TYPES, ACTIVITIES, wattsOf, heatByZone, outline, centreOf, moveShape, turnShape, insidePoly, polyArea, layoutAxis, anchorOf, justSign, countOf, loopsOf, insideShape, shapeArea, kept, linesOf, insetLoops, boxIn, layerOf, overlapCount, ownOverlap, memberRects, convexOverlap, placesOf, presentOf, measuredOf, weldPolys, rng, presetOf, applyPreset, setPreset, duplicatePreset, seatsOf, setFloorsOf, footprintOf, zoneItems, saveConfig, openConfig, overwriteConfig, deleteConfig, configStatus, keyAt, keysOf, setKey, deleteKey, keyItems, shiftKeys, openItems, itemsKey, keyOverEvent, followTies, setWinKey, winKeyAt, winKeyHours } from '../src/model/occupancy.js';
+import { newOccupancy, POPULATE_TYPE, SPACING, spacingOf, scatter, floorsAt, fittings, lightFittings, lightsAt, LIGHT_TYPES, ACTIVITIES, wattsOf, actOf, heatByZone, outline, centreOf, moveShape, turnShape, insidePoly, polyArea, layoutAxis, anchorOf, justSign, countOf, loopsOf, insideShape, shapeArea, kept, linesOf, insetLoops, boxIn, layerOf, overlapCount, ownOverlap, memberRects, convexOverlap, placesOf, presentOf, measuredOf, weldPolys, rng, presetOf, applyPreset, setPreset, duplicatePreset, seatsOf, setFloorsOf, footprintOf, zoneItems, saveConfig, openConfig, overwriteConfig, deleteConfig, configStatus, keyAt, keysOf, setKey, deleteKey, keyItems, shiftKeys, openItems, itemsKey, keyOverEvent, followTies, setWinKey, winKeyAt, winKeyHours } from '../src/model/occupancy.js';
 import { ObjLibrary } from './objlib.js';
 import { mountScheduleEditor, refreshScheduleEditor } from './schededit.js';
 import { landFluid } from './landfluid.js';
@@ -133,33 +133,45 @@ function occApplyLoads(ep) {
   applyOccupancy(ep, occZonePeople());
   applyActivity(ep, occZoneActivity());
 }
-// ----- activity (PLAN.md, Populate into EnergyPlus) -----
-// A zone's activity (its own record, ACTIVITY_TYPE): Min, Typical and Max (keys of ACTIVITIES; Min or
-// Max not chosen: Typical) and a 0-2 schedule (none: Typical all day). null: not set (the model's own).
+// ----- activity (PLAN.md, Activity by people and furniture) -----
+// What people are doing is each place's own (occupancy.js actOf): a crowd's activity, or that of the
+// furniture's library item those at it sit at. A zone's W per person at an hour is the mean of those
+// present then (presentOf: who fills which places as its schedule rises), of the places it holds then
+// (a keyframed zone: its keyframe's). A zone with nothing drawn: the model's own (its People's schedule).
+// (ACTIVITY_TYPE, a zone's own activity, 6-9 Dec: no longer used.)
 const occActRec = (zone) => { const r = model?.epjson?.[ACTIVITY_TYPE]?.[zone]; return r && ACTIVITIES[r.typ] ? r : null; };
-const occActWatts = (r) => [r.min, r.typ, r.max].map((k) => wattsOf(ACTIVITIES[k] ? k : r.typ));
-const occActFraction = (r) => (r.schedule ? scheduleValues(r.schedule)?.[occHour] ?? 1 : 1);
-// W per person in a zone at the hour shown: its activity, else the model's own (its People's schedule)
-function occActNow(zone) {
-  const r = occActRec(zone);
-  if (r) return activityAt(occActWatts(r), occActFraction(r));
-  const p = model?.zones[zone]?.people;
-  return p?.activityLevel ? scheduleValues(p.activityLevel.from?.name)?.[occHour] ?? p.activityLevel.value : null;
+// the model's own W per person in a zone at hour h (its People's activity schedule), or null
+const occModelWatts = (zone, h) => { const p = model?.zones[zone]?.people; return p?.activityLevel ? scheduleValues(p.activityLevel.from?.name)?.[h] ?? p.activityLevel.value : null; };
+// (zone, hour) -> W per person of those present then, or null (nothing drawn in it then); the places
+// (and keyframes' spans) worked out once, each span's people at a number worked out once
+function occActivityBy() {
+  const kp = {}, now = {}, memo = new Map();
+  for (const z of kfZones()) kp[z] = kfSpans(z).map((sp) => ({ from: sp.from, to: sp.to, list: occMeasure(z, sp.items).list }));
+  for (const p of occPlacesNow()) if (p.zone) (now[p.zone] ||= []).push(p);
+  return (zone, h = occHour) => {
+    const sp = kp[zone], si = sp ? sp.findIndex((x) => kfInSpan(x, h, sp.length)) : -1, list = sp ? sp[si]?.list || [] : now[zone] || [];
+    if (!list.length) return null;
+    const pz = model?.zones[zone]?.people, n = occPeopleAt(zone, pz ? scheduleValues(pz.schedule)?.[h] ?? 1 : 1, list.length), key = `${zone}|${si}|${n == null ? '' : Math.round(n)}`;
+    if (!memo.has(key)) memo.set(key, presentOf(list, () => n).zones[zone]?.watts ?? null);
+    return memo.get(key);
+  };
 }
+// W per person in a zone at the hour shown (pres: who is present now, occPresentNow)
+const occActNow = (zone, pres = occPresentNow()) => pres.zones[zone]?.watts ?? occModelWatts(zone, occHour);
 // The people and activity the tool's own CO2 balance takes, as EnergyPlus is given them (occApplyLoads):
 // each zone's people from its Typical, Max (no more than the places drawn) and occupancy schedule, at its
 // activity (not set: the model's own). (zone, hour) -> { people, watts }
 function occCO2Loads() {
-  const by = occPlacesBy(), kp = kfPlaces(), at = (name, h) => (name ? scheduleValues(name)?.[h] ?? 1 : 1);
+  const by = occPlacesBy(), kp = kfPlaces(), at = (name, h) => (name ? scheduleValues(name)?.[h] ?? 1 : 1), actBy = occActivityBy();
   // the places at an hour: a keyframed zone's then (its keyframes), else as drawn now
   const placesAt = (zone, h) => { const sp = kp[zone]; return sp ? sp.find((s) => kfInSpan(s, h, sp.length))?.places ?? 0 : by[zone] || 0; };
   return (zone, hour) => {
     const p = model?.zones[zone]?.people;
     if (!p) return null;
-    const t = occTargetPeople(zone), r = occActRec(zone);
+    const t = occTargetPeople(zone);
     return {
       people: t == null ? null : peopleAt(t, occMaxPeople(zone), at(p.schedule, hour), placesAt(zone, hour)),
-      watts: r ? activityAt(occActWatts(r), at(r.schedule, hour)) : null,
+      watts: actBy(zone, hour),
     };
   };
 }
@@ -179,11 +191,12 @@ function occGainsAt(hour) {
   return out;
 }
 // Where the room air puts each zone's people and lights (grid.js gains): the people present at the hour
-// shown in their places (x, y, floor, height: seated 1.2 m, standing 1.7 m), and each fitting lit at the
+// shown in their places (x, y, floor, height: seated 1.2 m, standing 1.7 m, and their activity's W: their
+// share of the zone's heat), and each fitting lit at the
 // hour (x, y, z: its lamp, watts lit). { zone: { people, lights } }; a zone with nothing drawn is left out.
 function occRoomPlaces(hour) {
   const out = {}, at = (z) => (out[z] ||= { people: [], lights: [] });
-  if (occ.crowds.length || occ.furniture.length) for (const p of occFigures()) if (p.zone) at(p.zone).people.push([p.x, p.y, p.z, p.seated ? 1.2 : 1.7]);
+  if (occ.crowds.length || occ.furniture.length) for (const p of occFigures()) if (p.zone) at(p.zone).people.push([p.x, p.y, p.z, p.seated ? 1.2 : 1.7, wattsOf(p.act)]);
   if (occ.lights.length) {
     const fits = occFitsNow(), lv = occLightsNow(fits, hour).level, zoneOf = new Map(fits.map((f) => [f.key, f.zone]));
     for (const L of occ.lights) {
@@ -203,8 +216,20 @@ function addActAllDay(tx) {
   Object.assign(tx.get('Schedule:Week:Daily', `${ACT_ALLDAY} week`, true), Object.fromEntries(['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'holiday', 'summerdesignday', 'winterdesignday', 'customday1', 'customday2'].map((k) => [`${k}_schedule_day_name`, d])));
   Object.assign(tx.get('Schedule:Year', ACT_ALLDAY, true), { schedule_type_limits_name: 'Fraction', schedule_weeks: [{ schedule_week_name: `${ACT_ALLDAY} week`, start_month: 1, start_day: 1, end_month: 12, end_day: 31 }] });
 }
-// For EnergyPlus (loads.js applyActivity): the zones whose activity is set
-const occZoneActivity = () => Object.fromEntries(Object.keys(model?.zones || {}).map((z) => [z, occActRec(z)]).filter(([, r]) => r).map(([z, r]) => [z, { watts: occActWatts(r), schedule: r.schedule || null }]));
+// For EnergyPlus (loads.js applyActivity): each zone with people drawn in it (now, or at any of its
+// keyframes), hour by hour, the W per person of those present (occActivityBy; hours with nothing drawn:
+// the model's own, else 120 W); a zone with nothing drawn keeps the model's own
+function occZoneActivity() {
+  const by = occActivityBy(), keyed = new Set(kfZones()), placed = occPlacesBy(), out = {};
+  for (const [z, zo] of Object.entries(model?.zones || {})) {
+    if (!zo.people || (!keyed.has(z) && !placed[z])) continue;
+    const hours = new Float32Array(8760);
+    let any = false;
+    for (let h = 0; h < 8760; h++) { const w = by(z, h); any ||= w != null; hours[h] = w ?? occModelWatts(z, h) ?? DEFAULT_WATTS; }
+    if (any) out[z] = { hours };
+  }
+  return out;
+}
 // ----- lights (PLAN.md, Populate into EnergyPlus) -----
 // A zone's lighting setting (its own record, LIGHTS_TYPE): As drawn (off at first: the template's
 // W/m2) and Dimming (on at first: an on order's arrays dim together; off: whole fittings switch on)
@@ -272,7 +297,23 @@ function occFigures(st = occ) {
   return all.filter((p) => occPresent.has(p.key));
 }
 const occLitKey = (lit) => (lit ? [...lit.values()].map((v) => Math.round(v * 20)).join() : '');
-function occDraw() { occLit = occ.lights.length && model ? occLightsNow().level : null; occView.update(occ, occFigures, selected, null, occLit); occPresentKey = `${occPresent ? [...occPresent].join() : ''}|${occLitKey(occLit)}`; ws.selection(); try { if (comfortWanted()) comfortSoon(); } catch { /* before comfort's settings */ } }
+// A crowd set to Fill: as many people as its zone's Max (not set: Typical) less the zone's other places
+// (seats, crowds not filling; crowds filling the same zone in turn), so the places drawn hold the most
+// expected. Worked out as the drawing changes, kept as its count. **own**
+function occFillCount(c, all = null) {
+  const zone = c.zone || peopleOf({ ...c, count: Math.max(1, c.count) }).people.find((p) => p.zone)?.zone, want = zone && (occMaxPeople(zone) ?? occTargetPeople(zone));
+  if (want == null) return { n: c.count, zone, want: null, others: 0 };
+  all ??= placesOf({ ...occ, crowds: occ.crowds.filter((x) => !x.fill) }, peopleOf, (z) => floorsAt(model, z));
+  const earlier = occ.crowds.filter((x) => x.fill && x.id < c.id && x.zone === zone).reduce((t, x) => t + (x.count || 0), 0);
+  const others = all.filter((p) => p.zone === zone).length + earlier;
+  return { n: Math.max(0, Math.ceil(want - 1e-9) - others), zone, want, others };
+}
+function occFillUpdate() {
+  if (!model || !occ.crowds.some((c) => c.fill)) return;
+  const all = placesOf({ ...occ, crowds: occ.crowds.filter((x) => !x.fill) }, peopleOf, (z) => floorsAt(model, z));
+  for (const c of occ.crowds.filter((x) => x.fill).sort((a, b) => a.id - b.id)) c.count = occFillCount(c, all).n;
+}
+function occDraw() { occFillUpdate(); occLit = occ.lights.length && model ? occLightsNow().level : null; occView.update(occ, occFigures, selected, null, occLit); occPresentKey = `${occPresent ? [...occPresent].join() : ''}|${occLitKey(occLit)}`; ws.selection(); try { if (comfortWanted()) comfortSoon(); } catch { /* before comfort's settings */ } }
 // the hour shown changed (solveAir): redrawn only when who is present, or how lit the lights are, has changed
 let zoneNoteKey = '';
 function occHourNow(hourAt) {
@@ -1404,7 +1445,7 @@ async function rerun(year = false) {
   // a week kept at the step asked (EnergyPlus reporting at its 10-minute timesteps, averaged); a year hourly
   const step = year ? 60 : runStep();
   const epjson = toAirflowNetwork(model, {
-    states: linkStates(), openFactors, sashes: pivoted, windowKeys: wk, runPeriod: [da.month, da.day, db.month, db.day], skipSizing: true, surfaceTemperatures: true,
+    states: linkStates(), openFactors, sashes: pivoted, windowKeys: wk, reveals: REVEAL_SHARE[$('window-depth').value] ?? 1, runPeriod: [da.month, da.day, db.month, db.day], skipSizing: true, surfaceTemperatures: true,
     gradual: $('run-gradual').checked, systemLess: systemLessOn(), ...(step < 60 ? { reporting: 'Timestep', timestepsPerHour: 6 } : {}),
   });
   // the people and lights drawn: each zone's measured loads (where none are drawn, its target)
@@ -1617,8 +1658,9 @@ $('info').addEventListener('input', (e) => {
   if (out) out.textContent = `${Math.round(a * 100)}%`;
 });
 $('info').addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-act=zkf], button[data-act=wkf]');
+  const b = e.target.closest('button[data-act=zkf], button[data-act=wkf], button[data-act=zcfgsave]');
   if (!b) return;
+  if (b.dataset.act === 'zcfgsave') { const id = configStatus(occ, b.dataset.zone, cfgZoneOf).id; if (id != null) occLib.api.onConfigSave(id); else cfgNew(b.dataset.zone); showInfo(current()); return; }
   if (b.dataset.act === 'wkf') { const w = kfSelWindows(); wkKey(w.length ? w : [b.dataset.name]); return; }
   const zs = multiNames && multiKind === 'zone' ? multiNames : [b.dataset.zone];
   wkKey(wkLinks().filter((l) => zs.includes(l.from)).map((l) => l.name), `${zs.length === 1 ? zs[0] : `${zs.length} zones`}' windows`);
@@ -2869,24 +2911,15 @@ function zoneRows(z) {
     }
   }
   rows.push(...occBudget(z.name));
-  // the zone's activity: Min, Typical and Max from the baselines, on a 0-2 schedule
+  // the configuration it holds (the library's), to open another or save what it holds; what its people
+  // are doing is theirs (each crowd's, each piece of furniture's)
   if (z.people) {
-    const ar = occActRec(z.name), ACT = Object.entries(ACTIVITIES);
-    const grp = (cur) => [...new Set(ACT.map(([, a]) => a.group))].map((g) => `<optgroup label="${esc(g)}">${ACT.filter(([, a]) => a.group === g).map(([k, a]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${esc(`${a.label} | ${a.met} met`)}</option>`).join('')}</optgroup>`).join('');
-    const aTip = 'What its people are doing, for the heat and CO2 each gives: metabolic rates from ASHRAE 55 (Table 5.2.1.2), 1 met = 58.2 W/m² of skin, an adult 1.8 m². One for the whole zone; its schedule takes it from Min (0) through Typical (1) to Max (2).';
-    const own = z.people.activityLevel ? `The model's (${fmt(z.people.activityLevel.value, 0)} W)` : "The model's";
-    rows.push(popSec('Activity', aTip),
-      `<span class="popkv"><span class="tipped" title="1.0 on the activity schedule; not set: the model's own activity schedule">Typical</span><select class="popsel" data-zact="typ"><option value=""${ar ? '' : ' selected'}>${esc(own)}</option>${grp(ar?.typ)}</select></span>`);
-    if (ar) {
-      const loads = loadSchedules(ep), cur = ar.schedule || ACT_ALLDAY, v = occActFraction(ar), w = occActWatts(ar);
-      const opts = schedulesOfType(ep, 'Fraction', cur).filter((n) => n !== ACT_ALLDAY && (loads.has(n) || n === cur)).map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
-      rows.push(
-        `<span class="popkv sub"><span class="tipped" title="0 on the activity schedule">Min</span><select class="popsel" data-zact="min">${grp(ar.min || ar.typ)}</select></span>`,
-        `<span class="popkv sub"><span class="tipped" title="2.0 on the activity schedule">Max</span><select class="popsel" data-zact="max">${grp(ar.max || ar.typ)}</select></span>`,
-        `<select class="popsel wide" data-zact="schedule" title="The schedule its activity follows, 0 Min, 1 Typical, 2 Max (one of the model's: the occupancy's keeps it in step with who is there; its first edit gives the activity a copy of its own)"><option value="${esc(ACT_ALLDAY)}"${cur === ACT_ALLDAY ? ' selected' : ''}>Typical all day</option><optgroup label="This model's">${opts}</optgroup></select>`,
-        ...(ep['Schedule:Year']?.[cur] || ep['Schedule:Constant']?.[cur] ? [schedBox('act')] : []),
-        `<span title="Each person's heat now (total, as EnergyPlus's activity level): ${fmt(w[0], 0)} W at Min, ${fmt(w[1], 0)} Typical, ${fmt(w[2], 0)} Max">${fmt(activityAt(w, v), 0)} W per person now (${fmt(v, 2)} on the schedule)</span>`);
-    }
+    const cfgs = (occ.configs || []).filter((c) => c.zone === z.name), st = configStatus(occ, z.name, cfgZoneOf), cur = st.id != null ? cfgFind(st.id) : null;
+    const pres = occPresentNow(), w = occActNow(z.name, pres), drawn = pres.zones[z.name] != null;
+    const sTip = cur ? (st.changed ? `What ${z.name} holds now saved over ${cur.name}` : `${z.name} holds ${cur.name} as saved`) : `What ${z.name} holds now (its people, furniture and lights) saved as a new configuration, in the library`;
+    rows.push(popSec('Configuration', "Its people, furniture and lights kept under a name (Populate ▸ Configurations, in the library): open another, or save what it holds. Keyframes change them through the day"),
+      `<span class="popkv"><span class="tipped" title="The configuration it holds: another opens it here, replacing what the zone holds (Ctrl+Z puts it back)">Configuration</span><span class="popv"><select class="popsel" data-zcfg>${cur ? '' : `<option value="" selected>${cfgs.length ? 'None open' : 'None saved'}</option>`}${cfgs.map((c) => `<option value="${c.id}"${cur?.id === c.id ? ' selected' : ''}>${esc(c.name)}${cur?.id === c.id && st.changed ? ' (changed)' : ''}</option>`).join('')}</select> <button type="button" class="pbtn" data-act="zcfgsave" data-zone="${esc(z.name)}" title="${esc(sTip)}"${cur && !st.changed ? ' disabled' : ''}>${cur ? 'Save' : 'Save as new'}</button></span></span>`,
+      ...(w ? [`<span class="tipped" title="${esc(drawn ? 'Each person present now at their own activity (a crowd\'s, or the furniture\'s they sit at: set in their pop-up or the library), averaged: EnergyPlus\'s activity level for the zone, hour by hour' : 'Nothing drawn in it: the model\'s own activity')}">${fmt(w, 0)} W per person now${drawn ? '' : " (the model's)"}</span>`] : []));
   }
   rows.push(popSec('Loads'),
     `<span class="popkv"><span class="tipped" title="Typical: the lighting power per square metre of floor at 1.0 on the schedule (the space use's). Lights drawn are drawn to it: those over it stay off.">Lights</span>${popNum('lightsPerArea', s.lightsPerArea, 'W/m²', 'Lighting power per square metre of floor, at full use', 2)}</span>`);
@@ -2906,7 +2939,9 @@ function zoneRows(z) {
     `<span class="popkv"><span>Outdoor air</span>${popNum('outdoorAirPerPerson', s.outdoorAirPerPerson === null ? null : s.outdoorAirPerPerson * 1000, 'L/s·person', 'Mechanical outdoor air per person', 2, ' data-scale="0.001"')}</span>`,
     `<span class="popkv"><span></span>${popNum('outdoorAirPerArea', s.outdoorAirPerArea === null ? null : s.outdoorAirPerArea * 1000, 'L/s·m²', 'Mechanical outdoor air per square metre of floor', 3, ' data-scale="0.001"')}</span>`,
     `<span class="popkv"><span>Infiltration</span>${popNum('infiltrationAch', s.infiltrationAch, 'ach', 'Air changes per hour leaking in', 3)}</span>`,
-    `<span class="popkv"><span>Windows open above</span>${popNum('ventMinIndoor', s.ventMinIndoor, '°C', 'Natural ventilation: the room temperature above which its windows open', 1)}</span>`);
+    `<span class="popkv"><span>Windows open above</span>${popNum('ventMinIndoor', s.ventMinIndoor, '°C', 'Natural ventilation: the room temperature above which its windows open', 1)}</span>`,
+    ...(s.ventMinOutdoor != null ? [`<span class="popkv"><span class="tipped" title="Its windows open for warmth only with outdoors between these (and warmer inside than out): below, too cold to let in; above, too hot. -100 and 100: no limit. The fresh air by CO2 and floor area (runs without systems) opens them whatever the weather.">Outdoors from</span>${popNum('ventMinOutdoor', s.ventMinOutdoor, '°C', 'The lowest outdoor temperature its windows open at for warmth', 1)}</span>`,
+      `<span class="popkv"><span>to</span>${popNum('ventMaxOutdoor', s.ventMaxOutdoor, '°C', 'The highest outdoor temperature its windows open at for warmth', 1)}</span>`] : []));
   // its windows' opening now, all at once ("varies" where they differ), and kept as a keyframe
   const zw = net ? wkLinks().filter((l) => l.from === z.name) : [];
   if (zw.length) {
@@ -3343,11 +3378,11 @@ function comfortNow() {
   if (comfortCache?.key === key && comfortCache.airflow === airflow) return comfortCache;
   const temps = weather ? weather.hours.map((h) => h.t) : null;
   const tpma = temps ? prevailingMean(temps, day) : null, t6 = temps ? temps[hourIndex(day, 6)] : Number($('t-out').value);
-  const rm = radiantMeans(model, airflow.conditions.surfaceT || {}), P = airflow.outdoor?.pressure ?? 101325, zones = {};
+  const rm = radiantMeans(model, airflow.conditions.surfaceT || {}), P = airflow.outdoor?.pressure ?? 101325, zones = {}, pres = occPresentNow();
   for (const z of Object.keys(model.zones)) {
     const r = results ? zoneAtTime(results, z, H, P) : null, ta = airflow.conditions.zones?.[z]?.t ?? r?.t ?? 20;
     const tr = r?.mrt ?? rm[z] ?? ta, w = r?.w ?? null;
-    const watts = occActNow(z) ?? DEFAULT_WATTS;
+    const watts = occActNow(z, pres) ?? DEFAULT_WATTS;
     zones[z] = { tr, from: r?.mrt != null ? 'EnergyPlus' : rm[z] != null ? 'its surfaces' : 'its air', pa: w != null ? (P * w) / (0.621945 + w) : null, met: metOf(watts) };
   }
   comfortCache = { key, airflow, tpma, t6, zones };
@@ -3356,12 +3391,14 @@ function comfortNow() {
 // The clothing's clo before a chair and movement: the ensemble picked, or the dynamic model's today.
 const comfortClo = (c) => (COMFORT.clothing === 'dynamic' ? cloDynamic(c.t6) : ENSEMBLES[Number(COMFORT.clothing)]?.[1] ?? 0.61);
 // Comfort at air temperature ta (degC) and speed vel (m/s) in a zone: the adaptive model's K from its
-// comfort temperature (comfort.js adaptive), or PMV; null where unknown (no zone, no weather file).
-function comfortValue(kind, ta, vel, zone, seated = false) {
+// comfort temperature (comfort.js adaptive), or PMV (at met, a person's own activity; else the zone's
+// people's); null where unknown (no zone, no weather file).
+function comfortValue(kind, ta, vel, zone, seated = false, met = null) {
   const c = comfortNow(), z = c?.zones[zone];
   if (!z || !Number.isFinite(ta)) return null;
   if (kind === 'adaptive') return c.tpma == null ? null : adaptive(operative(ta, z.tr), c.tpma, vel).dev;
-  return pmvPpd({ ta, tr: z.tr, vel, pa: z.pa, met: z.met, clo: cloOf(comfortClo(c), { seated, chair: COMFORT.chair, met: z.met }) }).pmv;
+  met ??= z.met;
+  return pmvPpd({ ta, tr: z.tr, vel, pa: z.pa, met, clo: cloOf(comfortClo(c), { seated, chair: COMFORT.chair, met }) }).pmv;
 }
 // The same, in words, for the probes.
 function comfortText(kind, ta, vel, zone, seated = false) {
@@ -3403,9 +3440,10 @@ function comfortPeople() {
       const ok = at.filter(Boolean), n = ok.length;
       if (!n) continue;
       const t = ok.reduce((x, q) => x + q.t, 0) / n, v = ok.reduce((x, q) => x + q.v, 0) / n;
-      const e = { t, v, zone, seated: p.seated, level: occFind(p.name)?.level ?? null, adaptive: comfortValue('adaptive', t, v, zone, p.seated), pmv: comfortValue('pmv', t, v, zone, p.seated), vgrad: null, vg: null };
+      const met = metOf(wattsOf(p.act));
+      const e = { t, v, zone, seated: p.seated, level: occFind(p.name)?.level ?? null, adaptive: comfortValue('adaptive', t, v, zone, p.seated), pmv: comfortValue('pmv', t, v, zone, p.seated, met), vgrad: null, vg: null };
       if (n === 3 && v <= VGRAD_STILL) {
-        const ts = comfortValue('pmv', (at[1].t + at[2].t) / 2, (at[1].v + at[2].v) / 2, zone, p.seated);
+        const ts = comfortValue('pmv', (at[1].t + at[2].t) / 2, (at[1].v + at[2].v) / 2, zone, p.seated, met);
         if (ts !== null) { e.vg = { ...verticalGradient(at[0].t, at[2].t, H[2], ts), ts }; e.vgrad = e.vg.ppd; }
       }
       if (e.adaptive !== null || e.pmv !== null) vals.set(p.key, e);
@@ -4310,6 +4348,7 @@ function render(m) {
   if (saved) {
     for (const k of ['crowds', 'lights', 'furniture']) occ[k] = occClone(saved[k] || []);
     occ.configs = occClone(saved.configs || []); occ.zoneCfg = occClone(saved.zoneCfg || {}); occ.keys = occClone(saved.keys || []);
+    for (const p of saved.lib || []) if (!presetOf(occ, p.id)) occ.lib.push(occClone(p)); // (its library items of its own: e.g. a desk for typing)
     for (const it of [...occ.lights, ...occ.furniture]) {
       const b = it.box;
       if (!it.confine?.shape && !it.confine?.zones?.length && b.bw > 0 && b.bh > 0) it.confine = { ...(it.confine || {}), shape: { kind: 'rect', c: [...b.c], u: [...b.u], hw: b.bw / 2, hh: b.bh / 2 } };
@@ -4937,6 +4976,8 @@ function onChange(e) {
     applyEdit((tx, m) => { if (TYPICAL_ASSEMBLIES[t.value]) addTypicalAssembly(tx, t.value); for (const x of list) setSurfaceConstruction(tx, m, x.name, t.value); }, `${zone} ${t.dataset.zcons} assembly ${t.value}`);
     return;
   }
+  // the configuration it holds (opened), and the activity of that one or, with none open, the zone's own
+  if (t.matches('[data-zcfg]') && zone) { t.blur(); if (t.value) cfgPick(t.value); showInfo(current()); return; }
   // the zone's activity (ACTIVITY_TYPE, the tool's own record; Typical not set: none)
   if (t.matches('[data-zact]') && zone) {
     const k = t.dataset.zact, v = t.value;
@@ -6858,7 +6899,7 @@ const occNameOf = (it) => `${occKind(it)}:${it.id}`;
 const OCC_PEOPLE = [{ id: 'seated', name: 'Seated' }, { id: 'standing', name: 'Standing' }];
 let occPeopleNext = 'seated';
 // each one's settings for the people drawn next (the library's People pane): spacing (m, the least between them)
-const occPeopleSet = { seated: { activity: 'typing', buffer: 0, spacing: SPACING.seated }, standing: { activity: 'standing', buffer: 0, spacing: SPACING.standing } };
+const occPeopleSet = { seated: { activity: 'seated', buffer: 0, spacing: SPACING.seated }, standing: { activity: 'standing', buffer: 0, spacing: SPACING.standing } };
 // always there with a model (folded to the side or open: its own ‹ and ›, remembered in this browser)
 const occLibOpen = true;
 // opened at a tab: a tool with things in it started (Window, Door: Openings; People, Furniture, Lights:
@@ -7249,13 +7290,14 @@ function kfJump(dir) {
 function kfSpans(zone) {
   kfTie();
   const ks = keysOf(occ, zone).filter((k) => keyItems(occ, k));
-  return ks.length ? ks.map((k, i) => ({ from: k.h, to: (ks[i + 1] ?? ks[0]).h, items: keyItems(occ, k) })) : null;
+  return ks.length ? ks.map((k, i) => ({ from: k.h, to: (ks[i + 1] ?? ks[0]).h, items: keyItems(occ, k), cfg: k.cfg ?? null })) : null;
 }
 const kfInSpan = (s, h, n) => n === 1 || (s.from <= s.to ? h >= s.from && h < s.to : h >= s.from || h < s.to);
 // what items give a zone: its places, and its light fittings
 function occMeasure(zone, items) {
   const S = { ...occ, crowds: items.crowds || [], furniture: items.furniture || [], lights: items.lights || [] }, fl = (z) => floorsAt(model, z);
-  return { places: placesOf(S, peopleOf, fl).filter((p) => p.zone === zone).length, fits: lightFittings(S, fl).filter((f) => f.zone === zone) };
+  const list = placesOf(S, peopleOf, fl).filter((p) => p.zone === zone);
+  return { places: list.length, list, fits: lightFittings(S, fl).filter((f) => f.zone === zone) };
 }
 // a zone's lights for EnergyPlus from its fittings: the watts at 1.0, and (switched) the fraction lit at each schedule value
 function occLightsOf(zone, fits) {
@@ -7486,7 +7528,13 @@ const occLib = new ObjLibrary($('objlib'), {
     popMessage(`${zones.length === 1 ? `${zones[0]} saved as a configuration` : `${zones.length} zones saved as configurations`}${name ? ` (${name})` : ''}.`);
     occLibShow();
   },
-  onConfigSet: (id, key, v) => { const c = cfgFind(id); if (c && key === 'name' && v !== c.name) occCommit('configuration renamed', () => { c.name = v; }); occLibShow(); },
+  onConfigSet: (id, key, v) => {
+    const c = cfgFind(id);
+    if (c && key === 'name' && v !== c.name) occCommit('configuration renamed', () => { c.name = v; });
+    if (c && key === 'activity' && (v || null) !== (c.activity || null)) occCommit(`${c.name} activity: ${v ? ACTIVITIES[v]?.label : "the zone's"}`, () => { if (ACTIVITIES[v]) c.activity = v; else delete c.activity; });
+    occLibShow(); if (key === 'activity') showInfo(current());
+  },
+  activities: () => Object.entries(ACTIVITIES).map(([key, a]) => ({ key, label: a.label, group: a.group, met: a.met })),
   onConfigSave: (id) => { const c = cfgFind(id); if (c) occCommit(`${c.name} saved`, () => overwriteConfig(occ, c.id, cfgZoneOf)); occLibShow(); },
   onConfigDelete: (id) => { const c = cfgFind(id); if (c) occCommit(`${c.name} deleted`, () => deleteConfig(occ, c.id)); occLib.focus = null; occLibShow(); },
   lib: () => [...occ.lib, ...OPEN_TYPES.filter((t) => t.cat === 'window'), openNew('window'), ...OPEN_TYPES.filter((t) => t.cat === 'door'), openNew('door'), ...asmItems()],
@@ -8620,6 +8668,8 @@ function occZoneRows(it, in3d = false) {
     `<span class="popkv"><span class="tipped" title="${esc(pTip)}">Priority</span><span class="popv"><select class="popsel" data-occ="priority" data-id="${it.id}">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${i + 1 === pr ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></span></span>`,
   ];
 }
+// the activities as options, grouped (ASHRAE 55's list), now selected
+const actOpts = (now) => [...new Set(Object.values(ACTIVITIES).map((a) => a.group))].map((g) => `<optgroup label="${esc(g)}">${Object.entries(ACTIVITIES).filter(([, a]) => a.group === g).map(([k, a]) => `<option value="${k}"${k === now ? ' selected' : ''}>${esc(`${a.label} | ${a.met} met`)}</option>`).join('')}</optgroup>`).join('');
 function occRows(kind, name) {
   const it = occFind(name);
   if (!it) return { title: kind === 'crowd' ? 'People' : kind === 'furn' ? 'Furniture' : 'Light', rows: [] };
@@ -8629,14 +8679,14 @@ function occRows(kind, name) {
   const draft = '<span class="muted" title="What is drawn caps its zone: a rerun or an export gives EnergyPlus each zone’s people and lights as averages, no more than the places and fittings drawn. In the room air, the people present and the lights on give their heat and CO₂ where they are.">Counted for EnergyPlus; placed in the room air</span>';
   const del = `<button type="button" class="pbtn danger" data-occ-act="del" data-kind="${kind}" data-id="${it.id}" title="Take ${kind === 'crowd' ? 'these people' : kind === 'furn' ? 'this furniture' : 'this light'} out (Delete); Ctrl+Z puts ${kind === 'crowd' ? 'them' : 'it'} back">Delete</button>`;
   if (kind === 'crowd') {
-    const r = peopleOf(it), az = it.zone || r.people.find((p) => p.zone)?.zone, ar = az && occActRec(az), w = (az && occActNow(az)) ?? wattsOf(it.activity);
+    const r = peopleOf(it), w = wattsOf(actOf(it)), fl = it.fill ? occFillCount(it) : null;
     return {
       title: `People | ${r.fitted}`,
       rows: [
-        `<span class="popkv"><span class="tipped" title="How many people within the boundary: drag the number left or right, or type it. They are spread as evenly as the boundary allows, 600 mm from walls and at least their spacing apart; those that do not fit are left out.">People</span><span class="popv"><input class="popnum short scrubnum" data-occ="count" data-id="${it.id}" data-min="1" data-max="500" data-per="0.25" value="${it.count}" title="Drag left or right, or type">${r.fitted < it.count ? ` <span class="warn" title="The boundary holds no more at this spacing">${r.fitted} fit</span>` : ''}</span></span>`,
+        `<span class="popkv"><span class="tipped" title="How many people within the boundary: drag the number left or right, or type it. They are spread as evenly as the boundary allows, 600 mm from walls and at least their spacing apart; those that do not fit are left out.">People</span><span class="popv"><input class="popnum short scrubnum" data-occ="count" data-id="${it.id}" data-min="1" data-max="500" data-per="0.25" value="${it.count}" title="Drag left or right, or type"${it.fill ? ' disabled' : ''}> <label class="chk" title="${esc(fl ? (fl.want == null ? 'Fill: its zone has no people set' : `Fill: as many as ${fl.zone}'s ${occMaxPeople(fl.zone) != null ? 'Max' : 'Typical'} (${fmt(fl.want, 1)}) less its other places (${fl.others}), kept so as the zone changes`) : "Fill: as many as its zone's Max (not set: Typical) less the zone's other places, kept so as they change")}"><input type="checkbox" data-occ="fill" data-id="${it.id}"${it.fill ? ' checked' : ''}> Fill</label>${r.fitted < it.count ? ` <span class="warn" title="The boundary holds no more at this spacing">${r.fitted} fit</span>` : ''}</span></span>`,
         `<span class="popkv"><span class="tipped" title="The least distance between two people's centres: drag the figure left or right, or type it. Fewer than fit are spread further apart, as evenly as the boundary allows.">Spacing</span><span class="popv"><input class="popnum short scrubnum" data-occ="spacing" data-id="${it.id}" data-min="300" data-max="5000" data-per="10" value="${Math.round(spacingOf(it) * 1000)}" title="Drag left or right, or type (mm)"> mm min</span></span>`,
         `<span class="popkv"><span class="tipped" title="Seated on chairs, standing, or about half of each">Posture</span><span class="popv"><select class="popsel" data-occ="posture" data-id="${it.id}">${opt([['seated', 'Seated'], ['standing', 'Standing'], ['mixed', 'Mixed']], it.posture)}</select></span></span>`,
-        `<span class="popkv"><span class="tipped" title="What they are doing is their zone's: its Activity, in its pop-up (Min, Typical and Max on a schedule)">Activity</span><span class="popv">${ar ? esc(`${ACTIVITIES[ar.typ].label} | ${ACTIVITIES[ar.typ].met} met`) : az ? "The model's" : 'No zone'}${az ? ` <span class="muted">(${esc(az)})</span>` : ''}</span></span>`,
+        `<span class="popkv"><span class="tipped" title="What they are doing, for the heat and CO2 each gives (metabolic rates from ASHRAE 55; 1 met = 58.2 W/m² of skin, an adult 1.8 m²); how many are there at an hour is their zone's occupancy schedule's">Activity</span><span class="popv"><select class="popsel" data-occ="activity" data-id="${it.id}">${actOpts(actOf(it))}</select></span></span>`,
         `<span class="popkv"><span class="tipped" title="How far in from the boundary they are kept (beyond the 600 mm they keep from walls): drag the figure left or right, or type it. It holds them in; none are taken away while they fit.">Buffer</span><span class="popv"><input class="popnum short scrubnum" data-occ="buffer" data-id="${it.id}" data-min="0" data-max="5000" data-per="10" value="${Math.round((it.buffer || 0) * 1000)}" title="Drag left or right, or type (mm)"> mm</span></span>`,
         ...occZoneRows(it, in3d),
         `<span class="popkv"><span class="tipped" title="The scatter's variation: another number, another arrangement of the same people (the same number always gives the same one)">Seed</span><span class="popv">${num('seed', it.seed, '', 'Seed')} <button type="button" class="pbtn" data-occ-act="reshuffle" data-id="${it.id}" title="Another seed, at random">Shuffle</button></span></span>`,
@@ -8670,6 +8720,7 @@ function occRows(kind, name) {
     `<span class="popkv"><span class="tipped" title="The boundary the array fills: laid along its main direction, as many ${word} as fit both ways at its spacing or number, those over its edge or within the buffer of it left out. Selected, its grips change it in the view; Edit boundary draws it again from its lines (delete some, draw or pick more).">Boundary</span><span class="popv">${bound} <button type="button" class="pbtn" data-occ-act="editab" data-name="${kind}:${it.id}" title="Draw its boundary, or again from its lines: Delete takes off the line under the pointer, draw or pick more, or take zones; Enter keeps it (the array laid along it again), Esc turns to selecting lines, Esc again leaves it as it was">Edit boundary</button></span></span>`,
     ...(it.confine ? [`<span class="popkv"><span class="tipped" title="How far in from the boundary each ${furn ? 'piece (with its chairs)' : 'fitting'} must lie to be kept: drag the figure left or right, or type it.">Buffer</span><span class="popv"><input class="popnum short scrubnum" data-occ="buffer" data-id="${it.id}" data-min="0" data-max="3000" data-per="10" value="${Math.round((it.buffer || 0) * 1000)}" title="Drag left or right, or type (mm)"> mm</span></span>`] : []),
   );
+  if (furn && p) rows.push(`<span class="popkv"><span class="tipped" title="${esc(`What those at it are doing, for the heat and CO2 each gives (metabolic rates from ASHRAE 55): its library item's, ${p.name}, so every array of it follows. For another activity, Save as new in the library (a copy for this one alone)`)}">Activity</span><span class="popv"><select class="popsel" data-occ="p.activity" data-id="${it.id}">${actOpts(actOf(it))}</select> <span class="tipped" title="Each person's heat at this activity (EnergyPlus's activity level)">${fmt(wattsOf(actOf(it)), 0)} W each</span></span></span>`);
   if (furn) rows.push(...occZoneRows(it, in3d), ...(in3d ? [] : [`<span class="popkv"><span class="tipped" title="Who sits where: the order its places fill in. Another number, another order (the same number always gives the same one); its copies (a configuration opened again) keep it">Seed</span><span class="popv">${num('seed', it.seed ?? it.id, '', 'Seed')} <button type="button" class="pbtn" data-occ-act="reshuffle" data-id="${it.id}" title="Another seed, at random">Shuffle</button></span></span>`]));
   else {
     if (!in3d) rows.push(occZoneRows(it, in3d)[0]); // its zone (its On order below)
@@ -8731,10 +8782,11 @@ function occSetting(e) {
   if (!key) return;
   const id = Number(t.dataset.id), it = [...occ.crowds, ...occ.lights, ...occ.furniture].find((x) => x.id === id);
   if (!it) return;
-  const v = t.tagName === 'SELECT' ? t.value : Number(String(t.value).replace(',', '.'));
-  if (t.tagName !== 'SELECT' && !Number.isFinite(v)) return;
+  const v = t.tagName === 'SELECT' ? t.value : t.type === 'checkbox' ? t.checked : Number(String(t.value).replace(',', '.'));
+  if (t.tagName !== 'SELECT' && t.type !== 'checkbox' && !Number.isFinite(v)) return;
   const apply = () => {
     if (key === 'count') it.count = Math.max(1, Math.min(500, Math.round(v)));
+    else if (key === 'fill') { if (v) { it.fill = true; it.count = occFillCount(it).n; } else { delete it.fill; it.count = Math.max(1, it.count); } }
     else if (key === 'seed') it.seed = Math.max(0, Math.round(v));
     else if (key === 'buffer') it.buffer = Math.max(0, v / 1000);
     else if (key === 'spacing') it.spacing = Math.max(0.3, v / 1000);
@@ -8745,7 +8797,8 @@ function occSetting(e) {
     else if (key.startsWith('p.')) {
       // the preset's own figure: everything made from it follows
       const p = presetOf(occ, it.preset), k = key.slice(2);
-      if (p) setPreset(occ, p, k, ['w', 'd', 'h'].includes(k) ? Math.max(0.05, Number(v) / 1000) : k === 'seats' || k === 'sides' ? Math.max(0, Math.round(Number(v))) : Math.max(0, Number(v)));
+      if (p && k === 'activity') { if (ACTIVITIES[v]) setPreset(occ, p, k, v); }
+      else if (p) setPreset(occ, p, k, ['w', 'd', 'h'].includes(k) ? Math.max(0.05, Number(v) / 1000) : k === 'seats' || k === 'sides' ? Math.max(0, Math.round(Number(v))) : Math.max(0, Number(v)));
     }
     else if (/^[xy]\.(n|sp)$/.test(key)) occSetFigure(it, key[0], key.slice(2), v);
     else if (key === 'by') occSetBy(it, v); else if (/^[xy]\.just$/.test(key)) it.arr[key[0]] = { ...it.arr[key[0]], just: v };
@@ -8779,7 +8832,7 @@ function occScheduleMount(box) {
   const counts = {
     occ: () => ({ typical: occTargetPeople(zone), max: occMaxPeople(zone), people: (v) => occPeopleAt(zone, v), top: SCHED_TOP }),
     lights: () => ({ target: occLightsFull(zone, occMeasuredNow()[zone]?.lights || 0), measured: 0, unit: 'W' }),
-    act: () => { const r = occActRec(zone), w = r ? occActWatts(r) : [0, 0, 0]; return { top: SCHED_TOP, head: 'W/person', at: (v, axis) => `${Math.round(activityAt(w, v))} W${axis ? (v === 0 ? ' min' : v === 1 ? ' typical' : v === SCHED_TOP ? ' max' : '') : ' per person'}` }; },
+    act: () => { const r = occActRec(zone), w = r ? [r.min, r.typ, r.max].map((k) => wattsOf(ACTIVITIES[k] ? k : r.typ)) : [0, 0, 0]; return { top: SCHED_TOP, head: 'W/person', at: (v, axis) => `${Math.round(activityAt(w, v))} W${axis ? (v === 0 ? ' min' : v === 1 ? ' typical' : v === SCHED_TOP ? ' max' : '') : ' per person'}` }; },
     equip: () => { const e = zoneSettings(model.epjson, zone).equipmentPerArea; return { target: e == null ? null : e * model.zones[zone].floorArea.value, measured: 0, unit: 'W' }; },
   }[kind];
   mountScheduleEditor(el, {

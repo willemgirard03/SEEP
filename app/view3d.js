@@ -18,6 +18,8 @@ import { rampAt, colourOf, bandWeight } from './ramps.js';
 
 // ClimateStudio's surface types, plus glazing and shading.
 // The plain white drawing (Colour by: White), in the Solar Shading Explorer's colours.
+// how much of a wall's thickness is outside its windows' glass, by where they sit in it (Windows at)
+export const REVEAL_SHARE = { interior: 1, centre: 0.5, exterior: 0 };
 const WHITE = { wall: '#E9EEEB', shade: '#DCE2DF', top: '#F6F8F7', floor: '#E6EAE8', edge: '#18211F', glass: '#C4D0D2' };
 
 export const TYPE_COLORS = {
@@ -1004,13 +1006,15 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
   }
 
   // Thin walls with Reveals on (this.reveals): round each window in an outside wall, its reveal standing
-  // out from the wall by the wall's thickness (the wall's outer face, the modelled surface its inside
-  // finish), the glass in the wall's plane: the depth EnergyPlus shades the glass by (airflow-network.js
-  // windowReveals sets the glass back instead, the same reveal). Thick walls draw it as they are; 0 where none.
+  // out from the wall as far as the wall's outer face is past the glass (the modelled surface its inside
+  // finish): the wall's thickness with the windows at its interior face, half at its centre, none at its
+  // exterior face (REVEAL_SHARE). The glass stays in the wall's plane. The depth EnergyPlus shades the
+  // glass by (airflow-network.js windowReveals sets the glass back instead, the same reveal). Thick walls
+  // draw it as they are; 0 where none.
   revealDepth(w) {
     if (this.reveals === false || (this.walls && this.walls !== 'thin')) return 0;
-    const wall = this.model?.surfaces[w?.parent];
-    return wall?.boundary === 'Outdoors' ? this.model.constructions[wall.construction]?.thickness || 0 : 0;
+    const wall = this.model?.surfaces[w?.parent], f = REVEAL_SHARE[this.windowDepth || 'interior'] ?? 1;
+    return wall?.boundary === 'Outdoors' ? (this.model.constructions[wall.construction]?.thickness || 0) * f : 0;
   }
   setReveals(on) { this.reveals = on; this.redrawWindows(); }
   // the reveals' four sides round each window, in the wall's colour, casting and taking shadow
@@ -1047,6 +1051,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
   // Places windows at the exterior face, centre or interior face of thick walls (drawing only).
   setWindowDepth(depth) {
     this.windowDepth = depth;
+    this.drawReveals();
     this.redrawWindows();
   }
 

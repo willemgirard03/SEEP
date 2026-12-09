@@ -16,7 +16,7 @@ const { outward } = await imp('src/model/read3dm.js');
 const { importEpJSON } = await imp('src/model/import-epjson.js');
 const { edit, freeName, zoneSettings } = await imp('src/model/edit.js');
 const Z = await imp('src/model/zonetemplates.js');
-const { MAX_TYPE, LIGHTS_TYPE, ACTIVITY_TYPE, VBBL_2025, vbblPeople } = await imp('src/model/occupancies.js');
+const { MAX_TYPE, LIGHTS_TYPE, VBBL_2025, vbblPeople } = await imp('src/model/occupancies.js');
 const O = await imp('src/model/occupancy.js');
 
 // the building (data/rhino/pancake-slab.3dm)
@@ -53,18 +53,14 @@ for (const [z, u] of Object.entries(USE)) {
 // day on the office schedule: far more than the room seats)
 edit(epjson, (tx) => { tx.get('People', 'People Room B').people_per_floor_area = +(12 / model.zones['Room B'].floorArea.value).toFixed(6); });
 model = importEpJSON(epjson, { fileName: name });
-// Max (VBBL 2025's occupant load for offices), lighting settings and activity: the tool's own records
+// Max (VBBL 2025's occupant load for offices) and lighting settings: the tool's own records (what people
+// are doing is theirs: the furniture's and the crowds' below)
 const offices = VBBL_2025.find((r) => r[1] === 'offices');
 const A = (z) => model.zones[z].floorArea.value;
 edit(epjson, (tx) => {
   for (const z of ['Room A', 'Upper floor']) Object.assign(tx.get(MAX_TYPE, z, true), { src: 'vbbl', use: `vbbl|${offices[1]}`, people: vbblPeople(offices, A(z)), by: 'people' });
   Object.assign(tx.get(LIGHTS_TYPE, 'Room A', true), { asDrawn: true });
   Object.assign(tx.get(LIGHTS_TYPE, 'Room B', true), { asDrawn: true, dim: false });
-  const occS = (z) => zoneSettings(tx.epjson, z).peopleSchedule;
-  Object.assign(tx.get(ACTIVITY_TYPE, 'Room A', true), { typ: 'typing', min: 'seated', max: 'walking', schedule: occS('Room A') });
-  Object.assign(tx.get(ACTIVITY_TYPE, 'Room B', true), { typ: 'seated', min: 'seated', max: 'standing', schedule: occS('Room B') });
-  Object.assign(tx.get(ACTIVITY_TYPE, 'Upper floor', true), { typ: 'typing', min: 'reading', max: 'filing', schedule: occS('Upper floor') });
-  Object.assign(tx.get(ACTIVITY_TYPE, 'Upper floor 2', true), { typ: 'typing', min: 'seated', max: 'walking', schedule: occS('Upper floor 2') });
 });
 model = importEpJSON(epjson, { fileName: name });
 
@@ -90,24 +86,37 @@ function array(cat, id, [x0, y0], [x1, y1], level, z, o = {}) {
   if (cat === 'light') { it.ceiling = ceilingOf(o.zone); occ.lights.push(it); } else { it.seed = it.id; occ.furniture.push(it); }
   return it;
 }
+// a crowd in a rectangle (centre c, half sizes hw along x and hh), as the People tool draws one
+function crowd([cx, cy], hw, hh, level, z, o) {
+  const c = { id: occ.next++, level, z, shape: { kind: 'rect', c: [cx, cy], u: [1, 0], hw, hh }, count: o.count, posture: o.posture, activity: o.activity, seed: occ.next * 7, buffer: 0, spacing: O.SPACING[o.posture === 'standing' ? 'standing' : 'seated'], zone: o.zone };
+  occ.crowds.push(c);
+  return c;
+}
+// a desk for typing: the library's desk duplicated (as Duplicate does) and given the activity
+const typing = O.duplicatePreset(occ, preset('desk'));
+Object.assign(typing, { name: 'Typing desk', activity: 'typing' });
 const z1 = 0, z2 = H; // the levels' floors
 // Room A: 12 desks, 4 along x 3 rows; ceiling lights inside (on first) and along the window wall (on second)
-array('furniture', 'desk', [2, 3], [10, 10], 0, z1, { zone: 'Room A', nx: 4, ny: 3, spX: 2, spY: 2.6 });
+// (typing at them), and three filing, standing, along the back wall: the last to fill
+array('furniture', typing.id, [2, 3], [10, 10], 0, z1, { zone: 'Room A', nx: 4, ny: 3, spX: 2, spY: 2.6 });
+crowd([6, 11], 4, 0.4, 0, z1, { zone: 'Room A', count: 3, posture: 'standing', activity: 'filing' });
 array('light', 'ceiling', [1.5, 4.5], [10.5, 10.5], 0, z1, { zone: 'Room A', priority: 1 });
 array('light', 'ceiling', [1.5, 1], [10.5, 2.5], 0, z1, { zone: 'Room A', priority: 2 });
-// Room B: two meeting tables, suspended lights over them
+// Room B: two meeting tables (seated, quiet), suspended lights over them
 array('furniture', 'meeting', [14.5, 3], [21.5, 8], 0, z1, { zone: 'Room B', nx: 2, ny: 1, spX: 4.4 });
 array('light', 'suspended', [14.5, 4.6], [21.5, 6.4], 0, z1, { zone: 'Room B', nx: 2, ny: 2, spX: 4.4, spY: 1.8 });
-// Upper floor: 6 desks, ceiling lights
+// Upper floor: 6 desks (the library's: seated, quiet), ceiling lights
 array('furniture', 'desk', [1.5, 1], [6.5, 10], 1, z2, { zone: 'Upper floor', nx: 2, ny: 3, spX: 2.6, spY: 3 });
 array('light', 'ceiling', [1, 0], [7, 11], 1, z2, { zone: 'Upper floor' });
-// Upper floor 2: an open office of 12 desks, 4 along x 3 rows; suspended lights, floor lamps
-array('furniture', 'desk', [11.5, 2], [20.5, 10], 1, z2, { zone: 'Upper floor 2', nx: 4, ny: 3, spX: 2.4, spY: 2.6 });
+// Upper floor 2: an open office of 12 desks (typing), 4 along x 3 rows, four standing in the gallery;
+// suspended lights, floor lamps
+array('furniture', typing.id, [11.5, 2], [20.5, 10], 1, z2, { zone: 'Upper floor 2', nx: 4, ny: 3, spX: 2.4, spY: 2.6 });
+crowd([16, -1], 6, 0.4, 1, z2, { zone: 'Upper floor 2', count: 4, posture: 'standing', activity: 'standing' });
 array('light', 'suspended', [10, 1], [22, 11], 1, z2, { zone: 'Upper floor 2', spX: 3, spY: 2.5 });
 array('light', 'floor', [9, 0], [10, 10], 1, z2, { zone: 'Upper floor 2', nx: 1, ny: 3, spY: 4.5 });
 
 // kept with the model (the page reads it into the drawing on opening; EnergyPlus never sees it)
-epjson[O.POPULATE_TYPE] = { Populate: { crowds: occ.crowds, lights: occ.lights, furniture: occ.furniture, next: occ.next } };
+epjson[O.POPULATE_TYPE] = { Populate: { crowds: occ.crowds, lights: occ.lights, furniture: occ.furniture, next: occ.next, lib: occ.lib.filter((p) => p.own) } };
 const out = path.join(P, 'data', 'rhino', name);
 writeFileSync(out, JSON.stringify(epjson, null, 1));
 const n = (k) => occ[k].length;

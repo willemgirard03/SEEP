@@ -72,33 +72,50 @@ export function applyLights(epjson, zones) {
   return done;
 }
 
-// ----- activity (PLAN.md, Populate into EnergyPlus) -----
+// ----- activity (PLAN.md, Populate into EnergyPlus; Activity by configuration) -----
 // A zone's activity at a schedule value v (the occupancy's 0-2 scale): 0 its Min, 1 its Typical, 2 its
-// Max, in a straight line between (W per person; watts: [min, typical, max]). **own**
+// Max, in a straight line between (W per person; watts: [min, typical, max]). **own** (no longer given
+// to EnergyPlus: activity is each configuration's, 9 Dec)
 export function activityAt([mn, ty, mx], v) {
   const f = Math.max(0, Math.min(SCHED_TOP, Number(v) || 0));
   return f <= 1 ? mn + (ty - mn) * f : ty + (mx - ty) * (f - 1);
 }
 export const ACTIVITY_LIMITS = 'NVV Activity Level';
-// Each zone's People given its activity (zones: { zone: { watts: [min, typical, max] (W/person),
-// schedule (a 0-2 Schedule:Year or Schedule:Constant), or none: Typical all day } }): a W/person schedule
-// of the zone's own (a copy of its schedule through activityAt, "... activity (zone)", or a constant)
-// on every People object in the zone, under ScheduleTypeLimits of its own (ActivityLevel). Returns the
+// A Schedule:Compact's fields from hourly values (a run of days with the same hours one block)
+export function compactHours(v) {
+  const r = (x) => Math.round(x * 1000) / 1000, data = [], MD = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const md = (d) => { let m = 0; while (m < 11 && d >= MD[m]) d -= MD[m++]; return `${m + 1}/${d + 1}`; };
+  const dayKey = (d) => Array.from({ length: 24 }, (_, h) => r(v[d * 24 + h])).join(',');
+  for (let d = 0; d < 365;) {
+    const key = dayKey(d);
+    let e = d;
+    while (e + 1 < 365 && dayKey(e + 1) === key) e++;
+    data.push({ field: `Through: ${md(e)}` }, { field: 'For: AllDays' });
+    const hs = key.split(',').map(Number);
+    for (let h = 0; h < 24; h++) if (h === 23 || hs[h + 1] !== hs[h]) data.push({ field: `Until: ${String(h + 1).padStart(2, '0')}:00` }, { field: hs[h] });
+    d = e + 1;
+  }
+  return data;
+}
+// Each zone's activity for EnergyPlus: { zone: { watts } } (W per person all year) or { zone: { hours } }
+// (8760 W per person, changing at its keyframes: their configurations' activities). Every People object
+// of the zone given the one activity schedule; how many people is the occupancy's, apart. Returns the
 // zones set.
 export function applyActivity(epjson, zones) {
   const done = [];
-  for (const [zone, { watts, schedule }] of Object.entries(zones || {})) {
+  for (const [zone, { watts, hours }] of Object.entries(zones || {})) {
     const list = Object.values(epjson.People || {}).filter((o) => zoneOf(o) === zone);
-    if (!list.length || !watts?.every((w) => w > 0)) continue;
+    const vs = hours ? Array.from(hours) : null, one = vs && vs.every((w) => w === vs[0]) ? vs[0] : watts;
+    if (!list.length || !(vs ? vs.every((w) => w > 0) : watts > 0)) continue;
     epjson.ScheduleTypeLimits ||= {};
     epjson.ScheduleTypeLimits[ACTIVITY_LIMITS] ||= { lower_limit_value: 0, upper_limit_value: 2000, numeric_type: 'Continuous', unit_type: 'ActivityLevel' };
-    let name;
-    if (schedule && epjson['Schedule:Year']?.[schedule]) name = zoneCopy(epjson, schedule, zone, (v) => activityAt(watts, v), { suffix: ' activity', limits: ACTIVITY_LIMITS });
-    else {
-      const c = epjson['Schedule:Constant']?.[schedule], v = c ? Number(c.hourly_value) || 0 : 1;
-      name = `Activity (${zone})`;
+    const name = `Activity (${zone})`;
+    if (one != null) {
       epjson['Schedule:Constant'] ||= {};
-      epjson['Schedule:Constant'][name] = { schedule_type_limits_name: ACTIVITY_LIMITS, hourly_value: Math.round(activityAt(watts, v) * 1e3) / 1e3 };
+      epjson['Schedule:Constant'][name] = { schedule_type_limits_name: ACTIVITY_LIMITS, hourly_value: Math.round(one * 1e3) / 1e3 };
+    } else {
+      epjson['Schedule:Compact'] ||= {};
+      epjson['Schedule:Compact'][name] = { schedule_type_limits_name: ACTIVITY_LIMITS, data: compactHours(vs) };
     }
     for (const o of list) o.activity_level_schedule_name = name;
     done.push(zone);

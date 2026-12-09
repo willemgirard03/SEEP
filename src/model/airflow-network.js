@@ -16,6 +16,8 @@
 import { area, fromBuilding } from './geometry.js';
 import { interiorDoors } from './interior-doors.js';
 import { outdoorAirSpec } from './edit.js';
+import { compactHours } from './loads.js';
+export { compactHours };
 
 export const NETWORK_DEFAULTS = {
   dischargeCoefficient: 0.6,
@@ -282,6 +284,7 @@ export function toAirflowNetwork(model, options = {}) {
       : { zone_name: z.name, ventilation_control_mode: 'NoVent' };
   }
   ep['AirflowNetwork:MultiZone:Zone'] = zones;
+  if (!o.systemLess && !o.gradual) ventLimitSchedules(ep, model, zones);
 
   const cracks = {}, openings = {}, detailed = {}, surfaces = {}, exhaustFans = {};
   if (o.systemLess) removeSystems(ep);
@@ -328,7 +331,7 @@ export function toAirflowNetwork(model, options = {}) {
     };
   }
   if (doors.some((d) => !d.own)) writeDoors(ep, doors.filter((d) => !d.own));
-  if (o.reveals !== false) windowReveals(ep, model);
+  if (o.reveals !== false) windowReveals(ep, model, typeof o.reveals === 'number' ? o.reveals : 1);
   const kf = windowKeyframes(ep, links, surfaces, o.windowKeys);
   if (o.systemLess) {
     freshAirControl(ep, model, links, surfaces, setpointOf, o, kf);
@@ -376,22 +379,6 @@ export function toAirflowNetwork(model, options = {}) {
 // returns to the keyframe's: factor x max(F, K), set every timestep by EMS. Its surface is Constant
 // (the actuator governs it, whatever its zone's control). **own** (the floor; the venting rule is
 // EnergyPlus's, as in the other EMS programs here)
-// A Schedule:Compact's fields from hourly values (a run of days with the same hours one block)
-export function compactHours(v) {
-  const r = (x) => Math.round(x * 1000) / 1000, data = [], MD = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  const md = (d) => { let m = 0; while (m < 11 && d >= MD[m]) d -= MD[m++]; return `${m + 1}/${d + 1}`; };
-  const dayKey = (d) => Array.from({ length: 24 }, (_, h) => r(v[d * 24 + h])).join(',');
-  for (let d = 0; d < 365;) {
-    const key = dayKey(d);
-    let e = d;
-    while (e + 1 < 365 && dayKey(e + 1) === key) e++;
-    data.push({ field: `Through: ${md(e)}` }, { field: 'For: AllDays' });
-    const hs = key.split(',').map(Number);
-    for (let h = 0; h < 24; h++) if (h === 23 || hs[h + 1] !== hs[h]) data.push({ field: `Until: ${String(h + 1).padStart(2, '0')}:00` }, { field: hs[h] });
-    d = e + 1;
-  }
-  return data;
-}
 // The keyframed windows' schedules and surfaces: { name: its schedule's EMS sensor } (empty: none)
 function windowKeyframes(ep, links, surfaces, keys) {
   const out = {};
@@ -435,7 +422,7 @@ function keyframeVenting(ep, model, links, surfaces, setpointOf, o, kf) {
       sensors[`AFN_KT${i}`] = { output_variable_or_output_meter_index_key_name: z.name, output_variable_or_output_meter_name: 'Zone Mean Air Temperature' };
       if (o.gradual) lines.push(`SET AFN_kF = (AFN_KT${i} - ${setpointOf(z)}) / ${GRADUAL_BAND}`, 'IF AFN_kF > 1', 'SET AFN_kF = 1', 'ENDIF', 'IF AFN_kF < 0', 'SET AFN_kF = 0', 'ENDIF');
       else lines.push(`IF AFN_KT${i} > ${setpointOf(z)}`, 'SET AFN_kF = 1', 'ENDIF');
-      lines.push(`IF AFN_KT${i} <= AFN_KTout`, 'SET AFN_kF = 0', 'ENDIF');
+      lines.push(`IF AFN_KT${i} <= AFN_KTout`, 'SET AFN_kF = 0', 'ENDIF', ...limitLines(z, 'AFN_kF', 'AFN_KTout'));
       if (z.ventilation.schedule) {
         sensors[`AFN_KA${i}`] = { output_variable_or_output_meter_index_key_name: z.ventilation.schedule, output_variable_or_output_meter_name: 'Schedule Value' };
         lines.push(`IF AFN_KA${i} <= 0`, 'SET AFN_kF = 0', 'ENDIF');
@@ -453,6 +440,48 @@ function keyframeVenting(ep, model, links, surfaces, setpointOf, o, kf) {
   ep['EnergyManagementSystem:ProgramCallingManager'] = { ...ep['EnergyManagementSystem:ProgramCallingManager'], 'AFN Window Keyframes': { energyplus_model_calling_point: 'BeginTimestepBeforePredictor', programs: [{ program_name: 'AFN_Keyframes' }] } };
 }
 
+// A zone's outdoor limits on its windows' temperature venting: open only with outdoors between its
+// minimum and maximum outdoor temperature (the model's own, ZoneVentilation:WindandStackOpenArea's, as
+// EnergyPlus's simple ventilation applies them; set in its Ventilation). { lo, hi }, null where none
+// (EnergyPlus's defaults, -100 and 100 degC). The fresh air by CO2 and area keeps on outside them.
+export function ventLimits(z) {
+  const c = z.ventilation?.controls || {}, lo = c.minOutdoorTemperature?.value, hi = c.maxOutdoorTemperature?.value;
+  return { lo: Number.isFinite(lo) && lo > -100 ? lo : null, hi: Number.isFinite(hi) && hi < 100 ? hi : null };
+}
+// the EMS lines shutting a venting factor f outside them
+function limitLines(z, f, tout = 'AFN_Tout') {
+  const { lo, hi } = ventLimits(z), L = [];
+  if (lo != null) L.push(`IF ${tout} < ${lo}`, `SET ${f} = 0`, 'ENDIF');
+  if (hi != null) L.push(`IF ${tout} > ${hi}`, `SET ${f} = 0`, 'ENDIF');
+  return L;
+}
+// EnergyPlus's Temperature control (no EMS of the tool's): each limited zone's venting availability a
+// schedule of its own, set every timestep to its own schedule's value inside the limits and 0 outside.
+// **own** (the limits' use with the airflow network; their values the model's)
+function ventLimitSchedules(ep, model, zones) {
+  const sensors = {}, actuators = {}, consts = {}, lines = [];
+  Object.values(model.zones).forEach((z, i) => {
+    const az = zones[`AFN Zone ${z.name}`], { lo, hi } = ventLimits(z);
+    if (!az || az.ventilation_control_mode !== 'Temperature' || (lo == null && hi == null)) return;
+    const name = `AFN Vent Limits ${z.name}`;
+    consts[name] = { hourly_value: 1 };
+    actuators[`AFN_VL${i}`] = { actuated_component_unique_name: name, actuated_component_type: 'Schedule:Constant', actuated_component_control_type: 'Schedule Value' };
+    lines.push(`SET AFN_VL${i} = 1`, ...limitLines(z, `AFN_VL${i}`, 'AFN_LTout'));
+    if (az.venting_availability_schedule_name) {
+      sensors[`AFN_VA${i}`] = { output_variable_or_output_meter_index_key_name: az.venting_availability_schedule_name, output_variable_or_output_meter_name: 'Schedule Value' };
+      lines.push(`IF AFN_VA${i} <= 0`, `SET AFN_VL${i} = 0`, 'ENDIF');
+    }
+    az.venting_availability_schedule_name = name;
+  });
+  if (!lines.length) return;
+  sensors.AFN_LTout = { output_variable_or_output_meter_index_key_name: 'Environment', output_variable_or_output_meter_name: 'Site Outdoor Air Drybulb Temperature' };
+  ep['Schedule:Constant'] = { ...ep['Schedule:Constant'], ...consts };
+  ep['EnergyManagementSystem:Sensor'] = { ...ep['EnergyManagementSystem:Sensor'], ...sensors };
+  ep['EnergyManagementSystem:Actuator'] = { ...ep['EnergyManagementSystem:Actuator'], ...actuators };
+  ep['EnergyManagementSystem:Program'] = { ...ep['EnergyManagementSystem:Program'], AFN_VentLimits: { lines: lines.map((program_line) => ({ program_line })) } };
+  ep['EnergyManagementSystem:ProgramCallingManager'] = { ...ep['EnergyManagementSystem:ProgramCallingManager'], 'AFN Vent Limits': { energyplus_model_calling_point: 'BeginTimestepBeforePredictor', programs: [{ program_name: 'AFN_VentLimits' }] } };
+}
+
 // Gradual opening (options.gradual): an EMS program run at the start of every timestep sets each
 // zone-controlled window's opening factor to its full factor x (T_zone - its zone's setpoint) / GRADUAL_BAND,
 // kept within 0 and 1, and 0 when the zone is no warmer than outdoors or its venting schedule is 0.
@@ -466,7 +495,7 @@ function gradualVenting(ep, model, links, surfaces, setpointOf, kf = null) {
     if (!z.ventilation || !wins.length) return;
     sensors[`AFN_T${i}`] = { output_variable_or_output_meter_index_key_name: z.name, output_variable_or_output_meter_name: 'Zone Mean Air Temperature' };
     lines.push(`SET AFN_f = (AFN_T${i} - ${setpointOf(z)}) / ${GRADUAL_BAND}`, 'IF AFN_f > 1', 'SET AFN_f = 1', 'ENDIF', 'IF AFN_f < 0', 'SET AFN_f = 0', 'ENDIF',
-      `IF AFN_T${i} <= AFN_Tout`, 'SET AFN_f = 0', 'ENDIF');
+      `IF AFN_T${i} <= AFN_Tout`, 'SET AFN_f = 0', 'ENDIF', ...limitLines(z, 'AFN_f'));
     if (z.ventilation.schedule) {
       sensors[`AFN_A${i}`] = { output_variable_or_output_meter_index_key_name: z.ventilation.schedule, output_variable_or_output_meter_name: 'Schedule Value' };
       lines.push(`IF AFN_A${i} <= 0`, 'SET AFN_f = 0', 'ENDIF');
@@ -509,16 +538,18 @@ function skipSizing(ep) {
 // Corners follow the model's GlobalGeometryRules: EnergyPlus reads a rectangle's width and height
 // from the corner order, so a door listed from the wrong corner would be read lying on its side.
 // Window reveals: each window (and glass door) in an outside wall set back from the wall's plane by
-// the wall's thickness (its assembly's), so EnergyPlus shades the glass by the reveal (the depth it
-// works out from the geometry: Energy+.idd, WindowProperty:FrameAndDivider, Inside Reveal Depth's
-// note). The glass at the wall's inside face, as the 3D view draws it by default. Only the run's copy
-// moves; the model keeps its windows in the wall's plane. (EnergyPlus's own; the depth chosen here)
-export function windowReveals(ep, model) {
+// share x the wall's thickness (its assembly's): the part of the wall outside the glass (share 1: the
+// glass at the wall's inside face; 0.5 its centre; 0 its outside face, no reveal), so EnergyPlus shades
+// the glass by the reveal (the depth it works out from the geometry: Energy+.idd,
+// WindowProperty:FrameAndDivider, Inside Reveal Depth's note). Only the run's copy moves; the model keeps
+// its windows in the wall's plane. (EnergyPlus's own; the depth from the 3D view's Windows at)
+export function windowReveals(ep, model, share = 1) {
+  if (!(share > 0)) return;
   const cw = Object.values(ep.GlobalGeometryRules || {})[0]?.vertex_entry_direction === 'Clockwise';
   for (const [name, f] of Object.entries(ep['FenestrationSurface:Detailed'] || {})) {
     if (f.surface_type === 'Door') continue;
     const w = model.windows[name], wall = model.surfaces[w?.parent ?? f.building_surface_name];
-    const t = model.constructions[wall?.construction]?.thickness;
+    const t = (model.constructions[wall?.construction]?.thickness ?? 0) * share;
     if (!wall || wall.boundary !== 'Outdoors' || !(t > 0)) continue;
     const n = f.number_of_vertices || 4, P = [];
     for (let i = 1; i <= n; i++) P.push(['x', 'y', 'z'].map((c) => f[`vertex_${i}_${c}_coordinate`]));
@@ -651,7 +682,7 @@ function freshAirControl(ep, model, links, surfaces, setpointOf, o, kf = null) {
       sensors[`AFN_T${i}`] = { output_variable_or_output_meter_index_key_name: z.name, output_variable_or_output_meter_name: 'Zone Mean Air Temperature' };
       if (o.gradual) lines.push(`SET AFN_fT = (AFN_T${i} - ${setpointOf(z)}) / ${GRADUAL_BAND}`, ...clamp('AFN_fT'));
       else lines.push(`IF AFN_T${i} > ${setpointOf(z)}`, 'SET AFN_fT = 1', 'ENDIF');
-      lines.push(`IF AFN_T${i} <= AFN_Tout`, 'SET AFN_fT = 0', 'ENDIF');
+      lines.push(`IF AFN_T${i} <= AFN_Tout`, 'SET AFN_fT = 0', 'ENDIF', ...limitLines(z, 'AFN_fT'));
       if (z.ventilation.schedule) {
         sensors[`AFN_A${i}`] = { output_variable_or_output_meter_index_key_name: z.ventilation.schedule, output_variable_or_output_meter_name: 'Schedule Value' };
         lines.push(`IF AFN_A${i} <= 0`, 'SET AFN_fT = 0', 'ENDIF');

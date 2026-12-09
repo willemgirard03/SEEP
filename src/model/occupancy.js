@@ -4,13 +4,13 @@
 //
 // state: { crowds: [Crowd], lights: [Light], furniture: [Furniture], lib: [Preset], next }
 // Crowd { id, level, z (floor height, m), shape, count, posture: 'seated' | 'standing' | 'mixed',
-//   activity (a key of ACTIVITIES), seed, buffer (m: kept this far in from the boundary) }
+//   activity (a key of ACTIVITIES: what they are doing), seed, buffer (m: kept this far in from the boundary) }
 // Light { id, level, z, ceiling (m, under the room's ceiling build-up), type (a key of LIGHT_TYPES),
 //   watts (each), w, d (m, each fitting), box: { c: [x, y], u: [ux, uy] (its first direction, a unit
 //   vector), bw, bh (m; 0 for a single fitting) }, arr: { x, y } }, each direction set out as a window
 //   array is (the facade-windows skill): { by: 'number' | 'spacing', n, sp (m), just: 'start' | 'centre' | 'end' }
-// Furniture { id, level, z, preset, kind: 'chair' | 'table', w, d, h, seats, sides, box, arr, confine? }:
-//   laid out as a light array is; its sizes and seats copied from its preset.
+// Furniture { id, level, z, preset, kind: 'chair' | 'table', w, d, h, seats, sides, activity, box, arr, confine? }:
+//   laid out as a light array is; its sizes, seats and activity (what those at it are doing) its preset's.
 // Preset { id, cat: 'light' | 'furniture', name, kind, w, d, ... , own (made here, not a default) }:
 //   the library. Every light or piece of furniture names one and carries a copy of its figures; a
 //   preset changed changes them all (presets are linked, as the shading tool's library is).
@@ -259,18 +259,23 @@ export const PRESETS = [
   { id: 'ceiling', cat: 'light', name: 'Ceiling light', kind: 'ceiling', w: 0.6, d: 0.6, watts: 30, spacing: 1.8 },
   { id: 'suspended', cat: 'light', name: 'Suspended light', kind: 'suspended', w: 1.2, d: 0.2, watts: 40, drop: 0.7, spacing: 2.4 },
   { id: 'floor', cat: 'light', name: 'Floor lamp', kind: 'floor', w: 0.4, d: 0.4, watts: 20, height: 1.6, spacing: 3 },
-  { id: 'chair', cat: 'furniture', name: 'Chair', kind: 'chair', w: 0.5, d: 0.5, h: 0.45, seats: 1, sides: 1, spX: 0.6, spY: 0.9 },
-  { id: 'desk', cat: 'furniture', name: 'Desk', kind: 'table', w: 1.2, d: 0.6, h: 0.74, seats: 1, sides: 1, spX: 1.2, spY: 1.8 },
-  { id: 'meeting', cat: 'furniture', name: 'Meeting table', kind: 'table', w: 2.4, d: 1.2, h: 0.74, seats: 6, sides: 2, spX: 3.6, spY: 3.6 },
+  { id: 'chair', cat: 'furniture', name: 'Chair', kind: 'chair', w: 0.5, d: 0.5, h: 0.45, seats: 1, sides: 1, spX: 0.6, spY: 0.9, activity: 'seated' },
+  { id: 'desk', cat: 'furniture', name: 'Desk', kind: 'table', w: 1.2, d: 0.6, h: 0.74, seats: 1, sides: 1, spX: 1.2, spY: 1.8, activity: 'seated' },
+  { id: 'meeting', cat: 'furniture', name: 'Meeting table', kind: 'table', w: 2.4, d: 1.2, h: 0.74, seats: 6, sides: 2, spX: 3.6, spY: 3.6, activity: 'seated' },
 ];
 const PRESET_KEYS = { light: ['kind', 'w', 'd', 'watts', 'drop', 'height'], furniture: ['kind', 'w', 'd', 'h', 'seats', 'sides'] };
 export const presetOf = (state, id) => state.lib?.find((p) => p.id === id) || null;
-// A light or piece of furniture given its preset's figures (a light's kind is its type).
-export function applyPreset(item, p) {
+// A light or piece of furniture given its preset's figures (a light's kind is its type), and a piece of
+// furniture its activity (act false: kept, a figure of the preset changed).
+export function applyPreset(item, p, act = true) {
   item.preset = p.id;
   for (const k of PRESET_KEYS[p.cat]) if (p[k] !== undefined) item[k === 'kind' && p.cat === 'light' ? 'type' : k] = p[k];
+  if (act && p.cat === 'furniture' && ACTIVITIES[p.activity]) item.activity = p.activity;
   return item;
 }
+// What a crowd's people, or those at a piece of furniture, are doing: its activity, else seated (standing,
+// a standing crowd). **own** defaults
+export const actOf = (it) => (ACTIVITIES[it?.activity] ? it.activity : it?.posture === 'standing' ? 'standing' : 'seated');
 // The seats a table holds, about 700 mm each along a side, at least its preset's length unless sized by hand.
 export const SEAT_WIDTH = 0.7;
 const perSide = (p) => { const n = Math.max(0, Math.round(p.seats || 0)), ends = p.sides === 4 && n >= 4 ? 2 : 0, long = n - ends; return p.sides === 1 ? long : Math.ceil(long / 2); };
@@ -280,7 +285,7 @@ export function setPreset(state, p, key, v) {
   p[key] = v;
   if (key === 'w') p.sized = true;
   if ((key === 'seats' || key === 'sides') && p.kind === 'table' && !p.sized) p.w = Math.max(p.w, perSide(p) * SEAT_WIDTH);
-  for (const it of [...(state.lights || []), ...(state.furniture || [])]) if (it.preset === p.id) applyPreset(it, p);
+  for (const it of [...(state.lights || []), ...(state.furniture || [])]) if (it.preset === p.id) applyPreset(it, p, key === 'activity');
 }
 // A copy of a preset, named after it ("Desk 2"), its own.
 export function duplicatePreset(state, p) {
@@ -642,17 +647,17 @@ export function wallsOf(floors) {
 // seed and the person's place in it; from the piece's id and the seat's place), and its array's fill
 // priority (prio: the array's own, else furniture 1 and crowds 2). { x, y, z, yaw, seated, chair (a
 // figure brings its own chair: false at furniture, which has one), zone (a piece's parent zone where it
-// has one), phase, name, key, unitRank, rank, prio }
+// has one), phase, name, key, unitRank, rank, prio, act (what they are doing: actOf) }
 export function placesOf(state, peopleOf, floorsAt) {
   const out = [], floors = new Map(), fl = (z) => floors.get(z) || floors.set(z, floorsAt(z)).get(z);
-  for (const c of state.crowds) peopleOf(c).people.forEach((p, i) => { const rank = rng(c.seed * 7919 + i * 31 + 1)(); out.push({ ...p, z: c.z, chair: true, seat: false, unitRank: rank, rank, prio: c.priority ?? 2, name: `crowd:${c.id}`, key: `c${c.id}.${i}` }); });
+  for (const c of state.crowds) peopleOf(c).people.forEach((p, i) => { const rank = rng(c.seed * 7919 + i * 31 + 1)(); out.push({ ...p, z: c.z, chair: true, seat: false, unitRank: rank, rank, prio: c.priority ?? 2, name: `crowd:${c.id}`, key: `c${c.id}.${i}`, act: actOf(c) }); });
   for (const F of state.furniture || []) {
     const u = F.box.u, v = [-u[1], u[0]], turn = Math.atan2(u[1], u[0]), seats = seatsOf(F);
-    const sd = F.seed ?? F.id; // (its own seed: copies of it, as a configuration opened again, fill as it does)
+    const sd = F.seed ?? F.id, act = actOf(F); // (its own seed: copies of it, as a configuration opened again, fill as it does)
     fittings(F).forEach((q, k) => { const unitRank = rng(sd * 7907 + k * 17 + 3)(); seats.forEach((s, j) => {
       const x = q[0] + s.x * u[0] + s.y * v[0], y = q[1] + s.x * u[1] + s.y * v[1];
       // a seated figure faces its +y: turned so that is the seat's way
-      out.push({ x, y, z: F.z, yaw: turn + s.a - Math.PI / 2, seated: true, chair: false, seat: true, desk: F.kind === 'table' ? F.h || 0.74 : null, unitRank, rank: j, prio: F.priority ?? 1, zone: F.zone ?? fl(F.z).find((f) => insidePoly(f.poly, [x, y]))?.zone ?? null, phase: (sd * 7 + k * 3 + j) * 0.61, name: `furn:${F.id}`, key: `f${F.id}.${k}.${j}` });
+      out.push({ x, y, z: F.z, yaw: turn + s.a - Math.PI / 2, seated: true, chair: false, seat: true, desk: F.kind === 'table' ? F.h || 0.74 : null, unitRank, rank: j, prio: F.priority ?? 1, zone: F.zone ?? fl(F.z).find((f) => insidePoly(f.poly, [x, y]))?.zone ?? null, phase: (sd * 7 + k * 3 + j) * 0.61, name: `furn:${F.id}`, key: `f${F.id}.${k}.${j}`, act });
     }); });
   }
   return out;
@@ -665,7 +670,9 @@ export function placesOf(state, peopleOf, floorsAt) {
 // array, a piece of furniture fills whole before the next (a meeting table in use or not; desks one by
 // one), each in a fixed random order: so people arrive as the schedule rises and none move, and the
 // same hour shows the same people. Returns the keys of the places taken, with each zone's people
-// present and unplaced (more people than places): { keys: Set, zones: { zone: { present, unplaced } } }. **own**
+// present and unplaced (more people than places), and the W per person of those present (watts: the
+// mean of each one's activity, wattsOf; those unplaced, and none present, at the mean of all its places):
+// { keys: Set, zones: { zone: { present, unplaced, watts } } }. **own**
 export function presentOf(places, count = () => null) {
   const by = new Map(), keys = new Set(), zones = {};
   for (const p of places) (by.get(p.zone) || by.set(p.zone, []).get(p.zone)).push(p);
@@ -679,16 +686,18 @@ export function presentOf(places, count = () => null) {
       const pr = a[0].prio ?? (a[0].seat ? 1 : 2);
       (tiers.get(pr) || tiers.set(pr, []).get(pr)).push(a);
     }
-    let left = n;
+    let left = n, W = 0, k0 = 0;
+    const all = list.reduce((s, p) => s + wattsOf(p.act), 0) / list.length;
     for (const pr of [...tiers.keys()].sort((x, y) => x - y)) {
       const T = tiers.get(pr), cap = T.reduce((s, a) => s + a.length, 0), k = Math.min(left, cap);
       const ex = T.map((a) => (k * a.length) / cap), take = ex.map(Math.floor);
       let r = k - take.reduce((s, x) => s + x, 0);
       for (const [, i] of ex.map((e, i) => [e - take[i], i]).sort((x, y) => y[0] - x[0] || x[1] - y[1])) if (r > 0 && take[i] < T[i].length) { take[i]++; r--; }
-      T.forEach((a, i) => { for (const p of a.slice(0, take[i])) keys.add(p.key); });
+      T.forEach((a, i) => { for (const p of a.slice(0, take[i])) { keys.add(p.key); W += wattsOf(p.act); k0++; } });
       left -= k;
     }
-    if (zone != null) zones[zone] = { present: n, unplaced: Math.max(0, left) };
+    const un = Math.max(0, left);
+    if (zone != null) zones[zone] = { present: n, unplaced: un, watts: n > 0 ? (W + un * all) / (k0 + un) : all };
   }
   return { keys, zones };
 }
@@ -893,12 +902,12 @@ export function overlapCount(a, b) {
   return n;
 }
 
-// The heat drawn in, by zone: people (W, at their zone's activity: activityOf(zone) W each, else their
-// own) and lights (W), for the zone summary.
+// The heat drawn in, by zone: people (W, at their own activity, or activityOf(zone) W each) and lights
+// (W), for the zone summary.
 export function heatByZone(state, model, peopleOf, activityOf = null) {
   const out = {};
   const add = (z, k, w) => { if (!z) return; (out[z] ||= { people: 0, count: 0, lights: 0 })[k] += w; };
-  for (const c of state.crowds) for (const p of peopleOf(c).people) { add(p.zone, 'people', activityOf?.(p.zone) ?? wattsOf(c.activity)); add(p.zone, 'count', 1); }
+  for (const c of state.crowds) for (const p of peopleOf(c).people) { add(p.zone, 'people', activityOf?.(p.zone) ?? wattsOf(actOf(c))); add(p.zone, 'count', 1); }
   for (const L of state.lights) {
     const floors = floorsAt(model, L.z);
     for (const q of fittings(L)) add(floors.find((f) => insidePoly(f.poly, q))?.zone, 'lights', L.watts);

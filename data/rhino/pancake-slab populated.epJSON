@@ -3285,38 +3285,63 @@
    "dim": false
   }
  },
- "NVV:ZoneActivity": {
-  "Room A": {
-   "typ": "typing",
-   "min": "seated",
-   "max": "walking",
-   "schedule": "OfficeMedium BLDG_OCC_SCH"
-  },
-  "Room B": {
-   "typ": "seated",
-   "min": "seated",
-   "max": "standing",
-   "schedule": "OfficeMedium BLDG_OCC_SCH"
-  },
-  "Upper floor": {
-   "typ": "typing",
-   "min": "reading",
-   "max": "filing",
-   "schedule": "OfficeMedium BLDG_OCC_SCH"
-  },
-  "Upper floor 2": {
-   "typ": "typing",
-   "min": "seated",
-   "max": "walking",
-   "schedule": "OfficeMedium BLDG_OCC_SCH"
-  }
- },
  "NVV:Populate": {
   "Populate": {
-   "crowds": [],
-   "lights": [
+   "crowds": [
     {
      "id": 2,
+     "level": 0,
+     "z": 0,
+     "shape": {
+      "kind": "rect",
+      "c": [
+       6,
+       11
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "hw": 4,
+      "hh": 0.4
+     },
+     "count": 3,
+     "posture": "standing",
+     "activity": "filing",
+     "seed": 21,
+     "buffer": 0,
+     "spacing": 0.65,
+     "zone": "Room A"
+    },
+    {
+     "id": 10,
+     "level": 1,
+     "z": 3.5,
+     "shape": {
+      "kind": "rect",
+      "c": [
+       16,
+       -1
+      ],
+      "u": [
+       1,
+       0
+      ],
+      "hw": 6,
+      "hh": 0.4
+     },
+     "count": 4,
+     "posture": "standing",
+     "activity": "standing",
+     "seed": 77,
+     "buffer": 0,
+     "spacing": 0.65,
+     "zone": "Upper floor 2"
+    }
+   ],
+   "lights": [
+    {
+     "id": 3,
      "level": 0,
      "z": 0,
      "box": {
@@ -3370,7 +3395,7 @@
      "ceiling": 3.5
     },
     {
-     "id": 3,
+     "id": 4,
      "level": 0,
      "z": 0,
      "box": {
@@ -3424,7 +3449,7 @@
      "ceiling": 3.5
     },
     {
-     "id": 5,
+     "id": 6,
      "level": 0,
      "z": 0,
      "box": {
@@ -3478,7 +3503,7 @@
      "ceiling": 3.5
     },
     {
-     "id": 7,
+     "id": 8,
      "level": 1,
      "z": 3.5,
      "box": {
@@ -3531,7 +3556,7 @@
      "ceiling": 7
     },
     {
-     "id": 9,
+     "id": 11,
      "level": 1,
      "z": 3.5,
      "box": {
@@ -3585,7 +3610,7 @@
      "ceiling": 7
     },
     {
-     "id": 10,
+     "id": 12,
      "level": 1,
      "z": 3.5,
      "box": {
@@ -3670,13 +3695,14 @@
        "just": "centre"
       }
      },
-     "preset": "desk",
+     "preset": "desk-2",
      "kind": "table",
      "w": 1.2,
      "d": 0.6,
      "h": 0.74,
      "seats": 1,
      "sides": 1,
+     "activity": "typing",
      "confine": {
       "shape": {
        "kind": "rect",
@@ -3696,7 +3722,7 @@
      "seed": 1
     },
     {
-     "id": 4,
+     "id": 5,
      "level": 0,
      "z": 0,
      "box": {
@@ -3732,6 +3758,7 @@
      "h": 0.74,
      "seats": 6,
      "sides": 2,
+     "activity": "seated",
      "confine": {
       "shape": {
        "kind": "rect",
@@ -3748,10 +3775,10 @@
       }
      },
      "zone": "Room B",
-     "seed": 4
+     "seed": 5
     },
     {
-     "id": 6,
+     "id": 7,
      "level": 1,
      "z": 3.5,
      "box": {
@@ -3787,6 +3814,7 @@
      "h": 0.74,
      "seats": 1,
      "sides": 1,
+     "activity": "seated",
      "confine": {
       "shape": {
        "kind": "rect",
@@ -3803,10 +3831,10 @@
       }
      },
      "zone": "Upper floor",
-     "seed": 6
+     "seed": 7
     },
     {
-     "id": 8,
+     "id": 9,
      "level": 1,
      "z": 3.5,
      "box": {
@@ -3835,13 +3863,14 @@
        "just": "centre"
       }
      },
-     "preset": "desk",
+     "preset": "desk-2",
      "kind": "table",
      "w": 1.2,
      "d": 0.6,
      "h": 0.74,
      "seats": 1,
      "sides": 1,
+     "activity": "typing",
      "confine": {
       "shape": {
        "kind": "rect",
@@ -3858,10 +3887,27 @@
       }
      },
      "zone": "Upper floor 2",
-     "seed": 8
+     "seed": 9
     }
    ],
-   "next": 11
+   "next": 13,
+   "lib": [
+    {
+     "id": "desk-2",
+     "cat": "furniture",
+     "name": "Typing desk",
+     "kind": "table",
+     "w": 1.2,
+     "d": 0.6,
+     "h": 0.74,
+     "seats": 1,
+     "sides": 1,
+     "spX": 1.2,
+     "spY": 1.8,
+     "activity": "typing",
+     "own": true
+    }
+   ]
   }
  }
 }
