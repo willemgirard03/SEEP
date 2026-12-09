@@ -1,8 +1,8 @@
 # Seep
 
-Seep shows how air moves through a building. Draw a massing or open your own model, put people, furniture and lights in its rooms, run it through the year in EnergyPlus, and watch the air come in, warm, rise and leave, in plan, section and 3D, with the comfort of the people in each room.
+Seep shows how a building works by itself: how air moves through it, how heat comes in, is stored in its walls and floors and leaves, and how the people, lights and furniture in its rooms change both. Draw a massing or open your own model, fill its rooms, run it through the year in EnergyPlus, and see the result in plan, section and 3D.
 
-It is made for architects and architecture students working on natural ventilation: windows, stacks, atria and cross ventilation, early in a design, when the building can still change.
+It favours buildings that work without dedicated heating or cooling: ventilated through their windows, stacks and atria, tempered by their own mass and shade. It is made for architects and architecture students early in a design, when the building can still change.
 
 **Open Seep: <https://willemgirard03.github.io/SEEP/>**
 
@@ -11,11 +11,13 @@ It runs in the browser. Nothing is uploaded: your files stay on your computer.
 ## What it does
 
 - **Opens your model.** EnergyPlus `.epJSON` and `.idf` files (ClimateStudio's among them) and Rhino `.3dm` files. Or draw a massing in Seep.
-- **Models and edits the building.** Walls, zones, windows and doors in plans and 3D: push and pull, merge, align, roofs and cuts. Assemblies and space uses come from a library, dropped onto rooms.
-- **Puts people in it.** People, furniture and lights are drawn into rooms. Each room has its typical and maximum number of people. Schedules say when the rooms fill, and layouts can change through the year: a workday, an open house.
-- **Runs EnergyPlus.** A year or a week, with an airflow network through every window, door and crack. Windows open to bring in fresh air, by CO₂ and by the floor area's share. The results come back into the same model.
-- **Shows the air.** Particles carried by the air inside the rooms, worked out on a 3D grid from EnergyPlus's flows and temperatures. Plans and cuts coloured by temperature or air speed. A wind rose from the weather file. A day played hour by hour.
-- **Shows comfort.** People coloured by how comfortable they are, by the adaptive model or PMV, and moving as they feel: panting and wiping their foreheads when too warm, shivering and warming their hands when too cold.
+- **Models and edits the building.** Walls, zones, windows and doors in plans and 3D: push and pull, merge, align, roofs and cuts.
+- **Assemblies and materials.** Walls, floors and roofs from a library of assemblies, dropped onto rooms; each face's materials, and how much thermal mass is exposed to the room.
+- **People, lights and furniture.** Drawn into rooms, each room with its typical and maximum number of people and its space use. Schedules say when rooms fill and lights are on, and layouts can change through the year: a workday, an open house.
+- **Runs EnergyPlus.** A year or a week, with an airflow network through every window, door and crack, and no heating or cooling unless you add it. Windows open for fresh air by CO₂ and by the floor area's share. The results come back into the same model.
+- **Air flow.** Particles carried by the air inside the rooms, worked out on a 3D grid from EnergyPlus's flows and temperatures; plans and cuts coloured by air temperature or speed; a wind rose from the weather file; a day played hour by hour.
+- **Heat flow.** Each surface's temperature through the day, the heat gained from sun, people, lights and equipment, and where it goes.
+- **Comfort.** People coloured by how comfortable they are, by the adaptive model or PMV, and moving as they feel: panting and wiping their foreheads when too warm, shivering and warming their hands when too cold.
 
 How each of these is worked out, where the method comes from, and how it has been checked against EnergyPlus: [METHODS.md](METHODS.md).
 

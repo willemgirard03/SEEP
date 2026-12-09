@@ -2104,7 +2104,13 @@ $('results-file').addEventListener('change', async (e) => {
   const opt = e.target.selectedOptions[0];
   if (!e.target.value) return setResults(null);
   if (opt.file) return loadResults(opt.file.name, opt.file.stream(), opt.file.size, async () => opt.file);
-  const url = e.target.value, res = await fetch(url);
+  const url = e.target.value, res = await fetch(url).catch(() => null);
+  // a file that is not there (a 404 page read as results would say "no zone temperatures")
+  if (!res?.ok) {
+    setResults(null);
+    $('results-status').innerHTML = `<span class="error-text">Could not use ${esc(opt.textContent)}: ${res ? `the file is not there (${res.status})` : 'it could not be fetched'}</span>`;
+    return;
+  }
   loadResults(opt.textContent, res.body, Number(res.headers.get('content-length')) || 0, () => fetch(url).then((x) => x.blob()));
 });
 $('results-load').addEventListener('change', (e) => {
