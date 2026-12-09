@@ -1015,12 +1015,16 @@ function drawSlices(now = false) {
   legend();
   // a pop-up drawn before its plane's cut had values (a plane just placed): its range and Sync now,
   // unless something in it is being typed in
+  // (only typing holds it back: a box ticked or a button pressed in the pop-up leaves the focus there,
+  // and its Sync, drawn disabled until the cut has values, would otherwise stay so)
+  const ae = document.activeElement, typing = !!ae?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]), textarea, select');
   const due = view.sections.planes.filter((q) => q.awaitShown && (q.shown?.fill?.data || q.shown?.part?.data));
-  const refill = due.length && !document.activeElement?.closest?.('[data-plan-air]');
+  const refill = due.length && !(typing && ae.closest('[data-plan-air]'));
   if (refill) try { ws.dataShown(); } catch { /* before the views */ } // (the views' data planes too)
   const tp = airTarget();
-  if (tp?.awaitShown && (tp.shown?.fill?.data || tp.shown?.part?.data) && !$('info').contains(document.activeElement)) { tp.awaitShown = false; showInfo(current()); }
-  if (refill) for (const q of due) q.awaitShown = false;
+  const tpDone = !!tp?.awaitShown && !!(tp.shown?.fill?.data || tp.shown?.part?.data) && !(typing && $('info').contains(ae));
+  if (tpDone) { tp.awaitShown = false; showInfo(current()); }
+  if (refill) for (const q of due) if (q !== tp || tpDone) q.awaitShown = false;
 }
 // The room air as the cuts and the people read it, at points in model coordinates (null: no room air
 // yet): inside, value(kind), velocity, temperature, co2, the cell's own values, the zone and its averages.
@@ -1972,7 +1976,7 @@ function setWeather(w) {
 const RUNNER = 'http://localhost:8000';
 // The runner version this page is written for (RUNNER_VERSION in tools/serve.mjs): an older one, from
 // an old launcher, still runs, and the page offers the new launcher.
-const RUNNER_WANT = 3; // (3: models converted for a newer EnergyPlus)
+const RUNNER_WANT = 4; // (3: models converted for a newer EnergyPlus; 4: a run cancelled)
 const outdated = () => runner && !!runnerBase && (runnerStatus?.runner ?? 0) < RUNNER_WANT;
 const LAUNCHER = 'https://github.com/willemgirard03/SEEP/releases/latest/download/SeepSetup.exe';
 let runner = false, runnerBase = '', runnerStatus = null, yearPicked = false;
@@ -2416,7 +2420,7 @@ function showInfoNow(found) {
   if (key === popShut && !clicked) { box.hidden = true; return; }
   popShut = null;
   // Not redrawn under a figure being typed, unless the selection changed.
-  if (key === popKey && box.contains(document.activeElement) && document.activeElement.matches('input:not([type=range]), select')) return;
+  if (key === popKey && box.contains(document.activeElement) && document.activeElement.matches('input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=button]), select, textarea')) return;
   // several things: their number, what kinds, and Delete (a zone's own walls go with it, not counted);
   // the one selected first outlined strong in 3D, the rest lighter (in plans: planedit.js)
   const principal = principalOf(selection);
@@ -2820,6 +2824,20 @@ function planeShowRows(p, inView) {
     `<label class="chk" title="${inView ? 'Cut the 3D view here' : 'Cut the 3D view at this plane'}: what it removes is hidden. Not ticked, the 3D view is whole (the plane and its settings kept), and its data, if shown, is drawn inside the building."><input type="checkbox" data-air="on"${p.off ? '' : ' checked'}> ${inView ? 'Clip in 3D' : 'Clip on'}</label>`,
     `<label class="chk" title="Its air (fill, cell arrows and particles) on the cut, in 3D and in its plan or section view alike, whether or not it clips the 3D view"><input type="checkbox" data-air="data"${p.dataOff ? '' : ' checked'}> Show data</label>`,
   ];
+}
+// The days the tool's runs gave surface temperatures for (a week's rerun laid over a results file
+// leaves the other hours empty), as date ranges: ['9 Jul–15 Jul']; null with none at all.
+function surfaceDays() {
+  const first = results?.surfaces && Object.values(results.surfaces)[0];
+  if (!first) return null;
+  const spans = [];
+  let a = null;
+  for (let i = 0; i <= first.length; i++) {
+    const on = i < first.length && first[i] !== null && first[i] !== undefined;
+    if (on && a === null) a = i;
+    if (!on && a !== null) { spans.push([Math.floor(a / 24) + 1, Math.floor((i - 1) / 24) + 1]); a = null; }
+  }
+  return spans.map(([d0, d1]) => (d0 === d1 ? dateOf(d0).label : `${dateOf(d0).label}–${dateOf(d1).label}`));
 }
 // The air on a cut (a clipping plane's, or a plan or section view's): its fill and its particles.
 // plane: a clipping plane (it may show the 3D particles beyond it).
@@ -3529,7 +3547,13 @@ function legend() {
     }[cbMode];
     const values = view.shownValues().length;
     if (cbMode === 'co2' && !airflow) items.push('<span class="muted">CO₂ needs the airflow on</span>');
-    else if (cbMode === 'surftemp' && !values) items.push('<span class="muted" title="Surface temperatures come from the tool\'s own EnergyPlus runs (Run EnergyPlus), not from a results file read in">Surface temperature needs an EnergyPlus run</span>');
+    else if (cbMode === 'surftemp' && !values) {
+      // a rerun's surfaces cover its own days only: say which, and that this date needs a rerun
+      const days = surfaceDays();
+      items.push(days?.length
+        ? `<span class="muted" title="Surface temperatures come from the tool's own EnergyPlus runs, for the days each ran. Rerun for this date (Run ▸ Run EnergyPlus, a week to the date shown), or go to a date the runs cover.">Surface temperatures run for ${esc(days.join(', '))} only: rerun for ${esc(dateOf(Number($('day').value)).label)}</span>`
+        : '<span class="muted" title="Surface temperatures come from the tool\'s own EnergyPlus runs (Run EnergyPlus), not from a results file read in">Surface temperature needs an EnergyPlus run</span>');
+    }
     else if (cb.range) items.push(`<span title="${esc(what[1])}${cb.cap?.on ? ' Below and above the range in the colours at its ends.' : ''}">${capI(cb.cap?.lo)}${bandBar('surf', stops, FIELD_OF[cbMode], cb.range, cb.flip, unit, cb.digits)}${capI(cb.cap?.hi)}${what[0]} ${f(cb.range[0])} … ${f(cb.range[1])} ${unit}</span>`);
     if (cbMode === 'pressure') items.push(chip(NO_PRESSURE, 'No airflow across it', 'Surfaces on the ground or between parts of the same zone carry no flow in the network.'));
     if (cbMode === 'surftemp' && values) {
