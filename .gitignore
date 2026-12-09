@@ -67,6 +67,7 @@ desktop.ini
 
 # The example, its results and a weather file the web copy offers (data/index.json)
 !data/*.eso
+!data/rhino/pancake-slab populated.eso
 
 # the Rhino example (a small test model made for the tool, not course material)
 !data/rhino/pancake-slab.3dm
