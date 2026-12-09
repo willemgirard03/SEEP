@@ -64,7 +64,16 @@ function findEnergyPlus() {
     others: [...new Set(found.filter((f) => f.version !== pick?.version).map((f) => f.version).filter(Boolean))] };
 }
 let EPLUS = findEnergyPlus();
-let running = false;
+// The run going on (one at a time): its program running now (EnergyPlus or a transition program), and
+// whether the page cancelled it (POST /cancel: the program stopped, the run's folder removed).
+let running = false, current = null, cancelled = false;
+function cancelRun(res) {
+  const json = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+  if (!running) return json(409, { error: 'No run is going.' });
+  cancelled = true;
+  current?.kill();
+  json(200, { cancelled: true });
+}
 async function runEnergyPlus(req, res) {
   const json = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
   if (running) return json(409, { error: 'EnergyPlus is already running.' });
@@ -80,7 +89,7 @@ async function runEnergyPlus(req, res) {
   // A weather file the server offers, by name, or one loaded in the page, sent with the model.
   const own = typeof input.weatherText === 'string';
   if (!own && !weatherFiles().includes(input.weather)) return json(400, { error: 'Pick a weather file first.' });
-  running = true;
+  running = true; cancelled = false;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dir = path.join(ROOT, 'runs', 'live', stamp);
   try {
@@ -90,10 +99,13 @@ async function runEnergyPlus(req, res) {
     if (own) await writeFile(epw, input.weatherText);
     const start = Date.now();
     const exec = (exe, args, cwd) => new Promise((resolve) => {
+      if (cancelled) return resolve(-1);
       const p = spawn(exe, args, { stdio: 'ignore', cwd });
+      current = p;
       p.on('error', () => resolve(-1));
-      p.on('close', resolve);
+      p.on('close', (c) => { current = null; resolve(c); });
     });
+    const stopped = async () => { if (!cancelled) return false; await rm(dir, { recursive: true, force: true }).catch(() => {}); json(409, { cancelled: true, error: 'Cancelled.' }); return true; };
     // A newer EnergyPlus: the model as an IDF (in 23.1's field order), through each transition
     // program in turn (each rewrites it in place, keeping .idfold; it reads the versions' .idd files
     // from its own folder), then run.
@@ -103,6 +115,7 @@ async function runEnergyPlus(req, res) {
       await writeFile(model, writeIDF(input.epjson, IDD));
       for (const t of EPLUS.convert) {
         const c = await exec(path.join(updater(EPLUS.dir), t), [model], updater(EPLUS.dir));
+        if (await stopped()) return;
         const log = await readFile(path.join(dir, 'run.VCpErr'), 'utf8').catch(() => '');
         if (c !== 0 || !/Completed Successfully/.test(log)) return json(500, { error: `Converting the model to EnergyPlus ${EPLUS.version} failed at ${t}: ${log.trim().split(/\r?\n/).pop() || `exit ${c}`}` });
       }
@@ -110,13 +123,14 @@ async function runEnergyPlus(req, res) {
       converted = `${WANT} to ${EPLUS.version}`;
     }
     const code = await exec(EPLUS.exe, ['-w', epw, '-d', dir, '-p', 'run', '-s', 'C', model]);
+    if (await stopped()) return;
     await rm(path.join(dir, 'runShading.csv'), { force: true });
     const err = await readFile(path.join(dir, 'run.err'), 'utf8').catch(() => '');
     const summary = err.trim().split(/\r?\n/).pop() || '';
     if (code !== 0) return json(500, { error: `EnergyPlus failed (exit ${code}): ${summary.trim()}` });
     json(200, { seconds: (Date.now() - start) / 1000, summary: summary.trim(), eso: `/runs/live/${stamp}/run.eso`, removed, energyplus: EPLUS.version, converted });
   } finally {
-    running = false;
+    running = false; current = null; cancelled = false;
   }
 }
 
@@ -124,13 +138,13 @@ async function runEnergyPlus(req, res) {
 // Other sites get no CORS headers, so their pages cannot read the answers, and a run they post is
 // refused. RUNNER_ORIGINS adds addresses (comma separated), for a copy of the tool hosted elsewhere.
 const ORIGINS = new Set(['https://willemgirard03.github.io', ...(process.env.RUNNER_ORIGINS || '').split(',').filter(Boolean)]);
-const RUNNER_PATH = /^\/(status|run|weather\/.*|runs\/live\/.*)$/;
+const RUNNER_PATH = /^\/(status|run|cancel|weather\/.*|runs\/live\/.*)$/;
 // The runner's version, in /status: raised when the page needs something of the runner it did not
-// do before (3: models converted for a newer EnergyPlus), so that a page finding an older one (an
+// do before (3: models converted for a newer EnergyPlus; 4: a run cancelled, POST /cancel), so that a page finding an older one (an
 // old Seep launcher) offers the new launcher. SEEP_LAUNCHER: the launcher's own version, when it
 // started this runner. energyplus: the version that runs the models; converts: whether they are
 // converted for it first.
-const RUNNER_VERSION = 3;
+const RUNNER_VERSION = 4;
 function status(res) {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   if (!EPLUS.exe || EPLUS.convert.length) EPLUS = findEnergyPlus(); // (installed since the runner started: 23.1 is preferred)
@@ -157,6 +171,10 @@ createServer(async (req, res) => {
     // Only as JSON, which a page elsewhere cannot send without the preflight above.
     if (!String(req.headers['content-type']).startsWith('application/json')) { res.writeHead(415); return res.end(); }
     return runEnergyPlus(req, res);
+  }
+  if (url.pathname === '/cancel' && req.method === 'POST') {
+    if (!String(req.headers['content-type']).startsWith('application/json')) { res.writeHead(415); return res.end(); }
+    return cancelRun(res);
   }
   // ClimateStudio's results for each example (zone temperatures), streamed: they run to 150 MB.
   if (url.pathname === '/results/') {

@@ -8,6 +8,6 @@
   "weather": [
     { "name": "weatherfile-fsstat-typical-year-gw1.0-1108395.epw", "url": "../data/weatherfile-fsstat-typical-year-gw1.0-1108395.epw" },
     { "name": "weatherfile-fsstat-typical-year-gw2.0-1108395.epw", "url": "../data/weatherfile-fsstat-typical-year-gw2.0-1108395.epw" },
-    { "name": "CAN_BC_Vancouver.Intl.AP.718920_TDY-CWEC2020v2.epw", "url": "../data/CAN_BC_Vancouver.Intl.AP.718920_TDY-CWEC2020v2.epw" }
+    { "name": "CAN_BC_Vancouver.Intl.AP.718920_TDY-CWEC2020v2.epw", "url": "../data/CAN_BC_Vancouver.Intl.AP.718920_TDY-CWEC2020v2.epw", "example": "emmenweid2226" }
   ]
 }

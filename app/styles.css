@@ -971,3 +971,11 @@ svg.zcls .k{stroke:var(--ink); stroke-width:2.6}
 .ddmenu.dllist { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; }
 .ddmenu.dllist a { color: var(--ink); text-decoration: none; padding: 3px 4px; border-radius: 3px; }
 .ddmenu.dllist a:hover { background: var(--hover, rgba(0, 0, 0, 0.05)); text-decoration: underline; }
+/* Display settings floated out by its grip (import.js, FLOATABLE) */
+.ddgrip{display:flex; align-items:center; justify-content:center; gap:8px; margin:-5px -9px 4px; padding:1px 6px; cursor:grab; color:var(--ink3); font-size:10px; letter-spacing:1px; user-select:none; touch-action:none}
+.ddgrip:hover{color:var(--glass)}
+.ddgrip-x{display:none}
+.dd.floated>.ddmenu{position:fixed; z-index:40; box-shadow:0 10px 28px rgba(24,33,31,.22)}
+.dd.floated .ddgrip{justify-content:space-between; cursor:move; margin:-7px -11px 6px; padding:4px 8px 4px 11px; border-bottom:1px solid var(--rule2); background:var(--paper); color:var(--ink); font-size:12px; letter-spacing:0; font-weight:600}
+.dd.floated .ddgrip-x{display:inline-block; border:0; background:none; cursor:pointer; color:var(--ink2); font-size:15px; line-height:1; padding:0 2px}
+.dd.floated .ddgrip-x:hover{color:var(--sun)}

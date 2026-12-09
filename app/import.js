@@ -919,13 +919,52 @@ const occLayers = () => ({
 for (const id of ['show-objects', 'show-people', 'show-furn', 'show-lights', 'obj-cutplans', 'obj-contour', 'obj-ontop']) $(id).addEventListener('change', () => occView.setLayers(occLayers()));
 occView.setLayers(occLayers());
 for (const k of ['objects', 'people', 'furn', 'lights']) $(`op-${k}`).addEventListener('input', () => { occView.layers = { ...occView.layers, ...occLayers() }; occView.fadeMats(); });
+// Display settings (the 3D view's and each plan's) dragged out by the grip at its top: it floats where
+// it is dropped, staying open while the view is worked in (Esc leaves it), until its × or its own
+// button puts it back under the button.
+const FLOATABLE = '#layers-dd, details.vlayers';
+const DDGRIP = '<div class="ddgrip" title="Drag out to float these settings where they do not cover the view"><span class="ddgrip-t">⠿⠿</span><button type="button" class="ddgrip-x" title="Put back under its button">×</button></div>';
+function dockMenu(d) {
+  d.classList.remove('floated');
+  const m = d.querySelector(':scope > .ddmenu');
+  if (m) for (const k of ['left', 'top', 'maxHeight', 'overflowY']) m.style[k] = '';
+  const t = m?.querySelector('.ddgrip-t');
+  if (t) t.textContent = '⠿⠿';
+}
+function floatMenuAt(m, x, y) {
+  const w = m.getBoundingClientRect().width, L = Math.max(4, Math.min(innerWidth - w - 4, x)), T = Math.max(4, Math.min(innerHeight - 80, y));
+  m.style.left = `${L}px`; m.style.top = `${T}px`;
+  m.style.maxHeight = `${innerHeight - T - 8}px`; m.style.overflowY = 'auto';
+}
+document.addEventListener('pointerdown', (e) => {
+  const grip = e.target.closest?.('.ddgrip');
+  if (!grip || e.button !== 0) return;
+  const m = grip.parentElement, d = m.parentElement;
+  if (e.target.closest('.ddgrip-x')) { dockMenu(d); d.open = false; return; }
+  e.preventDefault();
+  const r = m.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top, x0 = e.clientX, y0 = e.clientY;
+  const move = (p) => {
+    if (!d.classList.contains('floated')) {
+      if (Math.hypot(p.clientX - x0, p.clientY - y0) < 5) return;
+      m.style.left = `${r.left}px`; m.style.top = `${r.top}px`; m.style.width = '';
+      d.classList.add('floated');
+      grip.querySelector('.ddgrip-t').textContent = d.querySelector(':scope > summary')?.textContent.trim() || '';
+    }
+    floatMenuAt(m, p.clientX - dx, p.clientY - dy);
+  };
+  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', up);
+});
 // A dropdown menu opened: held within the window, moved in from its right edge and scrolling when it is
 // taller (Layers in a short view).
 document.addEventListener('toggle', (e) => {
   const d = e.target;
-  if (!d.matches?.('details.dd') || !d.open) return;
+  if (!d.matches?.('details.dd')) return;
+  if (!d.open) { if (d.classList.contains('floated')) dockMenu(d); return; }
   const m = d.querySelector(':scope > .ddmenu');
   if (!m) return;
+  if (d.matches(FLOATABLE) && !m.querySelector(':scope > .ddgrip')) m.insertAdjacentHTML('afterbegin', DDGRIP);
   m.style.maxHeight = ''; m.style.overflowY = ''; m.style.left = '';
   const over = m.getBoundingClientRect().right - (innerWidth - 8);
   if (over > 0) m.style.left = `${-over}px`; // kept within the window's right edge
@@ -1579,13 +1618,18 @@ async function rerun(year = false) {
   updateRun();
   $('stale').hidden = false;
   const t0 = Date.now();
-  const tick = setInterval(() => { $('stale').textContent = `Running EnergyPlus for ${label}… ${Math.round((Date.now() - t0) / 1000)} s`; }, 500);
+  // the time running, and Cancel where the runner can stop a run (runner 4)
+  const canCancel = (runnerStatus?.runner ?? 0) >= 4;
+  $('stale').innerHTML = `<span id="run-time">Running EnergyPlus for ${esc(label)}…</span>${canCancel ? ' <button class="quiet" id="run-stop" title="Stop this EnergyPlus run; the results stay as they were">Cancel</button>' : ''}`;
+  $('run-cancel').hidden = !canCancel; $('run-cancel').disabled = false;
+  const tick = setInterval(() => { const el = $('run-time'); if (el) el.textContent = `Running EnergyPlus for ${label}… ${Math.round((Date.now() - t0) / 1000)} s`; }, 500);
   try {
     // A weather file loaded from this computer, or one the web copy bundles, goes with the model; the
     // server's own go by name (the launcher's runner has none).
     const weatherBody = opt?.file ? { weatherText: await opt.file.text() } : opt?.url ? { weatherText: await fetch(opt.url).then((r) => r.text()) } : { weather: file };
     const res = await fetch(`${runnerBase}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ epjson, ...weatherBody }) });
     const out = await res.json();
+    if (out.cancelled) { $('stale').textContent = 'EnergyPlus run cancelled: the results are as they were'; return; }
     if (!res.ok) throw new Error(out.error);
     const esoUrl = runnerBase + out.eso, eso = await fetch(esoUrl);
     const week = await readZoneResultsStream(eso.body, forModel, null, { hours: (b - a + 1) * 24, step });
@@ -1619,10 +1663,20 @@ async function rerun(year = false) {
   } finally {
     clearInterval(tick);
     rerunning = false;
+    $('run-cancel').hidden = true;
     updateRun();
   }
 }
-$('stale').addEventListener('click', (e) => { if (e.target.id === 'rerun') rerun(); });
+// Cancel: the runner stops EnergyPlus (or the model's conversion) and the run answers "cancelled".
+async function cancelRun() {
+  if (!rerunning) return;
+  for (const id of ['run-cancel', 'run-stop']) if ($(id)) $(id).disabled = true;
+  const el = $('run-time');
+  if (el) el.textContent = 'Cancelling…';
+  await fetch(`${runnerBase}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => null);
+}
+$('run-cancel').addEventListener('click', cancelRun);
+$('stale').addEventListener('click', (e) => { if (e.target.id === 'rerun') rerun(); else if (e.target.id === 'run-stop') cancelRun(); });
 $('run-period').addEventListener('change', (e) => { yearPicked = e.target.value === 'year'; runStatus(); });
 // Beside the run: how long the last run of the period picked took (a week's or the year's), else an
 // estimate from the other's (a year about 52 weeks); and any zones the results have no temperatures for.
@@ -2165,16 +2219,18 @@ async function findRunner() {
   if (pick && !weather) { $('weather-file').value = pick; $('weather-file').dispatchEvent(new Event('change')); }
 }
 findRunner().then(async () => {
-  // no server offering weather files (the web copy): the bundled ones, the first picked
-  if (runner) return;
+  // the bundled weather files (data/index.json) that no runner offers by name: on the web copy, with or
+  // without the launcher's runner (which has none of its own), the first picked if none is yet
   const data = await bundled;
   for (const w of data?.weather || []) {
-    if ([...$('weather-file').options].some((o) => o.value === w.name)) continue;
+    // (one an example has of its own, Emmenweid's TDY, only when that example is opened: exampleWeather)
+    if (w.example || [...$('weather-file').options].some((o) => o.value === w.name)) continue;
     const o = new Option(w.name, w.name);
     o.url = w.url;
     $('weather-file').add(o);
   }
-  if (!weather && data?.weather?.length) { $('weather-file').value = data.weather[0].name; $('weather-file').dispatchEvent(new Event('change')); }
+  const first = data?.weather?.find((w) => !w.example);
+  if (!weather && !$('weather-file').value && first) { $('weather-file').value = first.name; $('weather-file').dispatchEvent(new Event('change')); }
 });
 // A runner started after the page opened is found when the page is next looked at.
 addEventListener('focus', () => { if (!runner || runnerBase) findRunner(); });
@@ -2211,6 +2267,7 @@ async function loadText(name, read) {
       if (r.unknown.length) console.warn(`Not EnergyPlus ${idd.version} objects, left out: ${r.unknown.join(', ')}`);
     } else epjson = JSON.parse(text);
     model = importEpJSON(epjson, { fileName: name });
+    startMonday();
   } catch (err) {
     model = null;
     $('status').innerHTML = `<span class="error-text">Could not read ${esc(name)}: ${esc(err.message)}</span>`;
@@ -2225,6 +2282,20 @@ async function loadText(name, read) {
   render(model);
   ribbon('env'); // (a model read: Time and Weather open, to pick the hour)
   if (readNote) popMessage(readNote);
+}
+
+// The date a model opens on: the Monday nearest 15 July in the model's own calendar (its run period's
+// weekdays), so that a summer day opens with its weekday occupancy. Only while the date is still the
+// one the page chose: a date the user picked stays.
+let autoDay = 196;
+function startMonday() {
+  if (Number($('day').value) !== autoDay) return;
+  for (const k of [0, 1, -1, 2, -2, 3, -3]) {
+    if (weekdayOn(model.epjson, 196 + k - 1) !== 'monday') continue;
+    autoDay = 196 + k;
+    $('day').value = autoDay;
+    return;
+  }
 }
 
 // The examples: the bundled ones (data/index.json: a model, its results and a weather file, so the
@@ -2246,9 +2317,13 @@ Promise.all([fetch('/examples/').then((r) => (r.ok ? r.json() : [])).catch(() =>
 
 // An example's weather file picked, where it is offered: its own (data/index.json), else Emmenweid's
 // the CWEC TDY its ClimateStudio runs used, and every other example the typical year at 1.0 °C of
-// warming (EXAMPLE_WEATHER).
-function exampleWeather(e) {
+// warming (EXAMPLE_WEATHER). A bundled file kept for one example (its "example") joins the list then.
+async function exampleWeather(e) {
   const want = e.weather || (/emmenweid/i.test(`${e.label} ${e.file}`) ? TDY_WEATHER : EXAMPLE_WEATHER), sel = $('weather-file');
+  if (![...sel.options].some((o) => o.value === want)) {
+    const w = (await bundled)?.weather?.find((x) => x.name === want);
+    if (w) { const o = new Option(w.name, w.name); o.url = w.url; sel.add(o); }
+  }
   if (sel.value === want || ![...sel.options].some((o) => o.value === want)) return;
   sel.value = want; sel.dispatchEvent(new Event('change'));
 }
@@ -5204,7 +5279,7 @@ window.addEventListener('keydown', (e) => {
     else win.hidden = true;
     return;
   }
-  const menus = [...document.querySelectorAll('details.dd[open]')];
+  const menus = [...document.querySelectorAll('details.dd[open]:not(.floated)')];
   if (menus.length && !t.closest?.('.floatedit')) { for (const d of menus) d.open = false; e.stopImmediatePropagation(); }
 }, true);
 document.addEventListener('keydown', (e) => {
@@ -6827,6 +6902,7 @@ setTimeout(() => { if (!model) newBlank(false); $('landing').hidden = false; lan
 function newMassing(m) {
   massing = m;
   model = importEpJSON(massingEpJSON(massing, { weather }), { fileName: 'Massing.epJSON' });
+  startMonday();
   $('status').textContent = '';
   document.title = 'Massing | Seep';
   $('export').disabled = false;
