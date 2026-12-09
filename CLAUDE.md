@@ -42,7 +42,7 @@ was built when) and METHODS.md (every method and its source) only for the part y
   `S.open('populated')` opens the Rhino example already set up (assemblies, space uses, Max, people
   (a Typing desk, standing groups: activity is each person's), furniture and lights), made by `node tools/populated-example.mjs`. It opens with a year of EnergyPlus results,
   `data/rhino/pancake-slab populated.eso` (listed in data/index.json; .eso files are ignored by Git):
-  run in the page (Run ▸ whole year, Windows: As in results, weather gw1.0: data/weatherfile-fsstat-typical-year-gw1.0-1108395.epw, the examples' own but Emmenweid's, which is the TDY; last run 9 Dec, with window reveals and activity per person) and copied from
+  run in the page (Run ▸ whole year, Windows: As in results, weather gw1.0: data/weatherfile-fsstat-typical-year-gw1.0-1108395.epw, the examples' own but Emmenweid's, which is the TDY; last run 10 Dec, with the tool's EMS programs (fresh-air control, the door keyframe) and the heat balance outputs) and copied from
   runs/live. Run it again whenever the example is made again.
 - **Patching big files:** prefer Edit; for many replacements write a Python script to the scratchpad
   and run it (heredocs inside heredocs fail in this shell).
@@ -97,6 +97,9 @@ seam; the test hooks; Typical and Max people (schedules 0–2), fill priority in
 each array (PLAN.md, Typical and Max).
 
 Open:
+- The local runner (tools/serve.mjs) let the tool's EMS programs through from 10 Dec (it removes only
+  Python plugins and external interfaces, and says so); runs before that lost them (their windows ran
+  Constant).
 - Split wall on imported models (needs new side walls: Push/pull moves a zone's whole wall plane).
 - The imported-model merges have unit tests but no EnergyPlus run yet (the per-zone schedule copies
   for Max ran on 7 Dec).

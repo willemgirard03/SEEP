@@ -124,15 +124,26 @@ export class ViewAir {
     const r = this.d.host.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, point = this.modelAt(x, y);
     if (!point || !sl.sample.inside(...point)) { this.hideProbe(); return; }
     const f = this.d.frame()?.f, o = this.origin();
+    // the cell the pointer is in, where the cut passes through it: its box (in the grid's frame) cut by
+    // the plane - a square in a plan, a square or other polygon in a section
     let outline = '';
-    if (Math.abs(f?.n.z ?? 1) > 0.9) {
-      // a plan cuts across the cells' columns: the cell's square where the cut passes through it
-      const { lo, hi, back } = sl.cellAt(point), pts = [];
-      for (const q of [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]) {
-        const m = back([q[0], q[1], point[2]]), px = this.pxOf({ x: m[0] - o[0], y: m[1] - o[1], z: m[2] - o[2] });
-        if (px) pts.push(px.map((v) => v.toFixed(1)).join(','));
-      }
-      outline = `<polygon points="${pts.join(' ')}" fill="none" stroke="#18211F" stroke-width="1.2"/>`;
+    const { lo, hi, back } = sl.cellAt(point), N = f ? [f.n.x, f.n.y, f.n.z] : [0, 0, 1];
+    const C = [];
+    for (let k = 0; k < 8; k++) C.push(back([k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]]));
+    const dist = C.map((c) => N[0] * (c[0] - point[0]) + N[1] * (c[1] - point[1]) + N[2] * (c[2] - point[2])), cut = [];
+    for (let a = 0; a < 8; a++) for (const bit of [1, 2, 4]) {
+      const b = a | bit;
+      if (b === a || (a & bit)) continue;
+      if ((dist[a] < 0) === (dist[b] < 0) && Math.abs(dist[a]) > 1e-9 && Math.abs(dist[b]) > 1e-9) continue;
+      const t = Math.abs(dist[a] - dist[b]) < 1e-12 ? 0 : dist[a] / (dist[a] - dist[b]);
+      if (t < -1e-9 || t > 1 + 1e-9) continue;
+      cut.push(C[a].map((v, i) => v + (C[b][i] - v) * t));
+    }
+    const pts = cut.map((m) => this.pxOf({ x: m[0] - o[0], y: m[1] - o[1], z: m[2] - o[2] })).filter(Boolean);
+    if (pts.length >= 3) {
+      const cx = pts.reduce((t, q) => t + q[0], 0) / pts.length, cy = pts.reduce((t, q) => t + q[1], 0) / pts.length;
+      pts.sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+      outline = `<polygon points="${pts.map((q) => q.map((v) => v.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="#18211F" stroke-width="1.2"/>`;
     } else outline = `<circle cx="${x}" cy="${y}" r="4" fill="none" stroke="#18211F" stroke-width="1.2"/>`;
     this.probe.setAttribute('width', r.width); this.probe.setAttribute('height', r.height);
     this.probe.innerHTML = outline;

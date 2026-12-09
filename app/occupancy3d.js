@@ -582,7 +582,7 @@ export class OccupancyView {
       const h = ((this.signSize?.() ?? 0.4) * BOX[1]) / FACE_H;
       if (Math.abs(sp.scale.y - h) > 1e-6) { sp.scale.set((h * BOX[0]) / BOX[1], h, 1); sp.updateMatrixWorld(); }
     };
-    sp.renderOrder = 3; near.renderOrder = 4; // (after the cuts' fills; with the people drawn over them)
+    sp.renderOrder = 1; near.renderOrder = 4; // (marked before the cuts' fills, as the people are, so a fill in front does not hide it; drawn after them, with the people)
     sp.add(near);
     near.raycast = () => {};
     near.userData.noSection = true;

@@ -21,8 +21,9 @@ const GLAZING = [
 ];
 
 // get() -> the massing or null; model() -> the model; zoneExtra(name) -> the zone's settings rows (HTML);
-// onPick(name): a zone picked here; onRendered(box): it was drawn again (its occupancy schedule editor mounted).
-export function massingPanel(box, { get, model = () => null, change, zoneExtra = () => '', onPick = () => {}, onRendered = () => {} }) {
+// onPick(name, add): a zone picked here (add: Shift, added to the selection); chosen() -> the zones selected
+// (several: the first's settings shown, given to all); onRendered(box): it was drawn again.
+export function massingPanel(box, { get, model = () => null, change, zoneExtra = () => '', onPick = () => {}, chosen = () => [], onRendered = () => {} }) {
   let sel = 0, face = 0, allFaces = false, matchGlazing = false, picked = null; // picked: a model zone's name, with no massing
 
   function render() {
@@ -42,6 +43,10 @@ export function massingPanel(box, { get, model = () => null, change, zoneExtra =
   const lvName = (m, L) => esc(m.levels[L]?.name || levelName(L));
   const lvOpts = (m, now, from = 0, to = m.levels.length - 1) => m.levels.map((lv, L) => (L >= from && L <= to ? `<option value="${L}"${L === now ? ' selected' : ''}>${lvName(m, L)}</option>` : '')).join('');
   const settings = (name) => `<div class="zset" data-zone-name="${esc(name)}">${zoneExtra(name)}</div>`;
+  // several zones selected: the rows of the others lit too, and the heading says the settings go to all
+  const also = (name) => { const c = chosen(); return c.length > 1 && c.includes(name); };
+  const subhead = (name) => { const c = chosen(); return c.length > 1 && c[0] === name ? `<div class="msub tipped" title="${esc(`${c.join(', ')}: the settings of ${name}, selected first; a field reading "varies" differs between them. A change goes to all ${c.length}. Shift-click a zone to add or let it go`)}">${esc(name)} and ${c.length - 1} more</div>` : `<div class="msub">${esc(name)}</div>`; };
+  const pickTip = 'Its settings; selected in the views. Shift-click: added to the selection (again: let go), its changes going to all'; 
 
   // a model opened from a file: its zones and the settings of the one picked
   function modelZones(mod) {
@@ -53,9 +58,9 @@ export function massingPanel(box, { get, model = () => null, change, zoneExtra =
     for (const [n, z0] of names) {
       const z = mod.zones[n];
       if (z0 !== at) { at = z0; h += `<tr class="mslevel"><th colspan="3">Floor at ${fmt(z0)} m</th></tr>`; }
-      h += `<tr class="${n === picked ? 'on' : ''}" data-act="pickname" data-v="${esc(n)}" title="Its settings; selected in the views"><td>${esc(n)}</td><td class="num">${fmt(z.floorArea.value, 1)}</td><td class="num">${fmt(z.volume.value, 0)}</td></tr>`;
+      h += `<tr class="${n === picked ? 'on' : also(n) ? 'on also' : ''}" data-act="pickname" data-v="${esc(n)}" title="${pickTip}"><td>${esc(n)}</td><td class="num">${fmt(z.floorArea.value, 1)}</td><td class="num">${fmt(z.volume.value, 0)}</td></tr>`;
     }
-    return h + '</tbody></table>' + (picked ? `<div class="msub">${esc(picked)}</div>${settings(picked)}` : '');
+    return h + '</tbody></table>' + (picked ? `${subhead(picked)}${settings(picked)}` : '');
   }
 
   function zonesTab(m) {
@@ -75,13 +80,13 @@ export function massingPanel(box, { get, model = () => null, change, zoneExtra =
     order.forEach((i) => {
       const x = m.zones[i];
       if (x.base !== at) { at = x.base; h += `<tr class="mslevel"><th colspan="6">${lvName(m, x.base)}</th></tr>`; }
-      h += `<tr class="${i === sel ? 'on' : ''}" data-zn="${i}" data-act="pick" data-v="${i}" title="Its settings; selected in the views"><td>${zoneLabel(i)}</td>`
+      h += `<tr class="${i === sel ? 'on' : made[i] && also(made[i].name) ? 'on also' : ''}" data-zn="${i}" data-act="pick" data-v="${i}" title="${pickTip}"><td>${zoneLabel(i)}</td>`
         + `<td><select class="popsel" data-act="zone-base">${lvOpts(m, x.base, 0, x.top - 1)}</select></td><td><select class="popsel" data-act="zone-top">${lvOpts(m, x.top, x.base + 1)}</select></td>`
         + `<td class="num">${fmt(Math.abs(polyArea(x.plate)), 1)}</td><td class="num">${made[i].windows.length}</td>`
         + `<td>${m.zones.length > 1 ? `<button type="button" class="pbtn x" data-act="del" data-v="${i}" title="Remove this zone">×</button>` : ''}</td></tr>`;
     });
     h += '</tbody></table>';
-    h += `<div class="msub">${zoneLabel(sel)}</div>${made[sel] ? settings(made[sel].name) : ''}`;
+    h += `${made[sel] ? subhead(made[sel].name) : `<div class="msub">${zoneLabel(sel)}</div>`}${made[sel] ? settings(made[sel].name) : ''}`;
     // the picked zone's windows, face by face
     const word = (k) => compassWord(faceBearing(m, sel, k));
     h += `<div class="msub">Windows</div><div class="poprow">`
@@ -170,8 +175,8 @@ export function massingPanel(box, { get, model = () => null, change, zoneExtra =
     if (!b || b.disabled || b.closest('.zset')) return;
     if (b.dataset.pop === 'close') { box.hidden = true; return; }
     const act = b.dataset.act, i = Number(b.dataset.v), m = get();
-    if (act === 'pick') { sel = i; face = 0; render(); const n = m && massingGeometry(m)[i]?.name; if (n) onPick(n); }
-    else if (act === 'pickname') { picked = b.dataset.v; render(); onPick(picked); }
+    if (act === 'pick') { const n = m && massingGeometry(m)[i]?.name; if (e.shiftKey) { if (n) onPick(n, true); return; } sel = i; face = 0; render(); if (n) onPick(n); }
+    else if (act === 'pickname') { if (e.shiftKey) { onPick(b.dataset.v, true); return; } picked = b.dataset.v; render(); onPick(picked); }
     else if (act === 'face') { face = i; render(); }
     else if (act === 'del') change((x) => { deleteZone(x, i); sel = Math.min(sel, x.zones.length - 1); }, 'zone deleted');
     else if (act === 'rejoin') change((x) => { delete x.zones[sel].faces[face].broken[i]; }, 'window rejoined its array');

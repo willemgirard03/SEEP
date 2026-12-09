@@ -16,6 +16,8 @@ export function parseEPW(text, { fileName = null } = {}) {
       month: Number(f[1]), day: Number(f[2]), hour: Number(f[3]),
       t: Number(f[6]), dewPoint: Number(f[7]), relativeHumidity: Number(f[8]), pressure: Number(f[9]),
       windDirection: Number(f[20]), windSpeed: Number(f[21]),
+      dni: Number(f[14]) || 0, // direct normal radiation, W/m2 (the hour's)
+      skyCover: f[22] === undefined || Number(f[22]) === 99 ? null : Number(f[22]), // total sky cover, tenths (99: missing)
     });
   }
   if (hours.length !== 8760) throw new Error(`expected 8,760 hours, found ${hours.length}`);

@@ -403,6 +403,15 @@ test('window keyframes: kept apart from the zone\'s own, held to the next, the y
   assert.equal(O.keysOf(st, 'A').length, 1);
   assert.equal(O.winKeysOf(st, 'A').length, 1); // (the window keyframe at 100 taken out, the moved one there)
   assert.equal(O.winKeysOf(st, 'A')[0].wins.w1, 1);
+  // doors: keyframes of their own at the same hour, not merged into the windows', and moved apart
+  O.setWinKey(st, 'A', 100, { d1: 0.5 }, true);
+  const ks = O.winKeysOf(st, 'A').filter((k) => k.h === 100);
+  assert.equal(ks.length, 2);
+  assert.ok(!('d1' in ks.find((k) => !k.doors).wins));
+  assert.equal(O.winKeyAt(st, 'A', 'd1', 4000).amount, 0.5);
+  assert.equal(O.winKeyHours(st, () => 'A').d1[0], 0.5);
+  assert.ok(O.moveKey(st, ks.find((k) => k.doors).id, 100)); // (onto the windows' hour: both kept)
+  assert.equal(O.winKeysOf(st, 'A').filter((k) => k.h === 100).length, 2);
 });
 
 test("activity is each person's: a crowd's, the furniture's (its preset's); a zone's W per person the mean of those present", async () => {

@@ -132,6 +132,11 @@ export class GridFlow {
     const sq = conditions.surfaceHeat || {}, upperQ = Object.fromEntries(Object.entries(sq).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => [k.toUpperCase(), v]));
     this.surfaceFaces = [];
     this.surfaceHeat = [];
+    // a floor's sun patch (conditions.sunPatch, by floor name: its rise above the floor's mean on a plan
+    // grid, sunpatch.js patchField; cos, sin the grid's turn from the model's axes): its faces' own
+    // temperatures, or its heat moved onto them (each cell's centre turned back into the model's axes)
+    const sun = Object.fromEntries(Object.entries(conditions.sunPatch || {}).map(([k, v]) => [k.toUpperCase(), v]));
+    const rise = (f, c) => { if (!f) return 0; const gx = this.cx[c], gy = this.cy[c], x = (f.cos ?? 1) * gx - (f.sin ?? 0) * gy, y = (f.sin ?? 0) * gx + (f.cos ?? 1) * gy, i = Math.floor((x - f.x0) / f.d), j = Math.floor((y - f.y0) / f.d); if (i < 0 || j < 0 || i >= f.nx || j >= f.ny) return 0; const v = f.dT[j * f.nx + i]; return Number.isNaN(v) ? 0 : v; };
     const heated = new Map();
     for (const [key, name] of prep.surfaceOf || []) {
       if (this.kind[key] !== WALL) continue;
@@ -139,9 +144,13 @@ export class GridFlow {
       if (upperQ[N] !== undefined) { if (!heated.has(N)) heated.set(N, []); heated.get(N).push((key / 6) | 0); continue; }
       const t = upper[N];
       if (t === undefined || t === null) continue;
-      this.surfaceFaces.push({ c: (key / 6) | 0, t });
+      this.surfaceFaces.push({ c: (key / 6) | 0, t: t + rise(sun[N], (key / 6) | 0) });
     }
-    for (const [N, cells] of heated) for (const c of cells) this.surfaceHeat.push({ c, w: upperQ[N] / cells.length });
+    for (const [N, cells] of heated) {
+      // the patch's faces give the air more (at the tool's coefficient), the rest less: the floor's own total kept
+      const f = sun[N], r = f ? cells.map((c) => rise(f, c)) : null, mean = r ? r.reduce((a, b) => a + b, 0) / cells.length : 0;
+      cells.forEach((c, i) => this.surfaceHeat.push({ c, w: upperQ[N] / cells.length + (r ? SURFACE_COEFFICIENT * h * h * (r[i] - mean) : 0) }));
+    }
   }
 
   // Regions of cells joined by open faces (rooms joined by open doors); each region's set flows are

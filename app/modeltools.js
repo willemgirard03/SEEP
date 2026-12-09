@@ -170,7 +170,7 @@ export class ModelTools {
     this.asked = tool; // the tool's button (an imported model's tools stand in for some)
     if (imp && tool === 'add') { tool = 'room'; dragged = false; }
     if (imp && (tool === 'wall' || tool === 'split')) tool = 'cut';
-    if (imp && !['room', 'cut', 'push', 'align', 'merge', 'mergefaces', 'seam', 'path', 'roof', 'crowd', 'light', 'furniture'].includes(tool)) { this.onMessage(tool === 'corner' || tool === 'extend' ? "Corner and Extend work on drawn walls (a massing's) and on a boundary being edited." : 'That tool works on a massing. On an imported model: Draw zone, Draw wall or Split zone (a line across rooms), Roof, Push/pull, Align, Merge zones, Merge surfaces and Remove seam.'); return; }
+    if (imp && !['room', 'cut', 'path', 'push', 'align', 'merge', 'mergefaces', 'seam', 'roof', 'crowd', 'light', 'furniture'].includes(tool)) { this.onMessage(tool === 'corner' || tool === 'extend' ? "Corner and Extend work on drawn walls (a massing's) and on a boundary being edited." : 'That tool works on a massing. ' + 'On an imported model: Draw zone, Draw wall or Split zone (a wall across rooms), Airflow path, Roof, Push/pull, Align, Merge zones, Merge surfaces and Remove seam.'); return; }
     this.tool = tool;
     this.dragged = dragged;
     this.dir = 0;
@@ -230,7 +230,14 @@ export class ModelTools {
         return;
       }
       if ((this.tool === 'crowd' || this.boundaryOn()) && this.crowdKey(e)) { e.preventDefault(); e.stopImmediatePropagation(); if (this.last) this.preview(this.last); return; }
-      if (this.tool === 'cut' && e.key === 'Escape' && this.room.pts.length) { e.stopImmediatePropagation(); this.room.pts = []; if (this.last) this.preview(this.last); return; }
+      if (this.tool === 'cut' && this.room.pts.length && (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'Enter')) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (e.key === 'Escape') this.room.pts = [];
+        else if (e.key === 'Backspace') this.room.pts.pop();
+        else this.cutDone(true);
+        if (this.last) this.preview(this.last);
+        return;
+      }
       if (this.tool === 'room' && (e.key === 'Enter' || e.key === 'Backspace' || (e.key === 'Escape' && this.room.pts.length))) {
         e.preventDefault(); e.stopImmediatePropagation();
         if (e.key === 'Enter') this.roomDone(); else if (e.key === 'Backspace') this.room.pts.pop(); else this.room.pts = [];
@@ -724,9 +731,12 @@ export class ModelTools {
     };
   }
 
-  // ---------- Cut rooms with a line (an imported model: Draw wall, Split zone) ----------
-  // in a plan, the wall's start and end clicked (snapping as Draw zone does); each room on the plan's
-  // level the line runs right across is cut in two there
+  // ---------- Cut rooms with a wall (an imported model: Draw wall, Split zone) ----------
+  // in a plan, the wall's corners clicked (snapping as Draw zone does), as a polyline: once it has run
+  // right across a room (in through one side, out through another) and the last click is not inside a
+  // room, each room it crossed is cut in two along it. A click inside a room goes on drawing (a wall
+  // with corners); Enter cuts what it crosses so far, Backspace takes the last corner back, Esc lets it
+  // go. With Chain on, the next wall starts where this one ended.
   // The wall's end: snapped as a massing's wall is (the model's corners and walls on this level, their
   // middles, square onto one from the start, in line with an end along the plan's right and up as its
   // north turns them; Shift: 45° steps from those).
@@ -734,7 +744,8 @@ export class ModelTools {
     const q = this.ctx?.pointAt(e), L = this.ctx?.level?.();
     if (!q || !Number.isInteger(L)) return null;
     const P = (p) => this.P([p[0], p[1], 0]), d = (p, s) => { const a = P(p), b = P(s); return Math.hypot(a[0] - b[0], a[1] - b[1]); };
-    const start = this.room.level === L ? this.room.pts[0] : null;
+    // from the last corner: square onto a wall from it (perp), Shift held at 45° steps from it
+    const start = this.room.level === L ? this.room.pts.at(-1) ?? null : null;
     return snapTo(this.roomSnaps(L).segs, q, e.shiftKey, start, d, { axes: this.ctx?.axes?.() });
   }
   cutClick(e) {
@@ -745,10 +756,22 @@ export class ModelTools {
     if (this.room.level !== null && this.room.level !== L) pts.length = 0;
     this.room.level = L;
     if (!pts.length) { pts.push(r.p); this.preview(e); return; }
-    const a = pts[0], b = r.p;
-    this.room = { pts: [], level: null };
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 0.05) this.imported.cut(a, b, L);
+    const a = pts.at(-1), b = r.p;
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= 0.05) return;
+    pts.push(b);
+    // across a room and ended outside one (on a wall, or beyond): cut; else a corner, drawing on
+    if (this.imported.cutAlongPreview(pts, L).length && !this.imported.insideRoom(b, L)) this.cutDone(false);
     this.preview(e);
+  }
+  // the wall drawn so far made (enter: asked for, so a wall crossing nothing says so); Chain on: the
+  // next starts at its end
+  cutDone(enter) {
+    const pts = this.room.pts, L = this.room.level;
+    if (pts.length < 2) return;
+    if (!this.imported.cutAlongPreview(pts, L).length && !enter) return;
+    const end = pts.at(-1);
+    this.room = this.wallProps().chain ? { pts: [end], level: L } : { pts: [], level: null };
+    this.imported.cutAlong(pts, L);
   }
   cutAt(e) {
     const r = this.cutPoint(e), pts = this.room.pts;
@@ -760,21 +783,30 @@ export class ModelTools {
         let g = '';
         // the ends it lines up with, traced to it
         for (const q of r.kind === 'align' ? r.refs || [] : []) { const s = this.P([q[0], q[1], 0]); g += line(s[0], s[1], at[0], at[1], { stroke: 'var(--sun)', w: 1, dash: '3 3' }); }
+        let note = "click the wall's start";
         if (pts.length) {
-          const s0 = pts[0], a = this.P([s0[0], s0[1], 0]), len = Math.hypot(r.p[0] - s0[0], r.p[1] - s0[1]);
-          for (const P of this.imported.cutPreview?.(s0, r.p, this.room.level) || []) g += poly(P.map((p) => this.P([p[0], p[1], 0])), { fill: 'var(--glass)', op: 0.12 });
-          // the wall as it will stand: its assembly's thickness either side of the line (the surface
-          // the rooms then share is its middle)
-          if (len > 0.01) {
-            const u = [(r.p[0] - s0[0]) / len, (r.p[1] - s0[1]) / len], n = [-u[1], u[0]], h = (this.wallThickness(this.wallProps().asm) || 0.2) / 2;
-            const C = [[s0, -h], [r.p, -h], [r.p, h], [s0, h]].map(([q, k]) => this.P([q[0] + n[0] * k, q[1] + n[1] * k, 0]));
+          const all = [...pts, r.p], crossed = this.imported.cutAlongPreview(all, this.room.level);
+          // the part each room crossed gives the new room
+          for (const x of crossed) for (const P of x.part) g += poly(P.map((p) => this.P([p[0], p[1], 0])), { fill: 'var(--glass)', op: 0.12 });
+          // the wall as it will stand: its assembly's thickness either side of each run (the surface
+          // the rooms then share is its middle); the last run dashed, its length and bearing on it
+          const h = (this.wallThickness(this.wallProps().asm) || 0.2) / 2;
+          for (let k = 0; k + 1 < all.length; k++) {
+            const s0 = all[k], s1 = all[k + 1], len = Math.hypot(s1[0] - s0[0], s1[1] - s0[1]);
+            if (len <= 0.01) continue;
+            const u = [(s1[0] - s0[0]) / len, (s1[1] - s0[1]) / len], n = [-u[1], u[0]];
+            const C = [[s0, -h], [s1, -h], [s1, h], [s0, h]].map(([q, kk]) => this.P([q[0] + n[0] * kk, q[1] + n[1] * kk, 0]));
             g += poly(C, { fill: 'var(--glass)', op: 0.25 }) + poly(C, { stroke: 'var(--glass)', w: 1.2 });
+            const a = this.P([s0[0], s0[1], 0]), b = this.P([s1[0], s1[1], 0]);
+            g += line(a[0], a[1], b[0], b[1], { stroke: 'var(--glass)', w: 1.2, dash: k + 2 === all.length ? '6 3' : null });
+            if (k + 2 === all.length) {
+              const ang = (Math.atan2(s1[1] - s0[1], s1[0] - s0[0]) * 180) / Math.PI;
+              g += label((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 12, `${Math.round(len * 1000)} mm | ${Math.round(((ang % 360) + 360) % 360)}°`, { size: 9, fill: 'var(--glass)' });
+            }
           }
-          g += line(a[0], a[1], at[0], at[1], { stroke: 'var(--glass)', w: 1.2, dash: '6 3' });
-          const ang = (Math.atan2(r.p[1] - s0[1], r.p[0] - s0[0]) * 180) / Math.PI;
-          if (len > 0.01) g += label((a[0] + at[0]) / 2, (a[1] + at[1]) / 2 - 12, `${Math.round(len * 1000)} mm | ${Math.round(((ang % 360) + 360) % 360)}°`, { size: 9, fill: 'var(--glass)' });
+          note = crossed.length && !this.imported.insideRoom(r.p, this.room.level) ? `click to cut ${crossed.map((x) => x.zone).join(', ')} along it` : crossed.length ? 'click a corner, or on a wall to end it (Enter: cut now)' : pts.length > 1 ? 'click a corner, or on the far wall to cut (Backspace: back one)' : 'click a corner, or on the far wall to cut';
         }
-        return g + this.snapMark(at, r.kind) + (e ? this.noteAt(e, pts.length ? "click the wall's end, across the rooms to cut" : "click the wall's start") : '');
+        return g + this.snapMark(at, r.kind) + (e ? this.noteAt(e, note) : '');
       },
     };
   }
@@ -921,6 +953,8 @@ export class ModelTools {
     if (this.tool === 'crowd' || this.tool === 'light' || this.tool === 'furniture' || this.tool === 'room') { this.sketch = s; this.dragDone(e); this.sketch = null; this.preview(e); return; }
     const len = s.raw.reduce((t, p, i) => (i ? t + Math.hypot(p[0] - s.raw[i - 1][0], p[1] - s.raw[i - 1][1]) : 0), 0);
     if (len < 0.5) { this.preview(e); return; }
+    // an imported model: the openings placed where the curve crosses its walls (the path not kept)
+    if (this.imported?.isOn()) { this.imported.path(curveOf(simplify(s.raw, toleranceOf(this.pathSmooth()))), s.level); this.preview(e); return; }
     this.onChange((x) => (addPath(x, { raw: s.raw, level: s.level, smooth: this.pathSmooth() }) ? undefined : false), 'airflow path drawn');
     this.preview(e);
   }

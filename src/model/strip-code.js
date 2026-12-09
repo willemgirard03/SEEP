@@ -1,9 +1,10 @@
-// Removes the objects in an EnergyPlus model that run code of their own: Python plugins, the
-// Energy Management System's programs and external interfaces (co-simulation, FMUs). A runner
-// on someone's computer takes models from a web page, and any page could post one; the tool's
-// own models never contain them.
+// Removes the objects in an EnergyPlus model that run code of their own on the computer: Python
+// plugins (Python run by EnergyPlus, with all Python can do) and external interfaces (co-simulation with
+// other programs, FMUs). A runner on someone's computer takes models from a web page, so it runs neither.
+// The Energy Management System's programs stay: written in EnergyPlus's own language (Erl), they only
+// read and set the simulation's values, and the tool's own models use them (keyframes, controls).
 
-const CODE = [/^PythonPlugin:/, /^EnergyManagementSystem:/, /^ExternalInterface/];
+const CODE = [/^PythonPlugin:/, /^ExternalInterface/];
 
 // Returns { epjson, removed }: a copy without those objects, and the object types taken out.
 export function stripCode(epjson) {

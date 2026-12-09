@@ -12,7 +12,8 @@
 // interior.
 //
 // detectLevels(model) -> [{ name, z }] ; pushSurface(tx, model, name, d) ; addZoneTo(tx, model, plate,
-// z0, z1, opts) ; zonesCrossed(model, a, b, z) ; splitZone(tx, model, zone, a, b) ; moveCorner(tx, model,
+// z0, z1, opts) ; zonesCrossed(model, a, b, z) ; splitZone(tx, model, zone, a, b) ;
+// zonesCrossedAlong(model, pts, z) ; splitZoneAlong(tx, model, zone, pts) ; moveCorner(tx, model,
 // from, to) ; moveLevels(tx, model, moves) ; mergeZonesIn(tx, model, keep, others) ; mergeSurfacesIn(tx,
 // model, names) ; rematch(tx)
 
@@ -609,6 +610,204 @@ export function splitZone(tx, model, zone, a, b, { asm = null } = {}) {
     make(nB, Z, [...up].reverse(), nA);
   });
   // the new zone's settings, as the zone's
+  copyZoneSettings(tx, zone, Z);
+  fixZoneFigures(tx, [zone, Z]);
+  finish(tx, glazed, { [Z]: zone });
+  return Z;
+}
+
+// ---------- a zone split by a wall drawn as a polyline ----------
+
+// even-odd: plan point p inside multipolygon G (polygon-clipping's [[ring, hole...], ...])
+function insideG(G, p) {
+  let inside = false;
+  for (const P of G) for (const R of P) for (let i = 0, j = R.length - 1; i < R.length; j = i++) {
+    const a = R[i], b = R[j];
+    if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
+  }
+  return inside;
+}
+const closeRing = (R) => (R.length && (R[0][0] !== R.at(-1)[0] || R[0][1] !== R.at(-1)[1]) ? [...R, R[0]] : R);
+// segment p-q (plan) against segment a-b: [s along p-q, r along a-b] where they cross, or null
+function crossAt(p, q, a, b) {
+  const d = [q[0] - p[0], q[1] - p[1]], e = [b[0] - a[0], b[1] - a[1]], den = d[0] * e[1] - d[1] * e[0];
+  if (Math.abs(den) < 1e-12) return null;
+  const w = [a[0] - p[0], a[1] - p[1]], s = (w[0] * e[1] - w[1] * e[0]) / den, r = (w[0] * d[1] - w[1] * d[0]) / den;
+  return s >= -1e-9 && s <= 1 + 1e-9 && r >= -1e-9 && r <= 1 + 1e-9 ? [s, r] : null;
+}
+// The way a polyline (plan points) runs across footprint ring R (anticlockwise, open): where it comes
+// in and goes out (its ends run on 60 mm, so one ending on the room's side counts), and the room's two
+// parts either side of it. null unless it crosses the ring exactly twice, in between inside it.
+function ringCut(R, pts) {
+  const P = pts.map((p) => [...p]), ext = 0.06;
+  const run = (a, b) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [a[0] + (a[0] - b[0]) / L * ext, a[1] + (a[1] - b[1]) / L * ext]; };
+  P[0] = run(P[0], P[1]); P[P.length - 1] = run(P.at(-1), P.at(-2));
+  const hits = [];
+  let at = 0;
+  for (let k = 0; k + 1 < P.length; k++) {
+    const len = Math.hypot(P[k + 1][0] - P[k][0], P[k + 1][1] - P[k][1]);
+    for (let i = 0; i < R.length; i++) {
+      const x = crossAt(P[k], P[k + 1], R[i], R[(i + 1) % R.length]);
+      if (!x) continue;
+      const t = at + x[0] * len, pt = [P[k][0] + (P[k + 1][0] - P[k][0]) * x[0], P[k][1] + (P[k + 1][1] - P[k][1]) * x[0]];
+      if (hits.some((h) => Math.abs(h.t - t) < 1e-6)) continue; // (a corner: two edges)
+      hits.push({ t, k, edge: i, r: x[1], pt });
+    }
+    at += len;
+  }
+  if (hits.length !== 2) return null;
+  hits.sort((a, b) => a.t - b.t);
+  const [c1, c2] = hits, Q = [c1.pt, ...P.slice(c1.k + 1, c2.k + 1).map((p) => [...p]), c2.pt];
+  // in between: inside the ring
+  if (!insideG([[closeRing(R)]], [(Q[0][0] + Q[1][0]) / 2, (Q[0][1] + Q[1][1]) / 2])) return null;
+  // the ring's corners from crossing X going round to crossing Y
+  const walk = (X, Y) => {
+    if (X.edge === Y.edge && X.r <= Y.r) return [];
+    const out = [];
+    for (let i = (X.edge + 1) % R.length, g = 0; g <= R.length; i = (i + 1) % R.length, g++) { out.push(R[i]); if (i === Y.edge) break; }
+    return out;
+  };
+  return { path: Q, left: [...Q, ...walk(c2, c1)], right: [...[...Q].reverse(), ...walk(c1, c2)] };
+}
+// The zones a wall drawn in plan along pts (building coordinates) at height z cuts in two: those
+// standing at z whose footprint it runs right across, in and out once. [{ zone, part, path, region }]:
+// part, the plan outline(s) of what goes to the new zone (right of the way it is drawn); path, the
+// wall's line within the zone; region, that part as polygon-clipping's multipolygon.
+export function zonesCrossedAlong(model, pts, z) {
+  const out = [];
+  if (pts.length < 2) return out;
+  for (const zn of Object.values(model.zones)) {
+    const all = zn.surfaces.map((x) => model.surfaces[x]).filter(Boolean), hs = all.flatMap((s) => s.vertices.map((p) => p[2]));
+    if (!(Math.min(...hs) <= z + 1e-6 && Math.max(...hs) > z + 1e-6)) continue;
+    const floors = all.filter((s) => s.surfaceType === 'Floor').map((s) => [closeRing(s.vertices.map((p) => [p[0], p[1]]))]);
+    if (!floors.length) continue;
+    const foot = pc.union(...floors);
+    for (const F of foot) {
+      let R = F[0].slice(0, -1);
+      if (ringArea(R) < 0) R = R.reverse();
+      const c = ringCut(R, pts);
+      if (!c) continue;
+      const part = pc.intersection(foot, [closeRing(c.right)]), rest = pc.difference(foot, [closeRing(c.right)]), area = (G) => G.reduce((t, P) => t + Math.abs(ringArea(P[0])), 0);
+      if (area(part) < MIN_AREA * 10 || area(rest) < MIN_AREA * 10) continue;
+      out.push({ zone: zn.name, part: part.map((P) => P[0].slice(0, -1)), path: c.path, region: part });
+      break;
+    }
+  }
+  return out;
+}
+// Zone `zone` of an imported model cut in two by a wall standing on the plan polyline pts (as
+// zonesCrossedAlong finds it: it runs right across the zone): each of its surfaces (and windows) cut
+// where the wall stands, the part to the right of the way it is drawn a new zone with the zone's
+// settings, the wall between them (a piece for each of its straight runs); then matched again.
+// Returns the new zone's name. Throws when the polyline does not cross the zone.
+export function splitZoneAlong(tx, model, zone, pts, { asm = null } = {}) {
+  const zn = model.zones[zone];
+  if (!zn) throw new Error(`No zone ${zone}.`);
+  const hs = zn.surfaces.flatMap((n) => model.surfaces[n]?.vertices.map((p) => p[2]) || []), z = Math.min(...hs) + 0.1;
+  const x = zonesCrossedAlong(model, pts, z).find((c) => c.zone === zone);
+  if (!x) throw new Error(`The wall does not run right across ${zone}: draw it from one side of the room to the other.`);
+  const glazed = begin(tx.epjson);
+  const ep = tx.epjson, G = x.region, Q = x.path;
+  const Z = freeName(ep, `${zone} 2`);
+  Object.assign(tx.get('Zone', Z, true), structuredClone(ep.Zone[zone]));
+  // a polygon's pieces either side: { lo: [pts...] (stays), hi: [pts...] (the new zone's) }. An upright
+  // one (wall W's, or the wall's own) cut across where the polyline crosses the wall's line, each stretch
+  // given to the side a point just inside the zone from it lies on; any other, cut by the new zone's
+  // outline in plan and lifted back onto its plane.
+  const pieces = (P, W = P) => {
+    const N = unitNormal(W);
+    if (Math.abs(N[2]) < 0.05) {
+      const u = norm([-N[1], N[0], 0]), ts = P.map((p) => dot(u, p)), t0 = Math.min(...ts), t1 = Math.max(...ts);
+      const wt = W.map((p) => dot(u, p)), w0 = Math.min(...wt), w1 = Math.max(...wt), o = W[0], o0 = dot(u, o);
+      const a = [o[0] + u[0] * (w0 - o0), o[1] + u[1] * (w0 - o0)], b = [o[0] + u[0] * (w1 - o0), o[1] + u[1] * (w1 - o0)];
+      const brk = [];
+      for (let k = 0; k + 1 < Q.length; k++) { const h = crossAt(a, b, Q[k], Q[k + 1]); if (h) brk.push(w0 + h[0] * (w1 - w0)); }
+      const cuts = [t0, ...brk.filter((t) => t > t0 + 1e-4 && t < t1 - 1e-4).sort((p, q) => p - q), t1];
+      const lo = [], hi = [];
+      for (let i = 0; i + 1 < cuts.length; i++) {
+        const tm = (cuts[i] + cuts[i + 1]) / 2, m = [a[0] + u[0] * (tm - w0) - N[0] * 0.02, a[1] + u[1] * (tm - w0) - N[1] * 0.02];
+        let part = P;
+        if (i > 0) part = clipBy(part, u, cuts[i]).hi;
+        if (i + 2 < cuts.length && part.length) part = clipBy(part, u, cuts[i + 1]).lo;
+        if (part.length) (insideG(G, m) ? hi : lo).push(part);
+      }
+      return { lo, hi };
+    }
+    const d = dot(N, P[0]), lift2 = (q) => [q[0], q[1], (d - N[0] * q[0] - N[1] * q[1]) / N[2]];
+    const flat = closeRing(P.map((p) => [p[0], p[1]])), sg = Math.sign(ringArea(flat.slice(0, -1)));
+    const up = (GG) => noHoles(GG).map((PP) => { let R = PP[0].slice(0, -1); if (Math.sign(ringArea(R)) !== sg) R = R.reverse(); return R; }).filter((R) => R.length >= 3 && Math.abs(ringArea(R)) > MIN_AREA).map((R) => R.map(lift2));
+    return { lo: up(pc.difference([flat], G)), hi: up(pc.intersection([flat], G)) };
+  };
+  const centre = (P) => P.reduce((t, p) => [t[0] + p[0] / P.length, t[1] + p[1] / P.length, t[2] + p[2] / P.length], [0, 0, 0]);
+  const mine = allSurfaces(ep).filter((s) => s.zone === zone);
+  for (const s of mine) {
+    const was = structuredClone(ep['BuildingSurface:Detailed'][s.name]), { lo, hi } = pieces(s.pts);
+    if (!hi.length) continue; // all of it stays
+    const names = { lo: lo.map((_, i) => (i ? freeName(ep, `${s.name} ${i + 1}`) : s.name)), hi: [] };
+    lo.forEach((P, i) => { const o = tx.get('BuildingSurface:Detailed', names.lo[i], true); if (i) Object.assign(o, structuredClone(was)); writePts(ep, o, P, zone); });
+    hi.forEach((P) => { const n = freeName(ep, `${s.name} b`); names.hi.push(n); const o = tx.get('BuildingSurface:Detailed', n, true); Object.assign(o, structuredClone(was), { zone_name: Z }); writePts(ep, o, P, Z); });
+    if (!lo.length) tx.remove('BuildingSurface:Detailed', s.name);
+    // its windows: cut the same way, each piece on the piece of the surface nearest it
+    const host = (list, P) => { const c = centre(P); let best = 0, bd = Infinity; list.forEach((H, i) => { const dd = Math.hypot(...sub(c, centre(H))); if (dd < bd) { bd = dd; best = i; } }); return best; };
+    for (const [wn, w] of Object.entries(ep['FenestrationSurface:Detailed'] || {})) {
+      if (w.building_surface_name !== s.name) continue;
+      const wasW = structuredClone(w), wc = pieces(ptsOf(ep, w, zone), s.pts);
+      let kept = false;
+      for (const P of wc.lo) {
+        const i = host(lo, P), o = kept ? tx.get('FenestrationSurface:Detailed', freeName(ep, `${wn} ${i + 2}`), true) : tx.get('FenestrationSurface:Detailed', wn);
+        if (kept) Object.assign(o, structuredClone(wasW));
+        o.building_surface_name = names.lo[i];
+        writePts(ep, o, P, zone);
+        kept = true;
+      }
+      if (!kept) tx.remove('FenestrationSurface:Detailed', wn);
+      for (const P of wc.hi) {
+        const o = tx.get('FenestrationSurface:Detailed', freeName(ep, `${wn} b`), true);
+        Object.assign(o, structuredClone(wasW), { building_surface_name: names.hi[host(hi, P)] });
+        writePts(ep, o, P, Z);
+      }
+    }
+  }
+  // the wall: a piece for each straight run, from the zone's floor to what is over it there (its
+  // ceiling or roof, a ridge where two slopes meet), one face for each zone
+  const wallAsm = asm && ep.Construction?.[asm] ? asm : usual(ep, 'Wall', 'Surface', usual(ep, 'Wall', 'Outdoors', 'Generic Interior Wall'));
+  const flats = mine.filter((s) => Math.abs(s.n[2]) >= 0.05);
+  let made = 0;
+  for (let k = 0; k + 1 < Q.length; k++) {
+    const p = Q[k], q = Q[k + 1], L = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (L < 0.01) continue;
+    const at = (t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t], segs = [];
+    for (const s of flats) {
+      const R = s.pts.map((v) => [v[0], v[1]]), zAt = (pt) => (s.d - s.n[0] * pt[0] - s.n[1] * pt[1]) / s.n[2];
+      const ss = [0, 1];
+      for (let i = 0; i < R.length; i++) { const h = crossAt(p, q, R[i], R[(i + 1) % R.length]); if (h) ss.push(Math.max(0, Math.min(1, h[0]))); }
+      ss.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < ss.length; i++) {
+        if (ss[i + 1] - ss[i] < 1e-6 || !insideG([[closeRing(R)]], at((ss[i] + ss[i + 1]) / 2))) continue;
+        const A = at(ss[i]), B = at(ss[i + 1]);
+        segs.push([[A[0], A[1], zAt(A)], [B[0], B[1], zAt(B)]]);
+      }
+    }
+    // its two ends: upright, from the floor to what is over it
+    for (const e of [p, q]) {
+      const ends = segs.flat().filter((v) => Math.hypot(v[0] - e[0], v[1] - e[1]) < 1e-6).sort((a, b) => a[2] - b[2]).filter((v, i, arr) => !i || v[2] - arr[i - 1][2] > 1e-6);
+      for (let i = 0; i + 1 < ends.length; i += 2) segs.push([ends[i], ends[i + 1]]);
+    }
+    const n = [(q[1] - p[1]) / L, -(q[0] - p[0]) / L, 0];
+    for (const Lp of loopsOf(segs)) {
+      const A = axesOf(n), up = ringArea(Lp.map((v) => to2(A, v))) > 0 ? Lp : [...Lp].reverse();
+      const nA = freeName(ep, `${zone} cut${made ? ` ${made + 1}` : ''}`), nB = freeName(ep, `${Z} cut${made ? ` ${made + 1}` : ''}`);
+      const make = (name, zz, P, other) => {
+        const o = tx.get('BuildingSurface:Detailed', name, true);
+        Object.assign(o, { surface_type: 'Wall', construction_name: wallAsm, zone_name: zz, outside_boundary_condition: 'Surface', outside_boundary_condition_object: other, sun_exposure: 'NoSun', wind_exposure: 'NoWind', view_factor_to_ground: 0, number_of_vertices: P.length, vertices: [] });
+        writePts(ep, o, P, zz);
+      };
+      make(nA, zone, up, nB); // the zone's side faces the new zone (to the wall's right)
+      make(nB, Z, [...up].reverse(), nA);
+      made++;
+    }
+  }
+  if (!made) throw new Error(`The wall through ${zone} could not be made (nothing over the floor where it runs).`);
   copyZoneSettings(tx, zone, Z);
   fixZoneFigures(tx, [zone, Z]);
   finish(tx, glazed, { [Z]: zone });

@@ -9,7 +9,7 @@ import { enclosedVolume } from '../src/model/geometry.js';
 import { openZones } from '../src/model/editgeo.js';
 import { edit, freeName } from '../src/model/edit.js';
 import { applyZoneSet, applySpaceUse, zoneSetState, spaceUseState } from '../src/model/zonetemplates.js';
-import { CS_SPACE_USES } from '../src/model/libtemplates.js';
+import { CS_SPACE_USES, CS_ZONE_SETS } from '../src/model/libtemplates.js';
 import { freshAirTargets, toAirflowNetwork } from '../src/model/airflow-network.js';
 
 const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `${a} is not within ${tol} of ${b}`);
@@ -75,4 +75,24 @@ test('a Rhino model given a library assembly set and space use: its run takes th
   const run = toAirflowNetwork(m, { runPeriod: [7, 9, 7, 15], skipSizing: true, systemLess: true });
   assert.ok(!Object.keys(run).some((k) => k.startsWith('NVV:')));
   assert.ok(Object.values(run['BuildingSurface:Detailed']).some((s) => s.construction_name === '90.1-2019 Nonresidential CZ 5 Exterior Wall (Mass)'));
+});
+
+test('doors as a class of an assembly set: a DOE set\'s swinging door, else the default 40 mm wood door', async () => {
+  const Z = await import('../src/model/zonetemplates.js');
+  const { epjson } = buildFromRooms(pancake());
+  let m = importEpJSON(epjson);
+  const zones = Object.keys(m.zones), doors = () => Object.values(epjson['FenestrationSurface:Detailed']).filter((w) => w.surface_type === 'Door');
+  assert.ok(doors().length > 0);
+  const doe = CS_ZONE_SETS.find((s) => /^DOE 5A /.test(s[0]))[0];
+  assert.equal(Z.zoneSetOf(epjson, `cs|${doe}`).cls.door, 'DOE 5A SWINGING DOOR NON-RES');
+  edit(epjson, (tx) => applyZoneSet(tx, m, zones, `cs|${doe}`));
+  m = importEpJSON(epjson);
+  assert.ok(doors().every((d) => d.construction_name === 'DOE 5A SWINGING DOOR NON-RES'), 'every door, both sides');
+  for (const z of zones) assert.ok(zoneSetState(epjson, m, z).matches, z);
+  // a set with no door of its own: the default
+  edit(epjson, (tx) => applyZoneSet(tx, m, zones, 'cs|90.1-2019 Nonresidential CZ 5'));
+  m = importEpJSON(epjson);
+  assert.ok(doors().every((d) => d.construction_name === Z.DEFAULT_DOOR));
+  assert.equal(epjson.Material[epjson.Construction[Z.DEFAULT_DOOR].outside_layer].thickness, 0.04);
+  assert.equal(Z.zoneClasses(m, zones[0]).door, Z.DEFAULT_DOOR);
 });

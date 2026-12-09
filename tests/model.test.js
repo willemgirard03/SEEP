@@ -229,11 +229,11 @@ test('sashes: free area grows with the angle, awnings open through their side tr
   near(hopper.fraction, freeFraction('hopper', 2, 0.5, 35), 1e-12);
 });
 
-test('models for the runner lose the objects that run code, and nothing else', () => {
+test('models for the runner lose the objects that run code on the computer (Python, external programs), and keep EMS', () => {
   const { epjson, removed } = stripCode({
     Zone: { A: {} }, 'PythonPlugin:Instance': { p: {} }, 'EnergyManagementSystem:Program': { q: {} },
     'ExternalInterface:FunctionalMockupUnitImport': { f: {} }, 'Output:Variable': { o: {} },
   });
-  assert.deepEqual(Object.keys(epjson), ['Zone', 'Output:Variable']);
-  assert.deepEqual(removed, ['PythonPlugin:Instance', 'EnergyManagementSystem:Program', 'ExternalInterface:FunctionalMockupUnitImport']);
+  assert.deepEqual(Object.keys(epjson), ['Zone', 'EnergyManagementSystem:Program', 'Output:Variable']);
+  assert.deepEqual(removed, ['PythonPlugin:Instance', 'ExternalInterface:FunctionalMockupUnitImport']);
 });

@@ -72,7 +72,7 @@ function seesCut(view, f, q) {
 // The parts of edge A-B (behind the cut) seen from it, as runs [t0, t1] along it: sampled about every
 // 0.25 m, each sample taken 3 cm further from the cut, so an edge lying in a floor (a wall's top under
 // the floor above) is hidden by it.
-function seenRuns(view, f, A, B) {
+export function seenRuns(view, f, A, B) {
   const len = A.distanceTo(B), n = Math.max(2, Math.min(40, Math.ceil(len / 0.25) + 1)), runs = [];
   let start = null;
   for (let i = 0; i < n; i++) {

@@ -7,6 +7,9 @@
 // conference room (two meeting tables, 12 seats, its people those 12; suspended lights over them, as drawn, switched).
 // Upper floor: an enclosed office (6 desks, ceiling lights at the template's watts) and an open office
 // (12 desks, suspended lights and floor lamps).
+// Assemblies: ASHRAE 90.1-2019's climate zone 5 set; its doors the tool's default (the set has none).
+// The door between Room A and Room B keyframed shut for a meeting, Monday 17 July 10:00 to 11:00
+// (open before and after), on its own layer of the calendar.
 import { writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -18,6 +21,7 @@ const { edit, freeName, zoneSettings } = await imp('src/model/edit.js');
 const Z = await imp('src/model/zonetemplates.js');
 const { MAX_TYPE, LIGHTS_TYPE, VBBL_2025, vbblPeople } = await imp('src/model/occupancies.js');
 const O = await imp('src/model/occupancy.js');
+const { buildNetwork } = await imp('src/solver/network.js');
 
 // the building (data/rhino/pancake-slab.3dm)
 const H = 3.5;
@@ -115,10 +119,20 @@ crowd([16, -1], 6, 0.4, 1, z2, { zone: 'Upper floor 2', count: 4, posture: 'stan
 array('light', 'suspended', [10, 1], [22, 11], 1, z2, { zone: 'Upper floor 2', spX: 3, spY: 2.5 });
 array('light', 'floor', [9, 0], [10, 10], 1, z2, { zone: 'Upper floor 2', nx: 1, ny: 3, spY: 4.5 });
 
+// the door between Room A and Room B: shut for a meeting on Monday 17 July, 10:00 to 11:00 (hours of
+// the year; open, as the doors are, before and after)
+// (keyed, as the page keys it, by the door's airflow link: its name and the zone it runs from)
+const door = buildNetwork(model, { systemLess: true }).links.find((l) => l.door && [l.from, l.to].includes('Room A') && [l.from, l.to].includes('Room B'));
+if (!door) throw new Error('No door between Room A and Room B');
+const h17 = (31 + 28 + 31 + 30 + 31 + 30 + 16) * 24;
+O.setWinKey(occ, door.from, h17 + 9, { [door.name]: 1 }, true);
+O.setWinKey(occ, door.from, h17 + 10, { [door.name]: 0 }, true);
+O.setWinKey(occ, door.from, h17 + 11, { [door.name]: 1 }, true);
+
 // kept with the model (the page reads it into the drawing on opening; EnergyPlus never sees it)
-epjson[O.POPULATE_TYPE] = { Populate: { crowds: occ.crowds, lights: occ.lights, furniture: occ.furniture, next: occ.next, lib: occ.lib.filter((p) => p.own) } };
+epjson[O.POPULATE_TYPE] = { Populate: { crowds: occ.crowds, lights: occ.lights, furniture: occ.furniture, next: occ.next, keys: occ.keys, lib: occ.lib.filter((p) => p.own) } };
 const out = path.join(P, 'data', 'rhino', name);
 writeFileSync(out, JSON.stringify(epjson, null, 1));
 const n = (k) => occ[k].length;
-console.log(`${out}: ${zones.length} zones; ${n('furniture')} furniture arrays, ${n('lights')} light arrays, ${n('crowds')} crowds`);
+console.log(`${out}: ${zones.length} zones; ${n('furniture')} furniture arrays, ${n('lights')} light arrays, ${n('crowds')} crowds, ${n('keys')} door keyframes (${door.name}); doors ${[...new Set(Object.values(model.doors).map((d) => d.construction))].join(', ')}`);
 for (const z of zones) { const s = zoneSettings(epjson, z); console.log(' ', z, `${A(z).toFixed(0)} m2`, '| people', (s.peoplePerArea * A(z)).toFixed(1), '| lights', (s.lightsPerArea * A(z)).toFixed(0), 'W'); }

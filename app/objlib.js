@@ -48,7 +48,7 @@ import { seatsOf } from '../src/model/occupancy.js';
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const mm = (m) => Math.round(m * 1000);
 const COL = { light: '#B8860B', furniture: '#4A4A4A', people: '#1FA39C', window: '#2F6F68', door: '#3A3A3A' };
-const TABS = { populate: [['people', 'People'], ['furniture', 'Furniture'], ['light', 'Lights'], ['config', 'Configurations']], openings: [['window', 'Windows'], ['door', 'Doors']], templates: [['space', 'Space uses'], ['zset', 'Assembly sets']], assemblies: [['asm-facade', 'Exterior walls'], ['asm-partition', 'Interior walls'], ['asm-roof', 'Roofs'], ['asm-intfloor', 'Interior floors'], ['asm-extfloor', 'Exposed floors'], ['asm-ground', 'Ground floors'], ['asm-glazing', 'Glazing']] };
+const TABS = { populate: [['people', 'People'], ['furniture', 'Furniture'], ['light', 'Lights'], ['config', 'Configurations']], openings: [['window', 'Windows'], ['door', 'Doors']], templates: [['space', 'Space uses'], ['zset', 'Assembly sets']], assemblies: [['asm-facade', 'Exterior walls'], ['asm-partition', 'Interior walls'], ['asm-roof', 'Roofs'], ['asm-intfloor', 'Interior floors'], ['asm-extfloor', 'Exposed floors'], ['asm-ground', 'Ground floors'], ['asm-door', 'Doors'], ['asm-glazing', 'Glazing']], materials: [['mat', 'Materials']] };
 export const tabOf = (cat) => Object.keys(TABS).find((t) => TABS[t].some(([c]) => c === cat)) || 'populate';
 const isAsm = (cat) => String(cat).startsWith('asm-');
 const isTpl = (cat) => cat === 'space' || cat === 'zset';
@@ -121,6 +121,8 @@ export class ObjLibrary {
     const load = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
     this.folded = load('nvv.objlib.folded', '0') === '1';
     this.tab = TABS[load('nvv.objlib.tab', 'populate')] ? load('nvv.objlib.tab', 'populate') : 'populate';
+    try { this.matSort = JSON.parse(load('nvv.objlib.matsort', 'null')); } catch { this.matSort = null; }
+    try { this.asmSort = JSON.parse(load('nvv.objlib.asmsort', 'null')); } catch { this.asmSort = null; }
     try { this.shut = new Set(JSON.parse(load('nvv.objlib.shut', '[]'))); } catch { this.shut = new Set(); }
     // the settings' pane under the tiles: its height (the divider above it dragged), kept in this browser
     this.botH = Number(load('nvv.objlib.split', '300')) || 300;
@@ -185,12 +187,19 @@ export class ObjLibrary {
       const t = e.target.closest('[data-ol-pick]');
       if (t && this.dragged) return;
       if (t) { this.focus = { cat: t.dataset.olCat, id: t.dataset.olPick }; this.api.onPick(t.dataset.olCat, t.dataset.olPick); return; }
+      const mr = e.target.closest('.olmatrow[data-m]');
+      if (mr && !e.target.closest('input, button')) { mr.querySelector('input')?.focus(); return; }
+      const ao = e.target.closest('[data-ol-asmsort]');
+      if (ao) { const k = ao.dataset.olAsmsort; this.asmSort = this.asmSort?.key === k ? { key: k, down: !this.asmSort.down } : { key: k, down: k !== 'name' }; this.keep('nvv.objlib.asmsort', JSON.stringify(this.asmSort)); this.refresh(); return; }
+      const so = e.target.closest('[data-ol-matsort]');
+      if (so) { const k = so.dataset.olMatsort; this.matSort = this.matSort?.key === k ? { key: k, down: !this.matSort.down } : { key: k, down: k !== 'name' }; this.keep('nvv.objlib.matsort', JSON.stringify(this.matSort)); this.refresh(); return; }
       const tb = e.target.closest('[data-ol-tab]');
       if (tb) { this.setTab(tb.dataset.olTab); return; }
       const sec = e.target.closest('[data-ol-sec]');
       if (sec) { const k = sec.dataset.olSec; if (this.shut.has(k)) this.shut.delete(k); else this.shut.add(k); keep('nvv.objlib.shut', JSON.stringify([...this.shut])); this.refresh(); return; }
       const b = e.target.closest('[data-ol-act]');
       if (!b) return;
+      if (b.dataset.olAct === 'fold') { this.setFolded(!this.folded); return; } // (whatever is open below)
       const p = this.edited();
       if (b.dataset.olAct === 'cfg-all') { this.allAsk = true; this.refresh(); this.el.querySelector('[data-cfg-allname]')?.select(); return; }
       if (b.dataset.olAct === 'cfg-all-no') { this.allAsk = false; this.refresh(); return; }
@@ -209,7 +218,6 @@ export class ObjLibrary {
       if (/^sync-/.test(b.dataset.olAct) && p) this.api.onOpenSync?.(p.id, b.dataset.olAct.slice(5));
       if (b.dataset.olAct === 'save' && p) this.api.onSave?.(p.id);
       if (b.dataset.olAct === 'del' && p) this.api.onDelete(p.id);
-      if (b.dataset.olAct === 'fold') this.setFolded(!this.folded);
     });
     // a configuration's tile right-clicked: Open, Save over, Rename, Delete, without opening it first
     el.addEventListener('contextmenu', (e) => {
@@ -379,7 +387,7 @@ export class ObjLibrary {
         rows.push(`<label class="olrow"><span class="tipped" title="Sash: how it opens. Casement: hinged at one side, out; awning: at the top, out; hopper: at the bottom, in">Sash</span><select class="popsel${diff ? ' changed' : ''}" data-ol="sash">${SASHES.map(([v, l]) => `<option value="${v}"${v === sash ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`);
       }
       const asm = this.api.openAsm?.(q);
-      if (asm) rows.push(`<label class="olrow"><span class="tipped" title="${q.cat === 'window' ? 'Glazing: the glazing assembly every window of this type takes (a tested one: bring others in from the library, Assemblies). As each is: each keeps its own' : 'Assembly: what every door of this type is made of (any opaque assembly; a door between rooms takes it on both sides). As each is: each keeps its own'}">${q.cat === 'window' ? 'Glazing' : 'Assembly'}</span>${asm}</label>`);
+      if (asm) rows.push(`<label class="olrow"><span class="tipped" title="${q.cat === 'window' ? 'Glazing: the glazing assembly every window of this type takes (a tested one: bring others in from the library, Assemblies). Zone’s glazing: each keeps the one its zone gives (Zone ▸ Assemblies ▸ Glazing)' : 'Assembly: what every door of this type is made of (any opaque assembly; a door between rooms takes it on both sides). Zone’s door: each keeps the one its zone gives (Zone ▸ Assemblies ▸ Doors)'}">${q.cat === 'window' ? 'Glazing' : 'Assembly'}</span>${asm}</label>`);
       rows.push(`<label class="olrow"><span class="tipped" title="Maximum opening factor: the share of the opening that is open when it is fully open (EnergyPlus's Window/Door Opening Factor). Each one's Opening slider is a share of it, 0 to 1.${q.cat === 'window' ? ' A sash cannot give more than it frees at its hinge&#39;s limit.' : ''}">Max opening</span><span><input class="popnum short" type="number" data-ol="maxFactor" value="${q.maxFactor}" step="0.05" min="0" max="1"></span></label>`);
       if (q.isNew) {
         const n = many?.byCat[q.cat]?.n || (q.from ? 1 : 0);
@@ -466,6 +474,28 @@ export class ObjLibrary {
       const body = c.groups.length ? c.groups.map((g) => `${c.groups.length > 1 || !g.tiles.some((q) => q.isNew) ? `<div class="olgrp">${esc(g.zone)}</div>` : ''}<div class="oltiles">${g.tiles.map(one).join('')}</div>`).join('') : `<div class="muted olempty">${esc(c.empty || '')}</div>`;
       return `<section class="olsec"><button type="button" class="olsechd" data-ol-sec="config" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} the configurations: each a zone's people, furniture and lights saved under a name. Right-click one for its menu">${shut ? '▸' : '▾'} ${word}</button>${shut ? '' : all + keyAll + body}</section>`;
     };
+    // the model's materials: a table for each kind, sorted by a column (its title clicked: again, the
+    // other way); each one's name and figures typed in its row, Duplicate (and, in no assembly, Delete)
+    // at its end, shown on the row being changed
+    const matSec = () => {
+      const m = this.api.materials?.();
+      if (!m) return '';
+      const so = this.matSort || { key: 'name', down: false };
+      return m.kinds.map((g) => {
+        const cols = g.cols, key = so.key === 'name' || cols.some((c) => c.key === so.key) ? so.key : 'name';
+        const rows = [...g.rows].sort((a, b) => (key === 'name' ? a.name.localeCompare(b.name) : (a[key] ?? 0) - (b[key] ?? 0)) * (so.down && key === so.key ? -1 : 1));
+        const th = (k, word, tip) => `<button type="button" class="olmath${key === k ? ' on' : ''}" data-ol-matsort="${k}" title="${esc(tip)}: click to sort by it, again for the other way">${esc(word)}${key === k ? (so.down && key === so.key ? ' ▾' : ' ▴') : ''}</button>`;
+        const head = `<div class="olmatrow olmathd" style="--n:${cols.length}">${th('name', g.label, 'Name')}${cols.map((c) => th(c.key, c.word, c.tip)).join('')}<span></span></div>`;
+        const focus = this.focus?.cat === 'mat' ? this.focus.id : null;
+        const body = rows.map((r) => {
+          const tip = `${r.name}: ${r.uses ? `in ${r.uses} assembl${r.uses === 1 ? 'y' : 'ies'} (${r.uses === 1 ? 'it follows' : 'they follow'} a change here; each sets its own thickness)` : 'in no assembly'}`;
+          return `<div class="olmatrow${focus === r.name ? ' olsel' : ''}" style="--n:${cols.length}" data-m="${esc(r.name)}" title="${esc(tip)}"><input class="libname olmatname" data-act="mat-name" value="${esc(r.name)}" title="${esc(`${tip}. Type a new name`)}">`
+            + cols.map((c) => `<input class="popnum" data-act="mat-field" data-f="${c.key}" data-per="1" value="${r[c.key] === undefined ? '' : esc(String(+(+r[c.key]).toFixed(c.dp ?? 4)))}" title="${esc(c.tip)}">`).join('')
+            + `<span class="olmatact"><button type="button" class="pbtn x" data-act="mat-dup" data-v="${esc(r.name)}" title="Duplicate: a copy of ${esc(r.name)}, to change on its own" aria-label="Duplicate">⧉</button>${r.uses ? '' : `<button type="button" class="pbtn x" data-act="mat-del" data-v="${esc(r.name)}" title="Delete ${esc(r.name)}: no assembly uses it" aria-label="Delete">×</button>`}</span></div>`;
+        }).join('');
+        return `<section class="olsec olmats">${head}${body}</section>`;
+      }).join('') || `<div class="muted olempty">${esc(m.empty || 'No materials yet')}</div>`;
+    };
     // a template's rows, grouped (the library's sets by standard), the selected zones' own outlined
     const tplSec = (cat, word) => {
       const t = this.api.templates?.(cat);
@@ -479,10 +509,15 @@ export class ObjLibrary {
       }
       return `<section class="olsec"><button type="button" class="olsechd" data-ol-sec="${cat}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} the ${word.toLowerCase()}">${shut ? '▸' : '▾'} ${word}</button>${shut ? '' : `<div class="oltpls">${body}</div>`}</section>`;
     };
-    const secs = (this.tab === 'templates' ? `<input class="popname olq" data-ol-q value="${esc(this.tplQ || '')}" placeholder="Search space uses and sets" title="Type any words of a space use's or assembly set's name or group (as ASHRAE, NECB, office, climate zone 5) to find it">` : '') + TABS[this.tab].map(([cat, word]) => {
+    const asmSortRow = () => { const as = this.asmSort || { key: 'name', down: false }, b = (k, word, tip) => `<button type="button" class="seg" data-ol-asmsort="${k}" aria-pressed="${as.key === k}" title="${tip}: click to sort by it, again for the other way">${word}${as.key === k ? (as.down ? ' ▾' : ' ▴') : ''}</button>`; return `<div class="olsort"><span class="muted">Sort</span><span class="segs">${b('name', 'Name', 'By name')}${b('rsi', 'RSI', 'By thermal resistance, RSI (m²·K/W, the layers only; glazing: 1/U)')}${b('thick', 'Thickness', 'By thickness')}</span></div>`; };
+    const secs = (this.tab === 'assemblies' ? asmSortRow() : '') + (this.tab === 'templates' ? `<input class="popname olq" data-ol-q value="${esc(this.tplQ || '')}" placeholder="Search space uses and sets" title="Type any words of a space use's or assembly set's name or group (as ASHRAE, NECB, office, climate zone 5) to find it">` : '') + TABS[this.tab].map(([cat, word]) => {
       if (cat === 'config') return configSec(word);
+      if (cat === 'mat') return matSec();
       if (isTpl(cat)) return tplSec(cat, word);
-      const items = cat === 'people' ? this.api.people() : lib.filter((q) => q.cat === cat), shut = this.shut.has(cat);
+      let items = cat === 'people' ? this.api.people() : lib.filter((q) => q.cat === cat);
+      const shut = this.shut.has(cat), as = this.asmSort;
+      // assemblies: by name, RSI or thickness (the Sort row's choice)
+      if (isAsm(cat) && as && as.key !== 'name') items = [...items].sort((a, b) => ((a[as.key] ?? -1) - (b[as.key] ?? -1)) * (as.down ? -1 : 1));
       const tiles = items.map((q) => (cat === 'people' ? tile(cat, q, peopleIcon(q), q.note) : tile(cat, q, isAsm(cat) ? q.pic : cat === 'window' || cat === 'door' ? openingIcon(q) : icon(q), figures(q)))).join('');
       if (!items.length && isAsm(cat)) return '';
       return `<section class="olsec"><button type="button" class="olsechd" data-ol-sec="${cat}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} the ${word.toLowerCase()}">${shut ? '▸' : '▾'} ${word}</button>${shut ? '' : `<div class="oltiles">${tiles}</div>`}</section>`;
@@ -491,7 +526,7 @@ export class ObjLibrary {
     const top0 = this.el.querySelector('.oltop')?.scrollTop || 0, bot0 = p && p.id === this.botId ? this.el.querySelector('.olbot')?.scrollTop || 0 : 0;
     this.botId = p?.id ?? null;
     const tabBtn = (t, word, tip) => `<button type="button" class="oltab" data-ol-tab="${t}" aria-pressed="${this.tab === t}" title="${tip}">${word}</button>`;
-    const head = `<div class="olhd"><span class="oltabs">${tabBtn('populate', 'Populate', 'People, furniture and lights to draw in the plans: click a tile to draw it (Esc stops drawing, the library stays open). The preset being drawn, or the selection&#39;s, opens below the tiles to change; everything made from it follows.')}${tabBtn('openings', 'Openings', 'Window and door types to place in walls: click a tile, then a wall. The type being placed, or the selection&#39;s, opens below the tiles to change.')}${tabBtn('templates', 'Templates', 'Space uses (people, lights, equipment, their schedules and outdoor air) and assembly sets (an assembly for each class of surface) to give zones: search, then click one to give it to the selected zones, or drag it onto a zone in a plan or in 3D.')}${tabBtn('assemblies', 'Assemblies', 'The model&#39;s assemblies: walls, roofs, floors and glazing. Click one to open it below with its layers; with a surface selected, click one to give it to it; while drawing walls, click one to draw them of it.')}</span>${fold}</div>`;
+    const head = `<div class="olhd"><span class="oltabs">${tabBtn('populate', 'Populate', 'People, furniture and lights to draw in the plans: click a tile to draw it (Esc stops drawing, the library stays open). The preset being drawn, or the selection&#39;s, opens below the tiles to change; everything made from it follows.')}${tabBtn('openings', 'Openings', 'Window and door types to place in walls: click a tile, then a wall. The type being placed, or the selection&#39;s, opens below the tiles to change.')}${tabBtn('templates', 'Templates', 'Space uses (people, lights, equipment, their schedules and outdoor air) and assembly sets (an assembly for each class of surface) to give zones: search, then click one to give it to the selected zones, or drag it onto a zone in a plan or in 3D.')}${tabBtn('assemblies', 'Assemblies', 'The model&#39;s assemblies: walls, roofs, floors and glazing. Click one to open it below with its layers; with a surface selected, click one to give it to it; while drawing walls, click one to draw them of it.')}${tabBtn('materials', 'Materials', 'The model&#39;s materials: what the assemblies&#39; layers are made of. Sort by a column (its title clicked); click one to change it below')}</span>${fold}</div>`;
     // many selected: their number and, for this tab's kinds, how many of each type
     let manyOf = '';
     if (many) {
@@ -500,7 +535,8 @@ export class ObjLibrary {
       manyOf = `<div class="olmany"><b class="oleditname tipped" title="Several things are selected. A tile clicked gives its type to all the selected of its kind; ${many.same ? 'they are all one type: it opens below' : 'their types differ: each is lit'}.">${many.n} selected</b>${parts.map((t) => `<div class="muted">${t}</div>`).join('')}</div>`;
     }
     const bot = p || manyOf ? `<div class="olsplit" title="Drag to give the settings more or less room"></div><div class="olbot" style="height:${this.botH}px">${manyOf}${p ? editOf(p) : ''}</div>` : '';
-    this.el.innerHTML = `<div class="oltop">${head}${secs}${this.api.tabFoot?.(this.tab) || ''}</div>${bot}<div class="olgrip" title="Drag to make the library wider or narrower"></div>`;
+    const foot = this.api.tabFoot?.(this.tab) || '';
+    this.el.innerHTML = `<div class="oltop">${head}${secs}${foot ? `<div class="olfoot">${foot}</div>` : ''}</div>${bot}<div class="olgrip" title="Drag to make the library wider or narrower"></div>`;
     this.el.querySelector('.oltop').scrollTop = top0;
     if (p) this.el.querySelector('.olbot').scrollTop = bot0;
     if (selNew) this.el.querySelector('.oltop .oltile.olsel')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });

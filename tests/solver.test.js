@@ -396,3 +396,31 @@ test('grid frame: the cells lie along the building\'s walls, and the solver runs
   for (const c of grid.fluid) worst = Math.max(worst, Math.abs(grid.divergence(c)));
   assert.ok(worst < 1e-3, `air conserved in every cell (${worst})`);
 });
+
+test("grid solver: a floor's sun patch warms the faces under it, and moves the floor's heat onto them", async () => {
+  const { flowStreams } = await import('../src/solver/paths.js');
+  const { voxelize, prepareRoomFlow, cellCentre } = await import('../src/solver/roomflow.js');
+  const { GridFlow, SURFACE_COEFFICIENT } = await import('../src/solver/grid.js');
+  const model = twoRooms();
+  const g = voxelize(model, { cell: 0.25 }), net = buildNetwork(model, { doors: false });
+  const base = { site: { elevation: 0, latitude: 45 }, open: { 'Room:s:w': 0, 'Hall:s:w': 0 }, zones: { Room: { t: 22, w: 0.008 }, Hall: { t: 22, w: 0.008 } }, outdoor: { t: 22, w: 0.008, pressure: 101325, windSpeed: 0, windDirection: 0 } };
+  // 5 K over 1 x 1 m of Room's floor (x, y 1.5 to 2.5), a 0.1 m grid
+  const nx = 40, dT = new Float32Array(nx * nx);
+  for (let j = 0; j < nx; j++) for (let i = 0; i < nx; i++) { const x = (i + 0.5) * 0.1, y = (j + 0.5) * 0.1; dT[j * nx + i] = x > 1.5 && x < 2.5 && y > 1.5 && y < 2.5 ? 5 : 0; }
+  const sunPatch = { 'Room:f': { x0: 0, y0: 0, d: 0.1, nx, ny: nx, dT, cos: 1, sin: 0 } };
+  const inPatch = (c) => { const [x, y] = cellCentre(g, c); return x > 1.5 && x < 2.5 && y > 1.5 && y < 2.5; };
+  // a known floor temperature: the faces under the patch 5 K warmer
+  let cond = { ...base, surfaceT: { 'Room:f': 20 }, sunPatch };
+  let grid = new GridFlow(prepareRoomFlow(g, net, model), model);
+  grid.setConditions(flowStreams(net, solveNetwork(net, cond), cond), cond);
+  const under = grid.surfaceFaces.filter((f) => inPatch(f.c)), rest = grid.surfaceFaces.filter((f) => !inPatch(f.c));
+  assert.ok(under.length >= 4 && rest.length > under.length, `${under.length} under, ${rest.length} rest, ${grid.surfaceFaces.length} in all`);
+  assert.ok(under.every((f) => Math.abs(f.t - 25) < 1e-6) && rest.every((f) => Math.abs(f.t - 20) < 1e-6));
+  // EnergyPlus's convection from the floor: the patch's faces give more, the floor's total the same
+  cond = { ...base, surfaceHeat: { 'Room:f': 100 }, sunPatch };
+  grid = new GridFlow(prepareRoomFlow(g, net, model), model);
+  grid.setConditions(flowStreams(net, solveNetwork(net, cond), cond), cond);
+  const total = grid.surfaceHeat.reduce((s, x) => s + x.w, 0), hot = grid.surfaceHeat.filter((x) => inPatch(x.c)), cool = grid.surfaceHeat.filter((x) => !inPatch(x.c));
+  near(total, 100, 1e-6, "the floor's total");
+  assert.ok(hot[0].w - cool[0].w > SURFACE_COEFFICIENT * 0.25 * 0.25 * 5 * 0.9, 'more from the patch, by its coefficient x area x rise');
+});

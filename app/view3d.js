@@ -1099,6 +1099,45 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
   setPressures(values) { this.pressures = values; this.newValues('pressure'); }
   setPeople(values) { this.people = values; this.newValues('people'); }
   setSurfaceTemps(values) { this.surfTemps = values; this.newValues('surftemp'); }
+  // The floors' sun patches (sunpatch.js patchField, by floor name, each with its z and plan outline):
+  // under Colour by Surface temperature, each floor so drawn its inside face's temperature plus the
+  // patch's rise, texel by texel, on the mode's gradient.
+  setSunPatches(fields) { this.sunFields = fields && Object.keys(fields).length ? fields : null; if (this.colorBy === 'surftemp') this.paintSun(); }
+  paintSun() {
+    const old = this.sunGroup;
+    if (old) { old.traverse((o) => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }); this.group.remove(old); this.sunGroup = null; }
+    if (this.colorBy !== 'surftemp' || !this.sunFields || !this.front) return;
+    const G = new THREE.Group(), c = new THREE.Color();
+    for (const [name, f] of Object.entries(this.sunFields)) {
+      const base = this.surfTemps?.in?.[name];
+      if (typeof base !== 'number') continue;
+      const cv = document.createElement('canvas');
+      cv.width = f.nx; cv.height = f.ny;
+      const ctx = cv.getContext('2d'), img = ctx.createImageData(f.nx, f.ny);
+      for (let j = 0; j < f.ny; j++) for (let i = 0; i < f.nx; i++) {
+        const v = f.dT[j * f.nx + i], o = ((f.ny - 1 - j) * f.nx + i) * 4;
+        if (Number.isNaN(v)) continue;
+        this.valueColor(base + v, c);
+        img.data[o] = Math.round(c.r * 255); img.data[o + 1] = Math.round(c.g * 255); img.data[o + 2] = Math.round(c.b * 255); img.data[o + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const geo = polygonGeometry([{ vertices: f.poly.map((p) => [p[0], p[1], f.z + 0.006]) }], this.origin, null);
+      const pos = geo.getAttribute('position'), uv = [];
+      for (let k = 0; k < pos.count; k++) uv.push((pos.getX(k) + this.origin[0] - f.x0) / (f.nx * f.d), (pos.getY(k) + this.origin[1] - f.y0) / (f.ny * f.d));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, clippingPlanes: this.clipping, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = `sun:${name}`;
+      mesh.raycast = () => {}; // (a click picks the floor beneath)
+      G.add(mesh);
+    }
+    this.sunGroup = G;
+    G.visible = this.buildingOn !== false && !this.wire;
+    this.group.add(G);
+    this.render();
+  }
   setCO2(values) { this.co2 = values; this.newValues('co2'); }
   newValues(mode) {
     if (this.colorBy !== mode) return;
@@ -1110,6 +1149,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     if (!this.surfaces || CATEGORICAL.has(this.colorBy)) return [];
     const out = [];
     for (const s of [...this.surfaces, ...this.windows]) for (const o of [true, false]) { const v = this.faceValue(s, o); if (typeof v === 'number') out.push(v); }
+    if (this.colorBy === 'surftemp') for (const [name, f] of Object.entries(this.sunFields || {})) { const b = this.surfTemps?.in?.[name]; if (typeof b === 'number') out.push(b + f.max); } // (the sun patches' warmest)
     return out;
   }
 
@@ -1160,6 +1200,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
     this.flatFront ||= new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.FrontSide, clippingPlanes: this.clipping });
     if (white !== (this.front.material === this.flatFront)) [this.front.material, this.litFront] = white ? [this.flatFront, this.front.material] : [this.litFront, this.front.material];
     this.redrawWindows();
+    this.paintSun();
     this.applyBuilding();
     this.render();
   }
@@ -1171,6 +1212,7 @@ if (mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, ${(6 * dpr).toFixed(2)})
   applyBuilding() {
     const on = this.buildingOn !== false, wire = !!this.wire, faces = [this.front, this.back, this.glass, this.doorMesh, this.openDoorMesh, this.sashGroup, this.revealGroup];
     for (const o of [...faces, this.edges]) if (o) o.visible = on;
+    if (this.sunGroup) this.sunGroup.visible = on && !wire;
     if (this.caps?.group) { this.caps.group.visible = on; for (const c of this.caps.group.children) if (!c.isLineSegments2) c.visible = !wire; } // (wireframe: the cuts' edges, not their fills)
     if (this.skin) this.skin.visible = on && !wire && !!this.sunAt && !!this.front;
     if (this.revealSkin) this.revealSkin.visible = !!this.skin?.visible;

@@ -32,7 +32,7 @@
 
 import * as THREE from 'three';
 import { createLayout, viewShell, settle, RECENTRE, FS_IN, FS_OUT } from './views.js';
-import { cutGeometry, drawSVG } from './drawings.js';
+import { cutGeometry, drawSVG, seenRuns } from './drawings.js';
 import { ViewAir } from './viewair.js';
 import { askNumber } from './sections.js';
 
@@ -63,7 +63,16 @@ const fmt = (x, d = 2) => String(+Number(x).toFixed(d));
 //   planAir            a plan's or section's Display settings ▸ Data plane, its linked clipping plane's:
 //                      { rows(view) HTML, on(view, event) to fill it again? }
 const EMPTY_CAM = { cx: 0, cy: 0, s: 30 };
-export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {}, view, views, levels, planeOf, setCut = () => {}, onTake, editorFor = () => null, toolsHTML = '', hasTools = () => false, slices = null, busy = () => false, norths = () => null, defaultNorth = () => 'true', wind = () => null, zoneNote = () => '', airKey = () => '', planComfort = null, planAir = null }) {
+// The convex hull of points [x, y] (Andrew's monotone chain), counter-clockwise.
+function hull2(P) {
+  const p = [...P].sort((a, b) => a[0] - b[0] || a[1] - b[1]), x = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  if (p.length < 3) return p;
+  const lo = [], up = [];
+  for (const q of p) { while (lo.length >= 2 && x(lo[lo.length - 2], lo[lo.length - 1], q) <= 1e-12) lo.pop(); lo.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && x(up[up.length - 2], up[up.length - 1], q) <= 1e-12) up.pop(); up.push(q); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {}, view, views, levels, planeOf, setCut = () => {}, onTake, editorFor = () => null, toolsHTML = '', hasTools = () => false, slices = null, busy = () => false, norths = () => null, defaultNorth = () => 'true', wind = () => null, zoneNote = () => '', airKey = () => '', planComfort = null, planAir = null, occGroup = () => null }) {
   const turn = (a, b, r) => [a * Math.cos(r) - b * Math.sin(r), a * Math.sin(r) + b * Math.cos(r)];
   const kinds = { ...KIND_LABEL };
   if (!detailsEl) delete kinds.details;
@@ -429,6 +438,7 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       // upright for the north put up (the drawing's turn undone), each with its peak occupancy under it
       if (v.kind === 'plan' && marks?.labels) { const L = this.layers(); marks = L.names ? { ...marks, labelOpacity: L.namesOp ?? 1, labelTurn: (this.rot * 180) / Math.PI, labels: marks.labels.map(([u, vv, n]) => [u, vv, n, zoneNote(n)]) } : { ...marks, labels: [] }; }
       let svg = drawSVG(this.geo, { w, h, ...this.cam }, marks).replace('<svg ', '<svg class="dwg" ');
+      if (v.kind !== 'plan') svg = svg.replace(/<\/svg>$/, `${this.people(w, h)}</svg>`);
       // a plan turned to put a north up: the drawing turned about the view's middle, as toPx turns
       // (the view's frame, drawn last, stays square to the view)
       if (this.rot) {
@@ -451,6 +461,44 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
         : '<span class="m">section</span>';
       this.keys();
       this.foot.innerHTML = `<h3>${esc(this.rcp ? rcpName(v.name) : v.name)}</h3>${where}${p ? `<span class="m">linked to <b>${esc(p.name)}</b></span>` : ''}${scaleBar(this.cam.s)}`;
+    }
+    // A section's people, furniture and lights, as 3D draws them (occupancy3d.js): each part (head,
+    // torso, hands, feet, a chair's seat and legs, a table's top...) of each object behind the cut (to
+    // 15 m) that no wall or floor hides from it, seen along the cut: the outline of its corners as seen
+    // (its convex hull), in its 3D colour, the farthest drawn first. The 3D figures' pose at the time.
+    people(w, h) {
+      const g = this.geo, f = g?.frame, root = f ? occGroup() : null;
+      if (!root?.visible) return '';
+      root.updateMatrixWorld(true);
+      const { cx, cy, s } = this.cam, X = (u) => w / 2 + (u - cx) * s, Y = (vv) => h / 2 - (vv - cy) * s;
+      const box = new THREE.Box3(), c = new THREE.Vector3(), A = new THREE.Vector3(), B = new THREE.Vector3(), q = new THREE.Vector3();
+      const parts = [];
+      for (const top of root.children) {
+        if (!top.visible) continue;
+        box.makeEmpty();
+        top.traverseVisible((o) => { if (o.isMesh && o.userData.part) box.expandByObject(o); });
+        if (box.isEmpty()) continue;
+        box.getCenter(c);
+        const dn = c.clone().sub(f.o).dot(f.n);
+        if (dn > -0.02 || dn < -15) continue;
+        A.set(c.x, c.y, box.min.z + 0.1); B.set(c.x, c.y, Math.max(box.min.z + 0.2, box.max.z - 0.1));
+        if (!seenRuns(view, f, A, B).length) continue;
+        top.traverseVisible((o) => {
+          const m = o.material;
+          if (!o.isMesh || !o.userData.part || !m?.visible || !m.color || (m.opacity ?? 1) < 0.02) return;
+          const pos = o.geometry.getAttribute('position'), pts = [];
+          let depth = 0;
+          for (let k = 0; k < pos.count; k++) {
+            q.fromBufferAttribute(pos, k).applyMatrix4(o.matrixWorld).sub(f.o);
+            pts.push([g.mirror * q.dot(f.u), q.dot(f.v)]);
+            depth += q.dot(f.n);
+          }
+          const hull = hull2(pts);
+          if (hull.length >= 3) parts.push({ d: depth / pos.count, hull, col: `#${m.color.getHexString()}`, op: m.opacity ?? 1 });
+        });
+      }
+      parts.sort((a, b) => a.d - b.d);
+      return parts.length ? `<g class="secobj" stroke="#2B2B2B" stroke-width="0.6" stroke-linejoin="round">${parts.map((p) => `<path d="M${p.hull.map(([u, vv]) => `${X(u).toFixed(1)} ${Y(vv).toFixed(1)}`).join('L')}Z" fill="${p.col}"${p.op < 1 ? ` fill-opacity="${p.op.toFixed(2)}" stroke-opacity="${p.op.toFixed(2)}"` : ''}/>`).join('')}</g>` : '';
     }
     // the legend, drawn again only when it changes (a bar pointed at stays under the pointer)
     keys() {

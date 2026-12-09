@@ -12,7 +12,10 @@ const WANTED = [
   'Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air Relative Humidity', 'Zone Mean Radiant Temperature',
   'Zone Ventilation Total Heat Loss Energy', 'Zone Ventilation Total Heat Gain Energy',
   'AFN Zone Ventilation Air Change Rate', 'AFN Surface Venting Window or Door Opening Factor',
-  'Surface Inside Face Temperature', 'Surface Outside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration',
+  'Surface Inside Face Temperature', 'Surface Outside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Surface Window Transmitted Beam Solar Radiation Rate', 'Surface Inside Face Conduction Heat Transfer Rate',
+  'Zone People Sensible Heating Rate', 'Zone Lights Total Heating Rate', 'Zone Electric Equipment Total Heating Rate',
+  'Zone Windows Total Transmitted Solar Radiation Rate', 'Zone Windows Total Heat Gain Rate', 'Zone Windows Total Heat Loss Rate',
+  'Zone Air Heat Balance Outdoor Air Transfer Rate', 'Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration',
 ];
 export const keepZoneResults = (key, variable) => WANTED.includes(variable);
 
@@ -85,7 +88,8 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
   // "Surface Inside Face Convection Heat Gain Rate" (W), the surface's own gain, so heat into the air
   // is its negative; kept as heat into the air (surfaceHeat).
   // And (reruns since 7 Dec 2026) each surface's outside face temperature, as surfacesOut.
-  const windows = {}, surfaces = {}, surfacesOut = {}, surfaceHeat = {};
+  // And (reruns since 9 Dec 2026) each window's transmitted beam (W), as beam: its sun patch's.
+  const windows = {}, surfaces = {}, surfacesOut = {}, surfaceHeat = {}, beam = {};
   const intoAir = (f) => f.map((x) => (x === null ? null : -x));
   for (const key of eso.series.keys()) {
     const [name, variable] = key.split('|');
@@ -93,8 +97,9 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
     if (variable === 'Surface Inside Face Temperature') { const f = hourly(eso, variable, name, hours); if (f) surfaces[name] = f; }
     if (variable === 'Surface Outside Face Temperature') { const f = hourly(eso, variable, name, hours); if (f) surfacesOut[name] = f; }
     if (variable === 'Surface Inside Face Convection Heat Gain Rate') { const f = hourly(eso, variable, name, hours); if (f) surfaceHeat[name] = intoAir(f); }
+    if (variable === 'Surface Window Transmitted Beam Solar Radiation Rate') { const f = hourly(eso, variable, name, hours); if (f) beam[name] = f; }
   }
-  const out = { zones, windows, surfaces, surfacesOut, surfaceHeat, hours, missing };
+  const out = { zones, windows, surfaces, surfacesOut, surfaceHeat, beam, balance: buildingBalance(eso, model, hours), hours, missing };
   if (step < 60) {
     const per = Math.round(60 / step), fz = {}, fw = {}, fs = {}, fo = {}, fq = {};
     for (const name of Object.keys(zones)) {
@@ -125,6 +130,49 @@ export function zoneResults(eso, model, { hours = 8760, step = 60 } = {}) {
   return out;
 }
 
+// The building's heat balance, hour by hour (W), as EnergyPlus reports it (reruns since 10 Dec 2026),
+// summed over the zones: internal (people's sensible heat, lights', equipment's), sun (transmitted
+// through the windows), windows (all the windows give the rooms less that sun: their glass's heat),
+// air (the zone air heat balance's outdoor air term) and envelope (the conduction at the inside face of
+// each surface to outdoors or the ground, and of the doors in them: positive into the room). Their sum
+// is what the rooms keep: their air and what is inside them (floors between storeys, partitions) warm
+// by it. null where the run did not report them all.
+function buildingBalance(eso, model, hours) {
+  const sum = (variable, keep = () => true) => {
+    let acc = null;
+    for (const key of eso.series.keys()) {
+      const [name, v] = key.split('|');
+      if (v !== variable || !keep(name)) continue;
+      const f = hourly(eso, variable, name, hours);
+      if (!f) continue;
+      acc ||= new Float64Array(hours);
+      for (let i = 0; i < hours; i++) acc[i] += f[i] || 0;
+    }
+    return acc;
+  };
+  const outer = new Set();
+  for (const s of Object.values(model.surfaces || {})) {
+    if (!/^(Outdoors|Ground)/i.test(s.boundary || '')) continue;
+    outer.add(s.name.toUpperCase());
+    for (const d of s.doors || []) outer.add(String(d).toUpperCase());
+  }
+  const ppl = sum('Zone People Sensible Heating Rate'), lt = sum('Zone Lights Total Heating Rate'), eq = sum('Zone Electric Equipment Total Heating Rate');
+  const sun = sum('Zone Windows Total Transmitted Solar Radiation Rate'), wg = sum('Zone Windows Total Heat Gain Rate'), wl = sum('Zone Windows Total Heat Loss Rate');
+  const air = sum('Zone Air Heat Balance Outdoor Air Transfer Rate'), envelope = sum('Surface Inside Face Conduction Heat Transfer Rate', (n) => outer.has(n));
+  if (!sun || !wg || !wl || !air || !envelope) return null;
+  const internal = new Float64Array(hours), windows = new Float64Array(hours);
+  for (let i = 0; i < hours; i++) { internal[i] = (ppl?.[i] || 0) + (lt?.[i] || 0) + (eq?.[i] || 0); windows[i] = wg[i] - wl[i] - sun[i]; }
+  return { internal, sun, windows, air, envelope };
+}
+// The building's heat balance at hour index i (results.balance's): { internal, sun, windows, air,
+// envelope, gains, net } (W), or null.
+export function balanceAt(results, i) {
+  const b = results?.balance;
+  if (!b) return null;
+  const k = mod(Math.floor(i), b.sun.length), v = Object.fromEntries(['internal', 'sun', 'windows', 'air', 'envelope'].map((n) => [n, b[n][k]]));
+  if ([...Object.values(v)].some((x) => !Number.isFinite(x))) return null;
+  return { ...v, gains: v.internal + v.sun, net: v.internal + v.sun + v.windows + v.air + v.envelope };
+}
 // A shorter run's results laid over a year's from hour index `start` on: zone conditions and window
 // openings for those hours are replaced; the rest of the year is kept.
 export function mergeResults(year, part, start) {
@@ -152,7 +200,19 @@ export function mergeResults(year, part, start) {
   };
   // a part's finer steps, from its start (they replace any earlier rerun's)
   const fine = part.fine ? { ...part.fine, start } : year.fine;
-  return { ...year, zones, windows: lay(part.windows, year.windows), surfaces: lay(part.surfaces, year.surfaces), surfacesOut: lay(part.surfacesOut, year.surfacesOut), surfaceHeat: lay(part.surfaceHeat, year.surfaceHeat), fine };
+  return { ...year, zones, windows: lay(part.windows, year.windows), surfaces: lay(part.surfaces, year.surfaces), surfacesOut: lay(part.surfacesOut, year.surfacesOut), surfaceHeat: lay(part.surfaceHeat, year.surfaceHeat), beam: lay(part.beam, year.beam), balance: layBalance(year, part, start), fine };
+}
+
+// a part's balance laid over the year's (a year without one: the part's hours alone, NaN elsewhere)
+function layBalance(year, part, start) {
+  if (!part.balance) return year.balance || null;
+  const out = {};
+  for (const [k, f] of Object.entries(part.balance)) {
+    const arr = year.balance?.[k] ? Float64Array.from(year.balance[k]) : new Float64Array(year.hours).fill(NaN);
+    f.forEach((x, i) => { if (start + i < arr.length) arr[start + i] = x; });
+    out[k] = arr;
+  }
+  return out;
 }
 
 // ---------- the results at a moment ----------
@@ -233,6 +293,12 @@ export function surfaceOutAtTime(results, name, H) {
   return lerpAt(results, results.surfacesOut?.[N], results.fine?.surfacesOut?.[N], H);
 }
 
+// A window's transmitted beam in hour index i (W, the hour's mean), or null if not reported (runs
+// before 9 Dec 2026)
+export function beamAt(results, name, i) {
+  const f = results.beam?.[String(name).toUpperCase()];
+  return f ? f[mod(Math.floor(i), f.length)] ?? null : null;
+}
 // A surface's convection into the air beside it at moment H (W, EnergyPlus's), or null if not reported.
 export function surfaceHeatAtTime(results, name, H) {
   const N = String(name).toUpperCase();

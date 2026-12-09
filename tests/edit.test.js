@@ -319,3 +319,34 @@ test('typical assembly sets: added with their materials, given class by class, b
     if (p) { assert.equal(p.construction.replace(/_FLIPPED$/, ''), s.construction.replace(/_FLIPPED$/, '')); assert.notEqual(p.construction, s.construction); }
   }
 });
+
+test('an imported model: a room split by a wall drawn as a polyline, an L across it', async () => {
+  const M = await import('../src/model/massing.js');
+  const G = await import('../src/model/editgeo.js');
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { enclosedVolume } = await import('../src/model/geometry.js');
+  const ms = M.massingBlank();
+  for (const [a, b] of [[[0, 0], [10, 0]], [[10, 0], [10, 6]], [[10, 6], [0, 6]], [[0, 6], [0, 0]], [[5, 0], [5, 6]]]) M.addWall(ms, { a, b, base: 0, top: 1 });
+  let model = importEpJSON(M.massingEpJSON(ms));
+  const h = ms.levels[1].z;
+  const vol = (m, z) => enclosedVolume(m.zones[z].surfaces.map((n) => m.surfaces[n].vertices));
+  const total = (m) => Object.keys(m.zones).reduce((t, z) => t + vol(m, z), 0);
+  const [A] = Object.keys(model.zones).filter((z) => Object.values(model.surfaces).some((s) => s.zone === z && s.surfaceType === 'Floor' && s.vertices.every((p) => p[0] <= 5 + 1e-6)));
+  // from the south wall at x 2 north to y 3, then east to the shared wall at x 5: the corner room (x 2-5,
+  // y 0-3) is right of it (the way it runs: east of the first run, south of the second)
+  const pts = [[2, 0], [2, 3], [5, 3]];
+  assert.deepEqual(G.zonesCrossedAlong(model, pts, 0.1).map((x) => x.zone), [A]);
+  const v0 = total(model), n0 = Object.keys(model.zones).length;
+  let Z;
+  edit(model.epjson, (tx) => { Z = G.splitZoneAlong(tx, model, A, pts); });
+  model = importEpJSON(model.epjson);
+  assert.equal(Object.keys(model.zones).length, n0 + 1);
+  assert.ok(Math.abs(total(model) - v0) < 1e-6, 'the volume is shared out');
+  assert.ok(Math.abs(vol(model, Z) - 3 * 3 * h) < 1e-6, `the new zone: the 3 x 3 m corner (${vol(model, Z)})`);
+  assert.ok(Math.abs(vol(model, A) - (5 * 6 - 9) * h) < 1e-6);
+  assert.equal(model.surfaces[`${A} cut`].adjacentSurface, `${Z} cut`);
+  assert.equal(model.surfaces[`${A} cut 2`].adjacentSurface, `${Z} cut 2`);
+  assert.equal(model.checks.filter((c) => c.level === 'error').length, 0);
+  // a polyline ending inside a room splits nothing
+  assert.deepEqual(G.zonesCrossedAlong(model, [[1, -1], [1, 2]], 0.1), []);
+});

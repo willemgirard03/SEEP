@@ -61,6 +61,14 @@ export class PlanEdit {
     // Tab over a wall: the walls closing the smallest loop through it offered, Tab again all the walls
     // joined to it, again none; the next click picks those offered
     this.onKey = (e) => {
+      // placing a clipping plane over this plan: Space steps through its four ways (along the plan's
+      // across, along its up, and each looking the other way), as over a roof in 3D
+      if (e.key === ' ' && this.over && this.api.view.sections?.placing && !this.api.tools.tool && !e.target.closest?.('input, select, textarea')) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        this.secWay = (this.secWay || 0) + 1;
+        this.paint();
+        return;
+      }
       if (e.key !== 'Tab' || !this.over || this.api.tools.tool || e.target.closest?.('input, select, textarea')) return;
       // people, lights or furniture under the pointer (small, and over the rooms): Tab steps through
       // them and what lies beneath; a click takes the one lit
@@ -352,6 +360,8 @@ export class PlanEdit {
     // the window the Window tool would put: a pane on the wall's line, red where it does not fit
     if (this.api.placing?.() && this.offer) {
       const o3 = this.api.view.origin || [0, 0, 0], [a, b] = this.offer.ends.map((p) => this.d.toPx(p[0] - o3[0], p[1] - o3[1])), col = this.offer.problem ? '#C0442B' : 'var(--glass)';
+      const cl = this.offer.clash;
+      if (cl) { const [c0, c1] = cl.ends.map((p) => this.d.toPx(p[0] - o3[0], p[1] - o3[1])); g += line(c0[0], c0[1], c1[0], c1[1], { stroke: '#C0442B', w: 2, dash: '5 3' }); }
       g += line(a[0], a[1], b[0], b[1], { stroke: col, w: 4 }) + label((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 10, this.offer.problem || `${Math.round((this.offer.r.s1 - this.offer.r.s0) * 1000)} mm`, { size: 9, fill: col });
     }
     ov.innerHTML = g;
@@ -752,8 +762,18 @@ export class PlanEdit {
     // a new section line being drawn (none once placing has stopped)
     if (!S?.placing) this.secPlace = null;
     const pl = this.secPlace;
-    if (S?.placing && pl?.a && pl.at) { const A = this.d.toPx(...pl.a), B = this.d.toPx(...pl.at); g += line(A[0], A[1], B[0], B[1], { stroke: 'var(--glass)', w: 1.6, dash: '14 3 3 3' }); }
-    if (S?.placing && pl?.px) g += label(pl.px[0] + 12, pl.px[1] - 12, pl.a ? "click the section line's end" : "click the section line's start", { size: 9, fill: 'var(--glass)', anchor: 'start' });
+    const ln = S?.placing && pl?.at ? this.secLine(pl.at) : null;
+    if (ln) {
+      const A = this.d.toPx(...ln[0]), B = this.d.toPx(...ln[1]), u = [B[0] - A[0], B[1] - A[1]], ul = Math.hypot(...u) || 1, look = [u[1] / ul, -u[0] / ul];
+      g += line(A[0], A[1], B[0], B[1], { stroke: 'var(--glass)', w: 1.6, dash: '14 3 3 3' });
+      // the way it looks: an arrow at each end
+      for (const E of [A, B]) {
+        const t = [E[0] + look[0] * 9, E[1] + look[1] * 9], tip = [E[0] + look[0] * 22, E[1] + look[1] * 22], side = [-look[1] * 6, look[0] * 6];
+        g += line(E[0], E[1], t[0], t[1], { stroke: 'var(--glass)', w: 1.4 });
+        g += `<polygon points="${tip[0]},${tip[1]} ${t[0] + side[0]},${t[1] + side[1]} ${t[0] - side[0]},${t[1] - side[1]}" fill="var(--glass)"/>`;
+      }
+    }
+    if (S?.placing && pl?.px) g += label(pl.px[0] + 12, pl.px[1] - 12, 'click to place the section (Space: turn it)', { size: 9, fill: 'var(--glass)', anchor: 'start' });
     return g;
   }
   // the section line under the pointer: { p, arrow (an arrowhead: the way it looks turned) }, or null
@@ -774,6 +794,23 @@ export class PlanEdit {
   }
   // a new section line's end at the pointer: with Shift, in 45° steps from the plan's right as its
   // north turns it (view coordinates)
+  // A new section through plan point q: across the plan or up it (Space steps through the four ways),
+  // as long as the building is wide there (1 m beyond it), [a, b] (it looks to the right of a to b).
+  secLine(q) {
+    const S = this.api.view.sections, w = (this.secWay || 0) % 4;
+    const o = this.d.fromPx(0, 0), r = this.d.fromPx(100, 0), ang = Math.atan2(r[1] - o[1], r[0] - o[0]) + (w % 2 ? Math.PI / 2 : 0);
+    let u = [Math.cos(ang), Math.sin(ang)];
+    if (w >= 2) u = [-u[0], -u[1]];
+    const b = S.box(), lo = [b.min.x - 1, b.min.y - 1], hi = [b.max.x + 1, b.max.y + 1];
+    let t0 = -Infinity, t1 = Infinity;
+    for (const k of [0, 1]) {
+      if (Math.abs(u[k]) < 1e-9) { if (q[k] < lo[k] || q[k] > hi[k]) return null; continue; }
+      const ta = (lo[k] - q[k]) / u[k], tb = (hi[k] - q[k]) / u[k];
+      t0 = Math.max(t0, Math.min(ta, tb)); t1 = Math.min(t1, Math.max(ta, tb));
+    }
+    if (!(t1 - t0 > 0.2)) return null;
+    return [[q[0] + u[0] * t0, q[1] + u[1] * t0], [q[0] + u[0] * t1, q[1] + u[1] * t1]];
+  }
   secPoint(e) {
     const q = this.d.fromPx(...this.px(e)), a = this.secPlace?.a;
     if (!e.shiftKey || !a) return q;
@@ -932,15 +969,13 @@ export class PlanEdit {
     // people and lights: a paste being placed, or a grip of the one selected (import.js)
     if (this.api.occupancyDown?.(this, e)) return;
     if (this.api.tools.tool) { this.api.tools.press(e); return; }
-    // Clipping plane on: a section line drawn with two clicks
     const S = this.api.view.sections;
+    // Clipping plane on: a section through the point clicked, across or up the plan (Space turns it)
     if (S?.placing) {
-      const q = this.secPoint(e);
-      if (!this.secPlace?.a) { this.secPlace = { a: q, at: q, px: this.px(e) }; this.paint(); return; }
-      const a = this.secPlace.a;
+      const ln = this.secLine(this.d.fromPx(...this.px(e)));
       this.secPlace = null;
       S.stopPlacing();
-      if (Math.hypot(q[0] - a[0], q[1] - a[1]) > 0.2) S.addLine(a, q);
+      if (ln) S.addLine(ln[0], ln[1]);
       this.paint();
       return;
     }

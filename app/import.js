@@ -40,12 +40,14 @@ import { addRoof, deleteRoof, roofOf, roofConflicts, roofsOf, roofCuts, insertSt
 import { detectRoofs, retrimRoof, zoneShapes } from '../src/model/roofimp.js';
 import { roofFaces } from '../src/model/roof.js';
 import pc from 'polygon-clipping';
-import { pushSurface, addZoneTo, splitZone, moveCorner, moveLevels, zonesCrossed, mergeZonesIn, mergeSurfacesIn } from '../src/model/editgeo.js';
+import { pushSurface, addZoneTo, splitZone, moveCorner, moveLevels, zonesCrossed, zonesCrossedAlong, splitZoneAlong, mergeZonesIn, mergeSurfacesIn } from '../src/model/editgeo.js';
 import { ImportedHandles3D } from './impedit.js';
 import { ASSEMBLY_SETS, CLASS_KEY, TYPICAL_ASSEMBLIES, TYPICAL_GLAZING, addTypicalAssembly } from '../src/model/assemblies.js';
 import { CS_SETS, CS_MATERIALS, CS_ASSEMBLIES, CS_GLAZING, addCsAssembly, addCsGlazing, addCsMaterial } from '../src/model/libtemplates.js';
 import { pathOf, pathCurve, pathOpenings, setPathSmooth, deletePath, applyPath, releasePathOpening, isPathOpening } from '../src/model/airpath.js';
-import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, surfaceOutAtTime, surfaceHeatAtTime, resultsTiming } from '../src/model/results.js';
+import { readZoneResultsStream, mergeResults, zoneAtTime, windowAtTime, ventShare, surfaceAtTime, surfaceOutAtTime, surfaceHeatAtTime, resultsTiming, beamAt, balanceAt } from '../src/model/results.js';
+import { layersOf as floorLayersOf, pulseResponse, floorPatches, patchField, R_BACK } from '../src/model/sunpatch.js';
+import { solarPosition, sunVec } from './sky.js';
 import { SASH_TYPES, sashAngle, freeFraction } from '../src/model/sash.js';
 import { snapTo } from './snap.js';
 import { daylightSavingDays, hourlyValues, weekdayOn } from '../src/model/schedules.js';
@@ -133,6 +135,70 @@ function occApplyLoads(ep) {
   applyOccupancy(ep, occZonePeople());
   applyActivity(ep, occZoneActivity());
 }
+// ----- sun patches (src/model/sunpatch.js; PLAN.md, Sun patch) -----
+// Where each window's direct sun lands on its zone's floor this hour, and the floor's rise above its
+// mean there and where the patch was in the hours before (SUN_TRAIL), from EnergyPlus's beam through
+// each window. The opening: the window's outline with the glass where Windows at puts it in the wall
+// (REVEAL_SHARE: that share of the thickness outside the glass, the rest inside).
+const SUN_TRAIL = 24;
+let sunCache = null;
+function sunFloors() {
+  const key = `${$('window-depth').value}`;
+  if (sunCache?.model === model && sunCache.key === key && sunCache.results === results) return sunCache;
+  const resp = new Map(), floors = [], share = REVEAL_SHARE[$('window-depth').value] ?? 1;
+  for (const [zone, z] of Object.entries(model.zones)) {
+    const wins = [];
+    for (const [name, w] of Object.entries(model.windows)) {
+      const wall = model.surfaces[w.parent];
+      if (wall?.zone !== zone || wall.boundary !== 'Outdoors' || !w.vertices?.length) continue;
+      const n = unitNormal(w.vertices), t = model.constructions[wall.construction]?.thickness || 0;
+      wins.push({ name, n, t, glass: (1 - share) * t, outline: w.vertices.map((p) => p.map((x, k) => x - n[k] * (1 - share) * t)) });
+    }
+    if (!wins.length) continue;
+    for (const fn of z.surfaces) {
+      const f = model.surfaces[fn];
+      if (!f || f.surfaceType !== 'Floor' || !f.vertices?.length) continue;
+      const L = floorLayersOf(model.epjson, f.construction);
+      if (!L?.layers.length) continue;
+      const rb = R_BACK[f.boundary] ?? R_BACK.Surface, rk = `${f.construction}|${rb}`;
+      if (!resp.has(rk)) resp.set(rk, pulseResponse(L.layers, { rBack: rb, hours: SUN_TRAIL }));
+      const poly = f.vertices.map((p) => [p[0], p[1]]);
+      floors.push({ name: fn, zone, z: f.vertices.reduce((s, p) => s + p[2], 0) / f.vertices.length, poly, A: Math.abs(poly.reduce((s, p, i) => { const q = poly[(i + 1) % poly.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2), alpha: L.alpha, g: resp.get(rk), wins });
+    }
+  }
+  sunCache = { model, key, results, floors, hours: new Map(), fields: new Map() };
+  return sunCache;
+}
+// the sun at hour index i (its middle, standard time), in the model's axes; null below the horizon
+function sunAtHour(i) {
+  const h = ((i % 8760) + 8760) % 8760, p = solarPosition(Math.floor(h / 24) + 1, (h % 24) + 0.5, 'std');
+  if (!(p.alt > 0)) return null;
+  const [X, Y, Z] = sunVec(p.alt, p.az), a = ((model.site?.northAxis || 0) * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  return [X * c - Y * s, X * s + Y * c, Z];
+}
+// each floor's patches in hour index i: { floor: { patches, won } }
+function sunHour(i) {
+  const S = sunFloors();
+  if (S.hours.has(i)) return S.hours.get(i);
+  const s = sunAtHour(i), out = {};
+  if (s) for (const F of S.floors) out[F.name] = floorPatches(F.poly, F.z, F.wins.map((w) => ({ ...w, beam: beamAt(results, w.name, i) || 0 })), s);
+  S.hours.set(i, out);
+  return out;
+}
+// each floor's rise above its mean at hour index i (sunpatch.js patchField): { floor: field }, those with a patch now or in the trail
+function sunFields(i) {
+  const S = sunFloors();
+  if (S.fields.has(i)) return S.fields.get(i);
+  const hist = Array.from({ length: SUN_TRAIL }, (_, k) => sunHour(i - k)), out = {};
+  for (const F of S.floors) {
+    const h = hist.map((x) => x[F.name] || null);
+    if (h.some((x) => x?.patches.length)) out[F.name] = { ...patchField(F.poly, h, F.g, F.alpha, F.A), z: F.z, poly: F.poly };
+  }
+  if (S.fields.size > 48) S.fields.clear();
+  S.fields.set(i, out);
+  return out;
+}
+
 // ----- activity (PLAN.md, Activity by people and furniture) -----
 // What people are doing is each place's own (occupancy.js actOf): a crowd's activity, or that of the
 // furniture's library item those at it sit at. A zone's W per person at an hour is the mean of those
@@ -590,6 +656,10 @@ const sky = new SkyDome(view, {
 let levelMarks = null, wallEnds = null, impEdit = null, roofGrips = null; // the levels' markers, a free wall's ends and an imported model's grips in 3D, made with the views below
 view.beforeRender = () => { fadeLayers(); winEdit.beforeRender(); massEdit.beforeRender(); sky.beforeRender(); tools.beforeRender(); levelMarks?.draw(); wallEnds?.draw(); impEdit?.draw(); roofGrips?.draw(); };
 // The modelling tools (app/modeltools.js): Add zone and Split zone, in the view's bar for a massing.
+// Populate and Window or door: one button each, drawing (or placing) again what was drawn last
+const POP_TOOLS = ['crowd', 'furniture', 'light'];
+let popLast = 'crowd', openLast = 'window';
+try { popLast = POP_TOOLS.includes(localStorage.getItem('nvv.poplast')) ? localStorage.getItem('nvv.poplast') : 'crowd'; openLast = localStorage.getItem('nvv.openlast') === 'door' ? 'door' : 'window'; } catch { /* not kept */ }
 const tools = new ModelTools(view, {
   // an imported model's own corners and walls on a level, for Draw zone to snap to
   roomSnaps: (L) => {
@@ -653,6 +723,25 @@ const tools = new ModelTools(view, {
     mergeZones: (keep, others) => applyEdit((tx, m) => mergeZonesIn(tx, m, keep, others), `${others.join(', ')} merged into ${keep}`, { geometry: true }),
     mergeSurfaces: (names) => applyEdit((tx, m) => mergeSurfacesIn(tx, m, names), `${names.length} surfaces merged`, { geometry: true }),
     cutPreview: (a, b, L) => cutCrossed(a, b, L).flatMap((x) => x.part),
+    // Airflow path: a door where the curve crosses a wall between rooms, a window where it crosses an
+    // outside wall, on the plan's level, each placed as the Window or door tool places it (its type the
+    // last picked), all one undo step. The path itself is not kept (a massing's is: its openings follow it).
+    path: (curve, L) => importedPathOpenings(curve, L),
+    // a wall drawn as a polyline: the rooms it runs right across ([{ zone, part }]); a point well inside
+    // a room on the level (more than 60 mm in from its sides: a click there is a corner, not the end)
+    cutAlongPreview: (pts, L) => cutCrossedAlong(pts, L),
+    insideRoom: (p, L) => {
+      const lv = levelsNow() || [];
+      if (!lv[L]) return false;
+      return floorsAt(model, lv[L].z).some((f) => insidePoly(f.poly, p) && f.poly.every((a, i) => { const b = f.poly[(i + 1) % f.poly.length], d = [b[0] - a[0], b[1] - a[1]], l2 = d[0] ** 2 + d[1] ** 2 || 1, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2)); return Math.hypot(p[0] - a[0] - d[0] * t, p[1] - a[1] - d[1] * t) > 0.06; }));
+    },
+    cutAlong: (pts, L) => {
+      const crossed = cutCrossedAlong(pts, L);
+      if (!crossed.length) { popMessage('The wall runs right across no room between its base and top: draw it from one side of a room to the other.'); return; }
+      const made = [];
+      applyEdit((tx, m) => { for (const x of crossed) made.push(splitZoneAlong(tx, m, x.zone, pts, { asm: $('wall-asm').value || null })); }, `${crossed.map((x) => x.zone).join(', ')} split by a wall`, { geometry: true });
+      if (made.length) popMessage(`${crossed.map((x, i) => `${x.zone} → ${x.zone} and ${made[i]}`).join('; ')}`);
+    },
     cut: (a, b, L) => {
       const crossed = cutCrossed(a, b, L);
       if (!crossed.length) { popMessage('The wall runs right across no room between its base and top: draw it from one side of a room to the other.'); return; }
@@ -722,6 +811,8 @@ const tools = new ModelTools(view, {
     if ((tool === 'crowd' || tool === 'light' || tool === 'furniture' || tool === 'room') && (!way || (way === 'one' && (tool === 'crowd' || tool === 'room')) || (tool === 'room' && (way === 'ellipse' || way === 'zone')))) $('crowd-draw').querySelector('[data-draw="rect"]')?.click();
     const asked = tool && (tools.asked || tool);
     for (const b of document.querySelectorAll('.mtools [data-tool]')) b.setAttribute('aria-pressed', String(!!asked && b.dataset.tool === asked));
+    if (POP_TOOLS.includes(tool)) { popLast = tool; try { localStorage.setItem('nvv.poplast', tool); } catch { /* not kept */ } }
+    $('populate-btn').setAttribute('aria-pressed', String(POP_TOOLS.includes(tool)));
     // a tool with things in the library opens it (folded) at them
     const libTab = { crowd: 'populate', furniture: 'populate', light: 'populate', wall: 'assemblies' }[asked];
     if (libTab) occLibReveal(libTab);
@@ -778,12 +869,14 @@ function updateSky() {
   sky.setPlace(weather?.location || (loc && { latitude: loc[1].latitude, longitude: loc[1].longitude, timeZone: loc[1].time_zone, name: loc[0] }));
   const { radius, height } = view.extent(), R = 1.45 * Math.max(2 * radius, height, 1);
   view.skyRadius = sky.shown ? R : 0;
-  sky.update({ R, north: model.site.northAxis, doy: Number($('day').value), hour: hourEnding(), weather, limits: ventLimits() });
+  sky.update({ R, north: model.site.northAxis, doy: Number($('day').value), hour: hourEnding(), weather, interp: interpolating(), limits: ventLimits() });
   if (!play) sky.setTime(Number($('day').value), heldH() - (Number($('day').value) - 1) * 24); // the sun at the minute picked (the hour's middle, not interpolating)
 }
 $('show-sky').addEventListener('change', (e) => { sky.set({ shown: e.target.checked }); updateSky(); legend(); });
 $('show-sun').addEventListener('change', (e) => sky.set({ sunShown: e.target.checked }));
 $('sun-shadows').addEventListener('change', (e) => sky.set({ shadows: e.target.checked }));
+$('sun-angle').addEventListener('change', (e) => sky.set({ sunAngle: e.target.checked }));
+$('sun-weather').addEventListener('change', (e) => { sky.set({ weatherShown: e.target.checked }); fadeLayers(); view.render(); });
 // Each group's figures and names, switched on their own.
 for (const el of document.querySelectorAll('[data-labels]')) el.addEventListener('change', () => {
   const on = el.checked, k = el.dataset.labels;
@@ -802,7 +895,8 @@ function layerOpacity() {
 function fadeLayers() {
   fade(air.heads?.obj, opacity('air')); fade(air.trails?.obj, opacity('air'));
   fade(view.shading, opacity('shading'));
-  fade(view.skin, opacity('sun') * opacity('shadows')); fade(view.ground, opacity('sun') * opacity('shadows'));
+  const sunK = opacity('sun') * opacity('shadows') * sky.sunVisible(); // (Weather on: the shadows as faint as the sun is hidden)
+  fade(view.skin, sunK); fade(view.ground, sunK);
   fade(view.overlay, opacity('rose'));
   for (const o of view.overlay?.children || []) if (o.isSprite) fade(o, opacity('rose') * opacity('labels-rose')); // the rose's labels
   fade(hover.outline, opacity('labels'));
@@ -1089,8 +1183,14 @@ function conditionsAt(hourAt, outdoor, site, H = hourAt + 0.5, span = 0) {
     site, outdoor,
     zones: Object.fromEntries(net.zones.map((z) => [z, inside(z)])),
     open: Object.fromEntries(net.links.filter((l) => l.control === 'zone' || l.door).map((l) => {
-      // doors between rooms as the Doors setting; a door to outdoors shut until opened
-      if (l.door) return [l.name, (windowSet.has(l.name) ? windowSet.get(l.name) : l.to !== null && $('doors').value === 'open') ? doorFraction(l) : 0];
+      // doors between rooms as the Doors setting (As in results: each door's opening where the run reports
+      // it, else open); a door to outdoors shut until opened
+      if (l.door) {
+        if (windowSet.has(l.name)) return [l.name, windowSet.get(l.name) ? doorFraction(l) : 0];
+        const dm = $('doors').value, rep = dm === 'results' && results ? windowAtTime(results, l.name, H, span) : null;
+        if (rep !== null) return [l.name, rep > 0 ? doorFraction(l) * Math.min(1, rep / (wantedMax(l) || 1)) : 0];
+        return [l.name, l.to !== null && dm !== 'closed' ? doorFraction(l) : 0];
+      }
       // As in results: an airflow network run gives each window's opening; otherwise the zone's ventilation.
       // Each window opens as far as its sash allows towards the fraction asked of it.
       const reported = mode === 'results' && results ? windowAtTime(results, l.name, H, span) : null;
@@ -1108,6 +1208,12 @@ function conditionsAt(hourAt, outdoor, site, H = hourAt + 0.5, span = 0) {
     if (!(l.name in conditions.open) || windowSet.has(l.name) || roomSet.has(l.from)) continue;
     const k = winKeyAt(occ, l.from, l.name, hourAt);
     if (k) conditions.open[l.name] = Math.max(conditions.open[l.name], k.amount * maxFactorOf(l));
+  }
+  // keyframed doors (not set by hand): their keyframe's opening
+  if (wkOn()) for (const l of dkLinks()) {
+    if (!(l.name in conditions.open) || windowSet.has(l.name)) continue;
+    const k = winKeyAt(occ, l.from, l.name, hourAt);
+    if (k) conditions.open[l.name] = k.amount * maxFactorOf(l);
   }
   // Open windows' sashes: a hopper or awning shapes its flow in the network, and every sash spreads
   // its air along it in the room air.
@@ -1193,11 +1299,15 @@ function solveAir() {
       if (t !== null) surfaceOut[name] = t;
     }
   }
+  // the floors' sun patches this hour and their trail (results with each window's beam)
+  const sunNow = results?.beam && Object.keys(results.beam).length ? sunFields(hourAt) : null;
+  if (sunNow) { const F = gridFrame(model); conditions.sunPatch = Object.fromEntries(Object.entries(sunNow).map(([k, f]) => [k, { x0: f.x0, y0: f.y0, d: f.d, nx: f.nx, ny: f.ny, dT: f.dT, cos: F?.cos ?? 1, sin: F?.sin ?? 0 }])); } // (cos, sin: the room air's grid turned from the model's axes)
+  view.setSunPatches(sunNow);
   view.setSurfaceTemps({ in: conditions.surfaceT, out: surfaceOut });
-  // and the heat each gives the air beside it, as EnergyPlus works it out (Surface heat: EnergyPlus),
+  // and the heat each gives the air beside it, as EnergyPlus works it out (where the results have it),
   // where the results have it; the room air uses its inside temperature at a fixed coefficient otherwise
   conditions.surfaceHeat = {};
-  if ($('surface-heat').value === 'energyplus' && results?.surfaceHeat) {
+  if (results?.surfaceHeat) {
     for (const name of [...Object.keys(model.surfaces), ...Object.keys(model.windows)]) {
       const q = surfaceHeatAtTime(results, name, H);
       if (q !== null) conditions.surfaceHeat[name] = q;
@@ -1279,13 +1389,28 @@ function solveAir() {
 function airTotals(flows, conditions) {
   const volume = Object.values(model.zones).reduce((s, z) => s + z.volume.value, 0);
   const m3h = (flows.outdoorIn / 1.2) * 3600;
-  // Which rooms have windows open this hour, so a still room is not mistaken for a fault.
-  const openZones = [...new Set(net.links.filter((l) => l.control === 'zone' && conditions.open[l.name] > 0).map((l) => l.from))];
-  const ventilable = new Set(net.links.filter((l) => l.control === 'zone').map((l) => l.from)).size;
-  const which = !openZones.length ? 'all windows closed' : openZones.length === ventilable ? 'windows open in every room that has them'
-    : `windows open in ${openZones.length <= 3 ? openZones.join(', ') : `${openZones.length} of ${ventilable} rooms`}`;
-  $('air-total').textContent = `Outdoor air ${fmt(m3h, 0)} m³/h | ${fmt(m3h / volume, m3h / volume < 1 ? 2 : 1)} air changes/h | ${which}`;
+  // inside: the zones' air temperature, by volume; gains: the people's and lights' heat this hour (as
+  // drawn and scheduled) and the sun through the windows (the results' transmitted beam, where they have it)
+  let tv = 0, vt = 0;
+  for (const [n, z] of Object.entries(model.zones)) { const t = conditions.zones[n]?.t; if (Number.isFinite(t)) { tv += t * z.volume.value; vt += z.volume.value; } }
+  const hour = hourIndex(Number($('day').value), hourEnding()), occ = occGainsAt(hour);
+  const internal = Object.values(occ).reduce((t, o) => t + (o.people || 0) + (o.lights || 0), 0);
+  const sun = results?.beam ? Object.keys(results.beam).reduce((t, w) => t + (beamAt(results, w, hour) || 0), 0) : null;
+  // gains: the last run's (EnergyPlus's: people, lights, equipment and all the sun through the windows)
+  // where it reported its heat balance, as the net is; else the tool's own, from the people and lights
+  // drawn and the windows' beam
+  const hb = balanceAt(results, hour);
+  const gains = hb ? hb.gains : internal + (sun || 0), floor = Object.values(model.zones).reduce((t, z) => t + (z.floorArea?.value || 0), 0);
+  const kw = (w) => (w >= 1000 ? `${fmt(w / 1000, 1)} kW` : `${fmt(w, 0)} W`);
+  $('air-total').textContent = `Outdoor air ${fmt(m3h, 0)} m³/h | ${fmt(m3h / volume, m3h / volume < 1 ? 2 : 1)} air changes/h`;
+  const tOut = Number($('t-out').value);
+  // the net: the last EnergyPlus run's heat balance at this hour (results.js balanceAt), kept until the
+  // next run; none without a run that reported it
+  const sgn = (w) => `${w > 0 ? '+' : w < 0 ? '−' : ''}${kw(Math.abs(w))}`;
+  $('heat-total').textContent = `${Number.isFinite(tOut) ? `outdoor ${fmt(tOut, 1)} °C | ` : ''}${vt ? `indoor ${fmt(tv / vt, 1)} °C | ` : ''}gains ${kw(gains)}${floor ? `, ${fmt(gains / floor, 1)} W/m²` : ''}`
+    + (hb ? ` | net ${hb.net >= 0 ? 'gain' : 'loss'} ${kw(Math.abs(hb.net))}${floor ? `, ${fmt(Math.abs(hb.net) / floor, 1)} W/m²` : ''}` : '');
   $('air-total').title = 'Outdoor air entering the building through windows, doors and leaks, from the airflow network. Air changes per hour: that flow divided by the volume of all zones.';
+  $('heat-total').title = `Outdoor: this hour's air temperature. Indoor: the zones' air temperature${results ? ' (from the results)' : ''}, averaged by volume. Gains: ${hb ? `heat given to the rooms this hour by people, lights and equipment (${kw(hb.internal)}) and the sun through the windows (${kw(hb.sun)}), from the last EnergyPlus run (until the next)` : `heat given to the building this hour by people (${kw(Object.values(occ).reduce((t, o) => t + (o.people || 0), 0))}) and lights (${kw(Object.values(occ).reduce((t, o) => t + (o.lights || 0), 0))})${sun !== null ? ` and the sun through the windows (${kw(sun)}, from the results)` : ' (the sun through the windows needs results with each window&#39;s beam)'}`}; per m², over all the zones' floor area. ${hb ? ` Net, from the last EnergyPlus run (until the next): the heat the rooms keep this hour, all the zones' together: people, lights and equipment ${sgn(hb.internal)}, sun through the windows ${sgn(hb.sun)}, the windows' glass ${sgn(hb.windows)}, outdoor air ${sgn(hb.air)}, walls, roofs, floors and doors to outdoors or the ground ${sgn(hb.envelope)} (at their inside faces). A gain warms the rooms' air and what is inside them (floors between storeys, partitions); a loss cools them.` : results ? ' Net: these results do not report it (runs made in the tool since 10 Dec do): run EnergyPlus (Run).' : ' Net: shown once EnergyPlus has run on the model (Run).'}`.replace(/&#39;/g, "'");
 }
 for (const id of ['t-out', 't-in', 'wind', 'wind-dir', 'windows']) $(id).addEventListener('input', () => { solveAir(); drawRose(); if (model) showInfo(current()); });
 $('air-density').addEventListener('input', (e) => {
@@ -1302,7 +1427,7 @@ function drawRose() {
   if (!model) return;
   updateSky();
   // the rose (Layers: Wind rose, off to start) needs a weather file; this hour's wind (its gust and
-  // cloud, the wind's handle) shows with or without it
+  // pinwheel, the wind's handle) shows with or without it
   const roseOn = !!weather && $('show-rose').checked, gustOn = $('show-gust').checked;
   if (!roseOn && !gustOn) { view.setGroundOverlay(null); legend(); return; }
   const month = dateOf(Number($('day').value)).month;
@@ -1477,11 +1602,15 @@ async function rerun(year = false) {
     windowSet.clear(); roomSet.clear(); // the run now holds these choices
     modelEdited = false; runBase = modelPrint(); // and the model as it is
     if (!year) lastRerun = Math.round(out.seconds); // (the next week's rerun takes about as long)
+    lastRun[year ? 'year' : 'week'] = out.seconds;
     $('windows').value = 'results';
     clearInterval(tick);
     rerunning = false;
     $('stale').hidden = true;
     setResults(merged, year ? `EnergyPlus run, whole year (${Math.round(out.seconds)} s)` : `${results.name.replace(/; rerun .*$/, '')}; rerun ${label} (${Math.round(out.seconds)} s)`);
+    // what the runner left out of the model: objects that run code on the computer (Python plugins,
+    // external programs), named after the run
+    if (out.removed?.length) runStatus(`${runNote ? `${runNote} | ` : ''}left out: ${out.removed.join(', ')} (they run code on this computer)`);
   } catch (err) {
     $('stale').textContent = `The rerun did not finish: ${err.message}`;
   } finally {
@@ -1491,7 +1620,17 @@ async function rerun(year = false) {
   }
 }
 $('stale').addEventListener('click', (e) => { if (e.target.id === 'rerun') rerun(); });
-$('run-period').addEventListener('change', (e) => { yearPicked = e.target.value === 'year'; });
+$('run-period').addEventListener('change', (e) => { yearPicked = e.target.value === 'year'; runStatus(); });
+// Beside the run: how long the last run of the period picked took (a week's or the year's), else an
+// estimate from the other's (a year about 52 weeks); and any zones the results have no temperatures for.
+const lastRun = { week: 0, year: 0 };
+let runNote = '';
+function runStatus(note = runNote) {
+  runNote = note;
+  const per = $('run-period').value === 'year' ? 'year' : 'week', s = lastRun[per], other = lastRun[per === 'year' ? 'week' : 'year'];
+  const est = s || (other ? (per === 'year' ? other * 52 : other / 52) : 0), t = (x) => (x >= 90 ? `${Math.round(x / 60)} min` : `${Math.max(1, Math.round(x))} s`);
+  $('results-status').textContent = (est ? `Last run: ${s ? t(s) : `about ${t(est)} (from the ${per === 'year' ? "week's" : "year's"})`}` : '') + (est && note ? ' | ' : '') + note;
+}
 $('run-eplus').addEventListener('click', () => rerun($('run-period').value === 'year'));
 // The week's results step: 10, 15, 20, 30 or 60 min.
 const RUN_STEPS = [10, 20, 30, 60]; // all from EnergyPlus's 10-minute timesteps
@@ -1661,7 +1800,7 @@ $('info').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-act=zkf], button[data-act=wkf], button[data-act=zcfgsave]');
   if (!b) return;
   if (b.dataset.act === 'zcfgsave') { const id = configStatus(occ, b.dataset.zone, cfgZoneOf).id; if (id != null) occLib.api.onConfigSave(id); else cfgNew(b.dataset.zone); showInfo(current()); return; }
-  if (b.dataset.act === 'wkf') { const w = kfSelWindows(); wkKey(w.length ? w : [b.dataset.name]); return; }
+  if (b.dataset.act === 'wkf') { const w = kfSelWindows(); wkKey(w.length ? w : [b.dataset.name], '', 'both'); return; }
   const zs = multiNames && multiKind === 'zone' ? multiNames : [b.dataset.zone];
   wkKey(wkLinks().filter((l) => zs.includes(l.from)).map((l) => l.name), `${zs.length === 1 ? zs[0] : `${zs.length} zones`}' windows`);
 });
@@ -1776,10 +1915,22 @@ function updateRun() {
   $('run-period').value = results && !yearPicked ? 'week' : 'year';
   $('run-step').disabled = $('run-period').value === 'year'; // a year is kept hourly
   b.disabled = !runner || !runnerStatus?.energyplus || !model || !weather || rerunning;
+  eplusStatus();
   b.title = !runner ? `Running EnergyPlus needs the runner on this computer: in the tool's folder, run npm run serve (with Node.js and EnergyPlus 23.1 installed). This page then finds it at ${RUNNER.replace('http://', '')}.`
-    : !runnerStatus?.energyplus ? 'The runner on this computer has no EnergyPlus 23.1: install it, or run tools/run_alignment.py once to set it up.'
+    : !runnerStatus?.energyplus ? `This computer has no EnergyPlus 23.1${runnerStatus?.others?.length ? ` (it has ${runnerStatus.others.join(', ')}: the tool's models are written for 23.1)` : ''}: install it (File ▸ Downloads).`
     : !model ? 'Load a model first' : !weather ? 'Pick a weather file first'
     : 'Run EnergyPlus on this model with the windows, doors and sashes as set now, and read its results in';
+}
+// File ▸ EnergyPlus: whether runs can be made on this computer, and with what
+function eplusStatus() {
+  const o = $('eplus-status');
+  if (!o) return;
+  const s = runnerStatus, ok = runner && !!s?.energyplus;
+  o.textContent = !runner ? 'not reached' : ok ? `${s.energyplus} found` : s?.others?.length ? `${s.others.join(', ')} found: needs 23.1` : 'not found: needs 23.1';
+  o.dataset.ok = ok ? '1' : '0';
+  o.title = !runner ? `Runs need the tool's runner on this computer (with Node.js and EnergyPlus 23.1 installed: File ▸ Downloads); this page looks for it at ${RUNNER.replace('http://', '')}`
+    : ok ? `EnergyPlus ${s.energyplus}, the version the tool's models are written for: runs are made on this computer`
+    : `EnergyPlus 23.1 is not installed where its installer puts it${s?.others?.length ? `; ${s.others.join(', ')} is, but the tool's models are written for 23.1 (a model of one version is not read by another without converting it)` : ''}: install 23.1 (File ▸ Downloads), beside any other`;
 }
 function applyHour() {
   updateRun();
@@ -1854,13 +2005,14 @@ function setResults(r, name = '') {
   if (r && !modelEdited) runBase = modelPrint(); // (the model they were run with: as it is now, unless edited since it was opened)
   if (!r) esoSource = null;
   queueMicrotask(() => { $('export-eso').disabled = !esoSource?.blob; });
-  const option = $('windows').querySelector('option[value=results]');
-  option.disabled = !r;
-  if (r) $('windows').value = 'results';
-  else if ($('windows').value === 'results') $('windows').value = 'open';
+  for (const id of ['windows', 'doors']) {
+    const option = $(id).querySelector('option[value=results]');
+    option.disabled = !r;
+    if (r) $(id).value = 'results';
+    else if ($(id).value === 'results') $(id).value = 'open';
+  }
   $('t-in').disabled = !!r;
-  const missing = r?.missing.length ? ` (no temperatures for ${r.missing.length} zones: ${r.missing.slice(0, 3).join(', ')}${r.missing.length > 3 ? '…' : ''})` : '';
-  $('results-status').textContent = r ? `Zone temperatures from ${name}${missing}` : '';
+  runStatus(r?.missing.length ? `no temperatures for ${r.missing.length} zones: ${r.missing.slice(0, 3).join(', ')}${r.missing.length > 3 ? '…' : ''}` : '');
   applyHour();
 }
 async function loadResults(name, stream, size, blobOf = null) {
@@ -2013,6 +2165,7 @@ async function loadText(name, read) {
   $('export').disabled = false;
   $('export-idf').disabled = false;
   render(model);
+  ribbon('env'); // (a model read: Time and Weather open, to pick the hour)
   if (readNote) popMessage(readNote);
 }
 
@@ -2024,7 +2177,8 @@ Promise.all([fetch('/examples/').then((r) => (r.ok ? r.json() : [])).catch(() =>
   for (const e of data?.examples || []) { const x = list.find((y) => y.label === e.label); if (!x) list.push({ id: e.id, label: e.label, file: e.file, url: e.url, weather: e.weather }); else x.weather ??= e.weather; }
   if (!list.length) return;
   $('examples').hidden = false;
-  $('examples').innerHTML = list.map((e, i) => `<button class="minibtn" data-i="${i}" title="${esc(e.file)}">${esc(e.label)}</button>`).join(' ');
+  $('examples').style.display = 'contents'; // (its buttons in the File tab's drop-down, as its own items)
+  $('examples').innerHTML = list.map((e, i) => `<button type="button" class="ddbtn" data-i="${i}" title="${esc(e.file)}">${esc(e.label)}</button>`).join('');
   $('land-examples').insertAdjacentHTML('afterbegin', list.map((e, i) => `<button type="button" class="ddbtn" data-land="${i}" title="${esc(e.file)}">${esc(e.label)}</button>`).join(''));
   $('examples').addEventListener('click', (ev) => {
     const e = list[ev.target.dataset?.i];
@@ -2093,7 +2247,7 @@ function showInfoNow(found) {
   // a window of a massing: the Zones window turns to its zone and face
   const at = massing && found?.kind === 'window' && massingWindow(massing, found.item.name);
   if (at && !$('massing').hidden) massingUI.show(at.zone, at.face);
-  else if (found?.kind === 'zone' && !$('massing').hidden) massingUI.showName(found.item.name);
+  else if (found?.kind === 'zone' && !$('massing').hidden) { const first = principalOf(selection)[0]; massingUI.showName(selection.size > 1 && model?.zones[first] ? first : found.item.name); }
   if (found && levelEdits.selected !== null) levelEdits.select(null);
   // a massing's zone or surface: its handles
   const mt = massing && massingTarget(found);
@@ -2201,20 +2355,23 @@ function multiZonePop(box, zones, key, kind = 'zone') {
     + `<div class="popbody multi"${popMin ? ' hidden' : ''}>${rows.map((r) => (r.startsWith('<div') ? r : `<div>${r}</div>`)).join('')}</div>`;
   box.hidden = false;
   occScheduleMount(box);
-  // each field's twin in every other zone's pop-up (made, not shown): its figure, and its attributes
-  // (a zone's own index or name) for giving it there
-  const mine = multiKeys(box.querySelector('.popbody'));
-  multiTwins = new Map();
+  multiTwins = multiMark(box.querySelector('.popbody'), zones, (z) => { const f = view.find(z); return f ? popContent(kind, f.item).rows.join('') : null; });
+  if (key !== popKey) { popKey = key; popPinned = false; placePop(); }
+}
+// each field's twin in every other zone's settings (made, not shown: rowsOf(zone)): its figure, and its
+// attributes (a zone's own index or name) for giving it there; a field that differs reads "varies"
+function multiMark(root, zones, rowsOf) {
+  const mine = multiKeys(root), twins = new Map();
   for (const z of zones.slice(1, 60)) {
-    const f = view.find(z);
-    if (!f) continue;
+    const html = rowsOf(z);
+    if (html == null) continue;
     const d = document.createElement('div');
-    d.innerHTML = popContent(kind, f.item).rows.join('');
-    multiTwins.set(z, multiKeys(d));
+    d.innerHTML = html;
+    twins.set(z, multiKeys(d));
   }
   for (const [k, el] of mine) {
     el.dataset.mk = k;
-    const differs = [...multiTwins.values()].some((m) => m.has(k) && multiValue(m.get(k)) !== multiValue(el));
+    const differs = [...twins.values()].some((m) => m.has(k) && multiValue(m.get(k)) !== multiValue(el));
     if (!differs) continue;
     el.classList.add('varies');
     if (el.type === 'checkbox') el.indeterminate = true;
@@ -2222,19 +2379,19 @@ function multiZonePop(box, zones, key, kind = 'zone') {
     else if (el.classList.contains('tplq')) { el.placeholder = 'varies'; el.classList.remove('tplcur'); }
     else { el.dataset.first = el.value; el.value = ''; el.placeholder = 'varies'; }
   }
-  if (key !== popKey) { popKey = key; popPinned = false; placePop(); }
+  return twins;
 }
 // a field given to every zone selected: as edited in each zone's own pop-up (its twin's attributes), one
 // undo step for all (a template picked goes to all of them at once already: once)
-function multiApply(t) {
-  const zones = multiNames, kind = multiKind, mk = t.dataset.mk, start = undoStack.length;
+function multiApply(t, zones = multiNames, kind = multiKind, twins = multiTwins) {
+  const mk = t.dataset.mk, start = undoStack.length;
   const once = !!(t.dataset.ztpl || t.dataset.ztplRename);
   const data = (el) => [...el.attributes].filter((a) => a.name.startsWith('data-')).map((a) => [a.name, a.value]);
   const own = data(t);
   multiApplying = true;
   try {
     for (const z of once ? [zones[0]] : zones) {
-      const twin = z === zones[0] ? null : multiTwins?.get(z)?.get(mk);
+      const twin = z === zones[0] ? null : twins?.get(z)?.get(mk);
       if (twin) for (const [n, v] of data(twin)) if (n !== 'data-mk' && n !== 'data-first') t.setAttribute(n, v);
       zoneOverride = kind === 'zone' ? z : null;
       if (t.type === 'range') t.dispatchEvent(new Event('input', { bubbles: true })); // (a slider acts as it moves)
@@ -2735,7 +2892,7 @@ function assemblyEditor(base, { outside = 'Exterior', inside = 'Interior', along
   const ep = model.epjson, c = constructionProperties(ep, base);
   if (!c) return [];
   const rows = [`<div class="popdraw" data-c="${esc(base)}">${assemblyDrawing(base, { outside, inside, along })}</div>`,
-    `R ${fmt(c.R, 2)} m²·K/W | U ${c.R === null ? '–' : fmt(1 / (c.R + film), 3)} W/m²·K | ${fmt((c.thickness || 0) * 1000, 0)} mm | <span title="Surfaces and windows with this assembly (both sides of shared ones count)">${users} surface${users === 1 ? '' : 's'}</span>`];
+    `RSI ${fmt(c.R, 2)} m²·K/W | U ${c.R === null ? '–' : fmt(1 / (c.R + film), 3)} W/m²·K | ${fmt((c.thickness || 0) * 1000, 0)} mm | <span title="Surfaces and windows with this assembly (both sides of shared ones count)">${users} surface${users === 1 ? '' : 's'}</span>`];
   if (copy) rows.push(`<button class="pbtn more" data-act="layers" aria-expanded="${open}">${open ? 'Layers ▴' : 'Layers ▸'}</button>`);
   if (!open) return rows;
   const mats = materialNames(), layers = layersOf(ep.Construction[base]);
@@ -3019,6 +3176,10 @@ function airLines(kind, item) {
     }
   }
   if (l.door) lines.push(openTypeRow(l), `Opening <input type="range" data-act="amount" data-name="${esc(l.name)}" min="0" max="100" step="1" value="${Math.round(100 * (airflow.conditions.open[l.name] > 0 ? doorAmountOf(l.name) : 0))}" title="How far the door opens, as a share of its maximum opening factor (100% = ${fmt(maxFactorOf(l), 2)}, the leaf at ${DOOR_MAX_ANGLE}°)"> <output data-for="${esc(l.name)}">${esc(amountText(l))}</output>`);
+  if (l.door && l.type !== 'crack') {
+    const k = wkAt(l.name);
+    lines.push(`<button type="button" class="pbtn" data-act="wkf" data-name="${esc(l.name)}" title="Kept at its opening now as a keyframe at this date and hour, in the calendar's Doors layer (the windows and doors selected, if several): it holds that opening until its next keyframe">◆ ${k && k.k.h === nowH() ? 'Keyframed' : 'Keyframe'}</button>${k ? ` <span class="muted">${k.k.h === nowH() ? '' : `as keyframed ${esc(kfWhen(k.k.h))}: `}${Math.round(k.amount * 100)}%</span>` : ''}`);
+  }
   if (l.control === 'zone' || l.door) {
     const open = airflow.conditions.open[l.name] > 0, what = l.door ? 'door' : 'window';
     if (l.door && !open) lines.push(`Closed: leaks like a 1 cm gap under it`);
@@ -3203,7 +3364,7 @@ function planeKeys(q, fillWho, partWho) {
 const viewKeys = (q) => (q && !q.dataOff && slices.visible ? planeKeys(q, 'Air', 'Particles').join('') : '');
 // a category's figures, shown beside its name on its legend
 function categoryNote(mode, c) {
-  if (mode === 'assembly') { const k = model.constructions[c]; return k ? (k.glazing ? `${k.layers.length} layer${k.layers.length > 1 ? 's' : ''}, glazing` : `R ${fmt(k.R, 2)} m²K/W | ${fmt((k.C || 0) / 1000, 0)} kJ/m²K stored`) : ''; }
+  if (mode === 'assembly') { const k = model.constructions[c]; return k ? (k.glazing ? `${k.layers.length} layer${k.layers.length > 1 ? 's' : ''}, glazing` : `RSI ${fmt(k.R, 2)} m²K/W | ${fmt((k.C || 0) / 1000, 0)} kJ/m²K stored`) : ''; }
   if (mode === 'material') return `${fmt((view.materialCapacity().get(c) || 0) / 1000, 0)} kJ/m³K`;
   return '';
 }
@@ -4019,7 +4180,15 @@ $('room-quality').addEventListener('change', (e) => setQuality(e.target.value));
 $('air-step').addEventListener('change', () => { gridPace = null; if (play) play.regime = null; else worker?.postMessage({ type: 'live', mode: 'free', cap: quality().cap, rate: heldRate() }); playControls(); });
 // Turbulence: the worker switches at once, and the air settles again under it
 const turbulenceOn = () => $('turbulence').value === 'chen';
-$('surface-heat').addEventListener('change', () => solveAir());
+// A list's recommended choice: "(recommended)" after it while the list is open, not in the closed box.
+for (const sel of document.querySelectorAll('select')) {
+  const rec = sel.querySelector('option[data-rec]');
+  if (!rec) continue;
+  const plain = rec.textContent, show = (on) => { rec.textContent = on ? `${plain} (recommended)` : plain; };
+  sel.addEventListener('pointerdown', () => show(true));
+  sel.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') show(true); });
+  for (const ev of ['change', 'blur']) sel.addEventListener(ev, () => show(false));
+}
 $('run-systemless')?.addEventListener('change', () => { if (!model) return; net = buildNetwork(model, { systemLess: systemLessOn() }); startGrid(model); solveAir(); updateRun(); });
 $('turbulence').addEventListener('change', () => { gridPace = null; worker?.postMessage({ type: 'turbulence', on: turbulenceOn() }); if (play) play.regime = null; airCorner(); });
 // The held time's speed while its air settles: as fast as the computer can (null), or real time (1);
@@ -4175,27 +4344,34 @@ const wkZoneOf = (n) => net?.links.find((l) => l.name === n)?.from ?? null;
 function wkAt(name, h = nowH()) { const z = wkZoneOf(name); return z ? winKeyAt(occ, z, name, h) : null; }
 // the windows (not doors) a keyframe can hold, of those named
 const wkLinks = (names) => (net?.links || []).filter((l) => !l.door && l.control === 'zone' && l.type !== 'crack' && (!names || names.includes(l.name)));
-// a window's opening now, a share of fully open
+// the doors a keyframe can hold (their own layer), of those named
+const dkLinks = (names) => (net?.links || []).filter((l) => l.door && l.type !== 'crack' && (!names || names.includes(l.name)));
+// a window's (or door's) opening now, a share of fully open
 const wkNow = (l) => { const mx = maxFactorOf(l), f = airflow?.conditions?.open?.[l.name] ?? 0; return mx > 0 ? Math.min(1, f / mx) : 0; };
-// Windows keyframed at the hour shown to their openings now: one undo step. Returns how many.
-function wkKey(names, what = '') {
-  const H = nowH(), ls = wkLinks(names);
-  if (!ls.length) { popMessage('No windows to keyframe here.', true); return 0; }
+// Windows (which: 'win'), doors ('door') or both ('both') keyframed at the hour shown to their openings
+// now, the doors in keyframes of their own: one undo step. Returns how many.
+function wkKey(names, what = '', which = 'win') {
+  const H = nowH(), ls = [...(which !== 'door' ? wkLinks(names) : []), ...(which !== 'win' ? dkLinks(names) : [])];
+  const word0 = which === 'door' ? 'doors' : which === 'both' ? 'windows or doors' : 'windows';
+  if (!ls.length) { popMessage(`No ${word0} to keyframe here.`, true); return 0; }
   const by = {};
-  for (const l of ls) (by[l.from] ||= {})[l.name] = +wkNow(l).toFixed(3);
-  const word = what || `${ls.length === 1 ? ls[0].name : `${ls.length} windows`}`;
-  occCommit(`${word} keyframed at ${kfWhen(H)}`, () => { for (const [z, w] of Object.entries(by)) setWinKey(occ, z, H, w); });
+  for (const l of ls) ((by[l.from] ||= [{}, {}])[l.door ? 1 : 0])[l.name] = +wkNow(l).toFixed(3);
+  const nd = ls.filter((l) => l.door).length, nw = ls.length - nd;
+  const word = what || (ls.length === 1 ? ls[0].name : [nw ? `${nw} window${nw === 1 ? '' : 's'}` : '', nd ? `${nd} door${nd === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and '));
+  occCommit(`${word} keyframed at ${kfWhen(H)}`, () => {
+    for (const [z, [w, d]] of Object.entries(by)) { if (Object.keys(w).length) setWinKey(occ, z, H, w); if (Object.keys(d).length) setWinKey(occ, z, H, d, true); }
+  });
   wkSync(H);
   popMessage(`${word} keyframed at ${kfWhen(H)}.`);
-  kcalRender(); showKeyframes();
+  kcalRender(); showKeyframes(); showInfo(current());
   return ls.length;
 }
 // the windows taken as at their keyframes at hour h
-function wkSync(h = nowH()) { wkShown = {}; for (const l of wkLinks()) { const k = wkAt(l.name, h); if (k) wkShown[l.name] = k.k.id; } }
+function wkSync(h = nowH()) { wkShown = {}; for (const l of [...wkLinks(), ...dkLinks()]) { const k = wkAt(l.name, h); if (k) wkShown[l.name] = k.k.id; } }
 // The hour moved: a window reaching another of its keyframes lets go of what was set by hand.
 function followWinKeys(h) {
   if (!wkOn()) return;
-  for (const l of wkLinks()) {
+  for (const l of [...wkLinks(), ...dkLinks()]) {
     const k = wkAt(l.name, h);
     if (!k || wkShown[l.name] === k.k.id) continue;
     wkShown[l.name] = k.k.id;
@@ -4207,10 +4383,10 @@ const wkHours = () => (wkOn() ? winKeyHours(occ, wkZoneOf) : null);
 // The Windows and doors ◆ Keyframe: every window as it is now, at this hour
 function showKeyframes() {
   $('keyframe').disabled = !model;
-  const n = wkLinks().filter((l) => { const k = wkAt(l.name); return k && k.k.h === nowH(); }).length;
+  const n = [...wkLinks(), ...dkLinks()].filter((l) => { const k = wkAt(l.name); return k && k.k.h === nowH(); }).length;
   $('keyframe').textContent = n ? '◆ Keyframed' : '◆ Keyframe';
 }
-$('keyframe').addEventListener('click', () => wkKey(null, 'Every window'));
+$('keyframe').addEventListener('click', () => wkKey(null, 'Every window and door', 'both'));
 
 let edits = 0;
 // Moves to the hour starting at h (0 to 23), as the Time slider would.
@@ -4247,6 +4423,49 @@ function ribbon(k) {
   try { localStorage.setItem('natvent-ribbon', k); } catch { /* not kept */ }
 }
 for (const b of document.querySelectorAll('.ribtabs [data-rib]')) b.addEventListener('click', () => ribbon(b.dataset.rib));
+// The tabs put in another order by sliding one along the row (it follows the pointer, the others
+// step aside as it passes their middle); the order kept.
+{
+  const bar = document.querySelector('.ribtabs'), tabs = () => [...bar.querySelectorAll('[data-rib]')];
+  try { const order = JSON.parse(localStorage.getItem('nvv.ribtabs') || 'null'); if (Array.isArray(order)) for (const k of order) { const b = bar.querySelector(`[data-rib="${k}"]`); if (b) bar.appendChild(b); } } catch { /* not kept */ }
+  let drag = null, slid = false;
+  bar.addEventListener('click', (e) => { if (slid) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+  for (const b of tabs()) {
+    b.title += ' (drag it along to put the tabs in another order)';
+    b.addEventListener('pointerdown', (e) => { if (e.button === 0) drag = { b, x0: e.clientX, left0: b.getBoundingClientRect().left, moving: false, id: e.pointerId }; });
+  }
+  addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const { b } = drag;
+    if (!drag.moving) {
+      if (Math.abs(e.clientX - drag.x0) < 5) return;
+      drag.moving = true; b.classList.add('ribdrag'); try { b.setPointerCapture(drag.id); } catch { /* (no such pointer) */ }
+    }
+    // past a neighbour's middle: it steps aside
+    const at = b.getBoundingClientRect().left - (Number(b.style.getPropertyValue('--dx')) || 0), x = drag.left0 + e.clientX - drag.x0;
+    for (const o of tabs()) {
+      if (o === b) continue;
+      const r = o.getBoundingClientRect(), mid = r.left + r.width / 2;
+      if (r.left < at && x < mid) { bar.insertBefore(b, o); break; }
+      if (r.left > at && x + b.offsetWidth > mid) { bar.insertBefore(b, o.nextSibling); }
+    }
+    const now = b.getBoundingClientRect().left - (Number(b.style.getPropertyValue('--dx')) || 0);
+    b.style.setProperty('--dx', String(x - now));
+    b.style.transform = `translateX(${x - now}px)`;
+  });
+  const drop = () => {
+    if (!drag) return;
+    const { b, moving } = drag;
+    drag = null;
+    if (!moving) return;
+    b.classList.remove('ribdrag'); b.style.transform = ''; b.style.removeProperty('--dx');
+    // (the click that ends the slide does not open the tab)
+    slid = true; setTimeout(() => { slid = false; }, 0);
+    try { localStorage.setItem('nvv.ribtabs', JSON.stringify(tabs().map((x) => x.dataset.rib))); } catch { /* not kept */ }
+  };
+  addEventListener('pointerup', drop);
+  addEventListener('pointercancel', drop);
+}
 try { const k = localStorage.getItem('natvent-ribbon'); if (k && document.querySelector(`.ribtabs [data-rib="${k}"]`)) ribbon(k); } catch { /* not kept */ }
 $('tuck').addEventListener('click', () => {
   const on = document.body.classList.toggle('bartucked');
@@ -4257,7 +4476,7 @@ $('tuck').addEventListener('click', () => {
 new ResizeObserver(() => document.documentElement.style.setProperty('--cbh', `${$('drop').offsetHeight}px`)).observe($('drop'));
 // A menu in a view's bar closes on a click anywhere outside it.
 document.addEventListener('pointerdown', (e) => {
-  for (const d of document.querySelectorAll('details.dd[open]')) if (!d.contains(e.target) && !d.classList.contains('keep')) d.open = false;
+  for (const d of document.querySelectorAll('details.dd[open], details.kflay[open]')) if (!d.contains(e.target) && !d.classList.contains('keep')) d.open = false;
 });
 
 // The model's details below the view: summary, checks, zones, surfaces and constructions.
@@ -4326,7 +4545,7 @@ function render(m) {
   queueMicrotask(() => { ensureLevelPlans(); vbar.render(); levelEdits.select(null); });
   fillDetails(m);
   winEdit.stop();
-  undoStack.length = 0; redoStack.length = 0; modelEdited = false; runBase = modelPrint(); lastRerun = 0; axisCache = null; schedCache.clear();
+  undoStack.length = 0; redoStack.length = 0; modelEdited = false; runBase = modelPrint(); lastRerun = 0; lastRun.week = lastRun.year = 0; axisCache = null; schedCache.clear();
   edits = 0;
   wkShown = {};
   $('lib-open').disabled = false;
@@ -4420,8 +4639,8 @@ let placing = null, offer3d = null, offerMesh = null;
 // to the wall's middle within 150 mm, else to 50 mm along it.
 // The Door tool's offer is the same, a door: DOOR's size standing on the wall's foot; on a massing's wall,
 // the face it is on and how far along it (massing: { zone, face, u }), tried on a copy to see it is made.
-function offerAt(wall, p) {
-  const s = model?.surfaces[wall], ext = s && wallExtent(model, wall), door = placing === 'door';
+function offerAt(wall, p, kind = placing) {
+  const s = model?.surfaces[wall], ext = s && wallExtent(model, wall), door = kind === 'door';
   if (!ext) return null;
   const mt = massing && massingTarget({ kind: 'surface', item: s });
   let w, h, sill;
@@ -4449,7 +4668,10 @@ function offerAt(wall, p) {
       }
     }
   }
-  return { kind: door ? 'door' : 'window', wall, r, ends: [P(r.s0, r.z0), P(r.s1, r.z0)], corners: [P(r.s0, r.z0), P(r.s1, r.z0), P(r.s1, r.z1), P(r.s0, r.z1)], out: f.out, problem, massing: onMassing };
+  // the window or door it would overlap, drawn with it (it may be above or below the plan's cut)
+  const cn = /would overlap (.+?) \(/.exec(problem || '')?.[1], co = cn && windowRect(model, cn);
+  const clash = co ? { name: cn, ends: [P(co.s0, co.z0), P(co.s1, co.z0)], corners: [P(co.s0, co.z0), P(co.s1, co.z0), P(co.s1, co.z1), P(co.s0, co.z1)] } : null;
+  return { kind: door ? 'door' : 'window', wall, r, ends: [P(r.s0, r.z0), P(r.s1, r.z0)], corners: [P(r.s0, r.z0), P(r.s1, r.z0), P(r.s1, r.z1), P(r.s0, r.z1)], out: f.out, problem, massing: onMassing, clash };
 }
 // Where an opening w wide may stand on a wall drawn thick (its solid in the 3D view): at the middle of
 // each of its two faces, and against each face's ends (WINDOW_EDGE clear). Positions along the wall's
@@ -4487,7 +4709,7 @@ function placeOffer(o) {
     const c = typeAsm(openTypeOf(type));
     if (o.kind === 'door') massingChange((x) => { const d = addDoor(x, zone, face, u); if (c && typeof d === 'object') d.asm = c; }, 'door added');
     else massingChange((x) => { const d = addOpening(x, zone, face, u, { w, h, sill }); if (c && typeof d === 'object') d.glazing = c; }, 'window added');
-  } else applyEdit((tx, m) => addWindow(tx, m, o.wall, o.r, o.kind === 'door' ? 'Door' : 'Window', typeAsm(openTypeOf(type))), `${o.kind} added on ${o.wall}`, { geometry: true });
+  } else applyEdit((tx, m) => addWindow(tx, m, o.wall, o.r, o.kind === 'door' ? 'Door' : 'Window', typeAsm(openTypeOf(type)) || (o.kind === 'door' ? zoneDoorAsm(tx, m, m.surfaces[o.wall]?.zone) : null)), `${o.kind} added on ${o.wall}`, { geometry: true });
   // the one placed takes the type placed
   const added = [...openingNames()].filter((n) => !before.has(n));
   for (const n of added) typeSet.set(n, type);
@@ -4505,9 +4727,19 @@ function setPlacing(kind) {
   if (occLibOpen) try { occLib.refresh(); } catch { /* the library not made yet */ }
   $('place-window').setAttribute('aria-pressed', String(kind === 'window'));
   $('place-door').setAttribute('aria-pressed', String(kind === 'door'));
+  $('openings-btn').setAttribute('aria-pressed', String(!!kind));
+  if (kind) { openLast = kind; try { localStorage.setItem('nvv.openlast', kind); } catch { /* not kept */ } }
   if (!kind) { offer3d = null; showOffer(null); }
   if (kind) { view.select(null); tools.stop?.(); cmdLine?.remember(TOOL_COMMAND[kind]); occLibReveal('openings'); }
   ws.selection?.(); // the plans' offers drawn again (gone)
+}
+// a new door's assembly where its type gives none: its zone's Doors class (its set's, brought in), or null
+function zoneDoorAsm(tx, m, zone) {
+  if (!zone) return null;
+  const pick = ZT.zoneSetNow(tx.epjson, m, zone).door ?? ZT.zoneSetOf(tx.epjson, tx.epjson[ZT.ZONE_ZSET]?.[zone]?.set)?.cls.door;
+  if (!pick) return null;
+  if (tx.epjson.Construction?.[pick]) return pick;
+  return pick === ZT.DEFAULT_DOOR ? ZT.addDefaultDoor(tx) : null;
 }
 // The offered window in 3D: its pane just out from the wall, glass (red where it does not fit).
 function showOffer(o) {
@@ -4518,6 +4750,8 @@ function showOffer(o) {
     offerMesh = new THREE.Group();
     offerMesh.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthTest: false })));
     offerMesh.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: col, depthTest: false })));
+    // the one it would overlap, outlined
+    if (o.clash) offerMesh.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(o.clash.corners.map((q) => new THREE.Vector3(q[0] - og[0] + o.out[0] * 0.05, q[1] - og[1] + o.out[1] * 0.05, q[2] - og[2]))), new THREE.LineBasicMaterial({ color: '#C0442B', depthTest: false })));
     offerMesh.renderOrder = 40;
     offerMesh.userData.noSection = true;
     view.scene.add(offerMesh);
@@ -4525,6 +4759,12 @@ function showOffer(o) {
   view.render();
 }
 $('place-window').addEventListener('click', () => setPlacing(placing === 'window' ? null : 'window'));
+$('openings-btn').addEventListener('click', () => { if (massing || model) setPlacing(placing ? null : openLast); });
+$('populate-btn').addEventListener('click', () => {
+  if (!massing && !model) return;
+  if (POP_TOOLS.includes(tools.tool)) { tools.stop(); return; }
+  setPlacing(null); tools.start(popLast);
+});
 $('place-door').addEventListener('click', () => setPlacing(placing === 'door' ? null : 'door'));
 $('draw-zone').addEventListener('click', () => { if (!model || massing) return; if (tools.tool === 'room') tools.stop(); else { setPlacing(null); tools.start('room'); } });
 view.renderer.domElement.addEventListener('pointermove', (e) => {
@@ -4702,8 +4942,8 @@ let cmdLine = null;
     { name: 'Play day', also: ['Play', 'Pause'], run: click('play') },
     { name: 'Restart air', run: click('restart-air') },
     { name: 'Run EnergyPlus', also: ['EnergyPlus', 'Simulate'], run: click('run-eplus') },
-    { name: 'New massing', run: click('new-blank') },
-    { name: 'Example massing', run: click('new-massing') },
+    { name: 'Draw from scratch', run: click('new-blank') },
+    { name: 'Basic SEEP built', run: click('new-massing') },
     { name: 'Open', also: ['Import'], run: click('file') },
     { name: 'Export', also: ['Save'], run: click('export') },
   ], {
@@ -4785,6 +5025,12 @@ document.addEventListener('click', (e) => {
 // when the pop-up was pressed, against how they are after a change or a click in it; and the same for
 // the window settings on the Modelling tab.
 let popBefore = null;
+// the windows' and doors' states (their modes, and each one's own setting) as they are now
+function windowState() {
+  return { windows: $('windows').value, doors: $('doors').value,
+    windowSet: [...windowSet], roomSet: [...roomSet], sashSet: [...sashSet].map(([k, v]) => [k, { ...v }]), amountSet: [...amountSet] };
+}
+const sameState = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const popSnap = () => ({ win: windowState(), planes: view.sections.selected ? view.sections.state() : null, viewAir: airRecord() ? { rec: airRecord(), air: structuredClone(airRecord().air) } : null });
 function setWindowState(s) {
   $('windows').value = s.windows; $('doors').value = s.doors;
@@ -4843,8 +5089,10 @@ function popMessage(text, float = false) {
   let t = document.querySelector('.notice');
   if (!t) { t = document.createElement('div'); t.className = 'notice'; document.body.appendChild(t); }
   t.textContent = text;
-  const r = $('viewer').getBoundingClientRect();
-  Object.assign(t.style, { left: `${r.left + r.width / 2}px`, top: `${r.top + 12}px` });
+  // over the view shown (the 3D view, else the plan or section open: the 3D view hidden has no size)
+  let r = $('viewer').getBoundingClientRect();
+  if (!r.width) r = [...document.querySelectorAll('.view')].map((v) => v.getBoundingClientRect()).find((x) => x.width > 0) || { left: 0, top: 0, width: innerWidth };
+  Object.assign(t.style, { left: `${r.left + r.width / 2}px`, top: `${Math.max(8, r.top + 12)}px` });
   t.hidden = false;
   clearTimeout(popMessage.timer);
   popMessage.timer = setTimeout(() => { t.hidden = true; }, 5000);
@@ -5096,7 +5344,7 @@ function onChange(e) {
     else refreshPanels();
   } else if (act === 'mat-name') {
     const m = t.closest('[data-m]').dataset.m;
-    if (t.value.trim() && t.value.trim() !== m) applyEdit((tx) => rename(tx, 'material', m, t.value), `material ${m} renamed`);
+    if (t.value.trim() && t.value.trim() !== m) { if (occLib.focus?.cat === 'mat' && occLib.focus.id === m) occLib.focus = { cat: 'mat', id: t.value.trim() }; applyEdit((tx) => rename(tx, 'material', m, t.value), `material ${m} renamed`); }
   } else if (act === 'asm-name' && base) {
     if (t.value.trim() && t.value.trim() !== base) { applyEdit((tx) => rename(tx, 'construction', base, t.value), `assembly ${base} renamed`); }
   }
@@ -5158,7 +5406,7 @@ function onClick(e) {
   else if (act === 'wall-del') { const f = current(); if (f?.kind === 'wall') { const b = wallBetween(f); view.select(null); if (b?.zones.length > 1) deleteWallAsk(b); else massingChange((x) => deleteWall(x, f.item.id), 'wall deleted'); } }
   else if (act === 'layer-del' && base) applyEdit((tx) => removeLayer(tx, base, i), `layer of ${base}`);
   else if (act === 'layer-dup' && base) applyEdit((tx) => addLayer(tx, base, i + 1, layersOf(tx.epjson.Construction[base])[i]), `layer of ${base}`);
-  else if (act === 'layer-mats') { $('library').hidden = false; renderLibrary(); }
+  else if (act === 'layer-mats') { occLibReveal('materials'); occLibShow(); }
   else if (act === 'layer-add' && base) applyEdit((tx) => { const l = layersOf(tx.epjson.Construction[base]); addLayer(tx, base, l.length, l[l.length - 1]); }, `layer of ${base}`);
   else if (act === 'copy' && s && base) {
     const box = b.closest('.poprow').querySelector('[data-act=copy-name]'), name = (box.value || box.placeholder).trim();
@@ -5174,8 +5422,12 @@ function onClick(e) {
   } else if (act === 'mat-dup') {
     let made = null;
     applyEdit((tx) => { made = copyMaterial(tx, b.dataset.v, `${b.dataset.v} copy`); }, `material ${b.dataset.v} duplicated`);
-    if (made) requestAnimationFrame(() => $('library').querySelector(`[data-m="${CSS.escape(made)}"] input`)?.focus());
-  } else if (act === 'mat-new') applyEdit((tx) => newMaterial(tx, $('lib-kind').value, 'New material'), 'new material');
+    if (made) { editMaterial(made); $('objlib').querySelector(`.olmatrow[data-m="${CSS.escape(made)}"] input[data-act="mat-name"]`)?.select(); }
+  } else if (act === 'mat-new') {
+    let made = null;
+    applyEdit((tx) => { made = newMaterial(tx, $('lib-kind').value, 'New material'); }, 'new material');
+    if (made) { editMaterial(made); $('objlib').querySelector(`.olmatrow[data-m="${CSS.escape(made)}"] input[data-act="mat-name"]`)?.select(); }
+  }
   else if (act === 'mat-del') applyEdit((tx) => removeMaterial(tx, b.dataset.v), `material ${b.dataset.v} removed`);
 }
 $('massing').addEventListener('change', onChange);
@@ -5194,7 +5446,7 @@ const TPL_LISTS = {
     ...CS_ASSEMBLIES.map(([n, type, set, layers]) => ({ v: `a|${n}`, name: n, note: `${ASM_TYPES[type] || type} | RSI ${fmt(csRsi(layers), 2)}`, group: CS_SETS[set][0], set })),
     ...CS_GLAZING.map(([n, set, u]) => ({ v: `g|${n}`, name: n, note: `Glazing | U ${fmt(u, 2)}`, group: CS_SETS[set][0], set })),
   ].sort((a, b) => a.set - b.set),
-  'mat-tpl': () => Object.entries(CS_MATERIALS).map(([n, r]) => ({ v: n, name: n, note: '', group: r[0] }))
+  'mat-tpl': () => Object.entries(CS_MATERIALS).map(([n, r]) => ({ v: n, name: n, note: `k ${r[2]} | ρ ${r[3]} | c ${r[4]}`, group: r[0] }))
     .sort((a, b) => (a.group === 'DOE reference buildings') - (b.group === 'DOE reference buildings') || a.group.localeCompare(b.group) || a.name.localeCompare(b.name)),
 };
 // a template assembly's RSI (m²·K/W, its layers only, no air films): each layer's thickness over its
@@ -5215,7 +5467,8 @@ function tplSearch(act, title, { placeholder = 'From the library…', data = '',
 function tplFilter(box) {
   const input = box.querySelector('.tplq'), list = box.querySelector('.tpllist');
   const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const found = (box._items || tplItems(box.dataset.tpl)).filter((x) => { const h = `${x.name} ${x.group} ${x.note}${/glazing/i.test(x.note) ? ' window' : ''}`.toLowerCase(); return words.every((w) => h.includes(w)); });
+  const mats = box.dataset.tpl === 'mat-tpl', figs = (note) => Object.fromEntries(note.split(' | ').map((x) => x.split(' ')));
+  const found = (box._items || tplItems(box.dataset.tpl)).filter((x) => { if (mats) return matMatch(input.value, `${x.name} ${x.group}`, figs(x.note)); const h = `${x.name} ${x.group} ${x.note}${/glazing/i.test(x.note) ? ' window' : ''}`.toLowerCase(); return words.every((w) => h.includes(w)); });
   const shown = found.slice(0, 300);
   let g = null, html = '';
   const lit = words.length ? 0 : Math.max(0, shown.findIndex((x) => x.on)); // nothing typed: the one it has
@@ -5267,7 +5520,39 @@ document.addEventListener('mousedown', (e) => {
 document.addEventListener('focusout', (e) => { const b = e.target.closest?.('.tplpick.selpick'); if (b) setTimeout(() => b.remove(), 0); });
 document.addEventListener('scroll', (e) => { const b = document.querySelector('.tplpick.selpick'); if (b && !b.contains(e.target)) b.remove(); }, true);
 document.addEventListener('focusin', (e) => { if (e.target.matches?.('.tplq')) tplFilter(e.target.closest('.tplpick')); });
-document.addEventListener('input', (e) => { if (e.target.matches?.('.tplq')) tplFilter(e.target.closest('.tplpick')); });
+document.addEventListener('input', (e) => { if (e.target.matches?.('.tplq')) { tplFilter(e.target.closest('.tplpick')); matRowsFilter(e.target); } });
+// The materials' search (at the foot of the Materials tab) narrows the model's own materials too: by any
+// words of a name or any figure (k, ρ, c...), as the library's below it.
+function matRowsFilter(input) {
+  if (input.closest('.tplpick')?.dataset.tpl !== 'mat-tpl') return;
+  const q = input.value;
+  for (const box of document.querySelectorAll('.objlib .olmats')) {
+    // (the list keeps its height while narrowed, so the search below it stays where it is)
+    if (q.trim() && !box.style.minHeight) box.style.minHeight = `${box.offsetHeight}px`;
+    if (!q.trim()) box.style.minHeight = '';
+    const words = [...box.querySelectorAll('.olmathd [data-ol-matsort]')].slice(1).map((x) => x.textContent.replace(/[▾▴]/g, '').trim());
+    for (const row of box.querySelectorAll('.olmatrow[data-m]')) {
+      const ins = [...row.querySelectorAll('input')], props = Object.fromEntries(ins.slice(1).map((x, n) => [words[n], x.value]));
+      row.hidden = !matMatch(q, ins[0].value, props);
+    }
+  }
+}
+// A materials search: any words of the name (or the figures), and a property's letter followed by a
+// figure (k 0.89, ρ 800: p or rho for ρ, c 1000) matches that property's figure.
+const MAT_KEYS = { k: 'k', p: 'ρ', rho: 'ρ', 'ρ': 'ρ', c: 'c', d: 'ρ' };
+function matMatch(q, name, props) {
+  const t = q.trim().toLowerCase().split(/\s+/).filter(Boolean), hay = `${name} ${Object.values(props).join(' ')}`.toLowerCase();
+  const num = (x) => /^[\d.,]+$/.test(x || '');
+  for (let i = 0; i < t.length; i++) {
+    const key = MAT_KEYS[t[i]];
+    if (key && num(t[i + 1])) {
+      const v = props[key] ?? props[Object.keys(props).find((n) => n.toLowerCase() === key)];
+      if (v === undefined || !String(v).includes(t[i + 1].replace(',', '.'))) return false;
+      i++;
+    } else if (!hay.includes(t[i])) return false;
+  }
+  return true;
+}
 document.addEventListener('focusout', (e) => { if (e.target.matches?.('.tplq')) { const l = e.target.closest('.tplpick').querySelector('.tpllist'); setTimeout(() => { l.hidden = true; }, 0); } });
 document.addEventListener('pointerdown', (e) => { const o = e.target.closest?.('.tplopt'); if (o) { e.preventDefault(); tplChoose(o); } else if (e.target.closest?.('.tpllist')) e.preventDefault(); });
 document.addEventListener('keydown', (e) => {
@@ -5303,8 +5588,8 @@ function templatePicked(act, v, box) {
 // Each one's section: its type (edit.js assemblyTypeOf: its own, else the surfaces using it most, else
 // its name), or glazing; its tile drawn in section (a wall's outside at the left, a roof's on top, a
 // floor's below), its R and thickness.
-const ASM_CAT = { Facade: 'asm-facade', Partition: 'asm-partition', Roof: 'asm-roof', InteriorFloor: 'asm-intfloor', ExteriorFloor: 'asm-extfloor', GroundFloor: 'asm-ground' };
-const alongOf = (cat) => (cat === 'asm-facade' || cat === 'asm-partition' ? 'wall' : cat === 'asm-roof' ? 'roof' : 'floor');
+const ASM_CAT = { Facade: 'asm-facade', Partition: 'asm-partition', Roof: 'asm-roof', InteriorFloor: 'asm-intfloor', ExteriorFloor: 'asm-extfloor', GroundFloor: 'asm-ground', Door: 'asm-door' };
+const alongOf = (cat) => (cat === 'asm-facade' || cat === 'asm-partition' || cat === 'asm-door' ? 'wall' : cat === 'asm-roof' ? 'roof' : 'floor');
 // The model's opaque assemblies as a picker's options, grouped by type (first: the one given, as a
 // surface's class would have), cur selected; extra: names to list though they are not in the model yet.
 function asmOptions(cur, first = null, extra = []) {
@@ -5319,12 +5604,13 @@ function asmItems() {
   if (asmCache?.m === model && asmCache.n === undoStack.length) return asmCache.items;
   const ep = model.epjson, count = {};
   for (const s of Object.values(model.surfaces || {})) { const n = baseConstruction(s.construction || ''), c = (count[n] ||= {}); c[s.csType] = (c[s.csType] || 0) + 1; }
+  for (const d of Object.values(model.doors || {})) { const n = baseConstruction(d.construction || ''), c = (count[n] ||= {}); c.Door = (c.Door || 0) + 1; }
   const items = [];
   for (const name of Object.keys(ep.Construction || {}).filter((n) => !n.endsWith('_FLIPPED')).sort()) {
     const c = constructionProperties(ep, name);
     if (!c) continue;
     const type = c.glazing ? null : assemblyTypeOf(ep, name, count[name]), cat = type ? ASM_CAT[type] : 'asm-glazing';
-    items.push({ id: name, cat, type, name, uses: constructionUses(ep, name), pic: asmPic(ep, name, cat), fig: c.glazing ? (c.uFactor ? `U ${fmt(c.uFactor, 2)}` : 'glazing') : `R ${fmt(c.R, 2)} | ${fmt((c.thickness || 0) * 1000, 0)} mm` });
+    items.push({ id: name, cat, type, name, uses: constructionUses(ep, name), pic: asmPic(ep, name, cat), fig: c.glazing ? (c.uFactor ? `U ${fmt(c.uFactor, 2)}` : 'glazing') : `RSI ${fmt(c.R, 2)} | ${fmt((c.thickness || 0) * 1000, 0)} mm`, rsi: c.glazing ? (c.uFactor ? 1 / c.uFactor : null) : c.R, thick: c.thickness || 0 });
   }
   asmCache = { m: model, n: undoStack.length, items };
   return items;
@@ -5476,9 +5762,39 @@ let massing = null;
 const massingUI = massingPanel($('massing'), {
   get: () => massing, model: () => model, change: massingChange,
   zoneExtra: (name) => zoneExtraRows(name),
-  onPick: (name) => { if (model?.zones[name] && selected !== name) view.select(name); },
-  onRendered: (box) => occScheduleMount(box),
+  // Shift: added to the selection (or let go), as Shift-click in a view; a plain click: that zone alone
+  onPick: (name, add) => {
+    if (!model?.zones[name]) return;
+    if (add) { view.addMode = true; showInfo(view.find(name)); return; }
+    if (selected !== name || selection.size > 1) { view.clicked = true; view.select(name); }
+  },
+  chosen: () => (model ? principalOf(selection).filter((n) => model.zones[n]) : []),
+  onRendered: (box) => { occScheduleMount(box); zsetMark(box); },
 });
+// Several zones selected, the Zones window shows the first's settings (its .zset): a field reading
+// "varies" differs between them, and a change is given to all of them as the pop-up gives it (multiApply,
+// one undo step). The schedules are each zone's own.
+let zsetZones = null, zsetTwins = null;
+function zsetMark(box) {
+  zsetZones = zsetTwins = null;
+  const set = box.querySelector('.zset'), zones = principalOf(selection).filter((n) => model?.zones[n]);
+  if (!set || zones.length < 2 || set.dataset.zoneName !== zones[0]) return;
+  zsetZones = zones;
+  zsetTwins = multiMark(set, zones, (z) => `<div class="zset" data-zone-name="${esc(z)}">${zoneExtraRows(z)}</div>`);
+}
+$('massing').addEventListener('focusin', (e) => {
+  const t = e.target;
+  if (!zsetZones || !t.closest?.('.zset') || !t.classList?.contains('varies') || t.tagName !== 'INPUT' || t.type === 'checkbox' || t.classList.contains('tplq')) return;
+  if (!t.value) { t.value = t.dataset.first ?? ''; t.select?.(); }
+});
+$('massing').addEventListener('change', (e) => {
+  const t = e.target;
+  if (!zsetZones || multiApplying || !t.closest?.('.zset') || t.closest('[data-sched-zone], .occsched, .schedbox') || t.classList.contains('tplq')) return;
+  e.stopImmediatePropagation();
+  if (t.value === '__varies') return;
+  multiApply(t, zsetZones, 'zone', zsetTwins);
+  massingUI.render();
+}, true);
 // A zone's settings in the Zones window: its space use and ventilation (as its pop-up), and its
 // assemblies by surface class (ClimateStudio's construction template), each class set for all the
 // zone's surfaces of it at once.
@@ -5543,6 +5859,7 @@ const CLASS_ICONS = {
   partition: '<rect x="2" y="3" width="18" height="10"/><path class="k" d="M11 3v10"/>',
   groundwall: '<path d="M1 5h20"/><rect x="5" y="5" width="12" height="9"/><path class="k" d="M5 5v9M17 5v9"/>',
   glazing: '<rect x="5" y="3" width="12" height="10"/><path class="k" d="M5 6v4M17 6v4"/>',
+  door: '<path d="M2 14h18"/><rect x="7" y="2" width="8" height="12"/><path class="k" d="M13 8h1"/>',
 };
 const classIcon = (k) => `<svg class="zcls" viewBox="0 0 22 16" aria-hidden="true">${CLASS_ICONS[k]}</svg>`;
 function zoneAssemblyRows(name) {
@@ -5554,16 +5871,18 @@ function zoneAssemblyRows(name) {
   const count = {};
   for (const s of Object.values(model.surfaces)) if (s.zone === name && CLASS_KEY[s.csType]) count[CLASS_KEY[s.csType]] = (count[CLASS_KEY[s.csType]] || 0) + 1;
   count.glazing = model.zones[name]?.windows.length || 0;
+  count.door = Object.values(model.doors || {}).filter((d) => d.zone === name).length;
   const names = Object.keys(ep.Construction || {});
   for (const [k, label, cls] of ZT.ZONE_CLASSES) {
     const present = k in has, cur = present ? has[k] : kept[k] ?? set[k] ?? '', glz = k === 'glazing';
-    const typical = glz ? Object.keys(TYPICAL_GLAZING).filter((n) => !names.includes(n)) : [...new Set(Object.values(ASSEMBLY_SETS).map((x) => x[k]?.[0]).filter((n) => n && !names.includes(n)))];
+    const typical = glz ? Object.keys(TYPICAL_GLAZING).filter((n) => !names.includes(n)) : k === 'door' ? (names.includes(ZT.DEFAULT_DOOR) ? [] : [ZT.DEFAULT_DOOR]) : [...new Set(Object.values(ASSEMBLY_SETS).map((x) => x[k]?.[0]).filter((n) => n && !names.includes(n)))];
     // the glazing: the model's glazings (the library's: given by a set, or dropped from the library)
     const mine = glz ? asmItems().filter((q) => q.cat === 'asm-glazing').map((q) => q.id) : null;
     const opts = (present && cur === null ? '<option selected disabled>mixed</option>' : '') + (present ? '' : `<option value=""${cur ? '' : ' selected'}>None</option>`)
       + (glz ? [...(cur && !mine.includes(cur) ? [cur] : []), ...mine].map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('') : asmOptions(cur, CLASS_TYPE[cls], cur && !names.includes(cur) ? [cur] : []))
       + (typical.length ? `<optgroup label="Typical (added when picked)">${typical.filter((n) => n !== cur).map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</optgroup>` : '');
-    const tip = `${glz ? "The zone's windows (and the other side of an inside one)" : CLASS_TIPS[cls] || label}: ${present ? `${count[k]} ${glz ? 'window' : 'surface'}${count[k] > 1 ? 's' : ''}` : `none in this zone (kept for it, and saved with the set)`}`;
+    const what = glz ? 'window' : k === 'door' ? 'door' : 'surface';
+    const tip = `${glz ? "The zone's windows (and the other side of an inside one)" : k === 'door' ? "The zone's doors (and the other side of each): a set gives its own door where its library has one (the DOE reference buildings' swinging door), else the tool's default 40 mm wood door" : CLASS_TIPS[cls] || label}: ${present ? `${count[k]} ${what}${count[k] > 1 ? 's' : ''}` : `none in this zone (kept for it, and saved with the set)`}`;
     rows.push(`<span class="popkv zclsrow${present ? '' : ' absent'}"><span class="tipped" title="${esc(tip)}">${classIcon(k)}${esc(label)}</span><select class="popsel wide" data-zclass="${k}">${opts}</select></span>`);
   }
   return rows;
@@ -5647,6 +5966,8 @@ const ws = workspace({
   planeOf: (id) => planeById(namedViews().find((v) => v.id === id)?.plane),
   setCut: (id, cut, live) => live ? (() => { const v = namedViews().find((y) => y.id === id); if (v) { v.cut = cut; viewsChanged(); } })() : viewsChange((x) => { const v = x.views.find((y) => y.id === id); if (v) v.cut = cut; }, `plan cut ${fmt(cut, 2)} m above its level`),
   planAir: { rows: planAirRows, on: planAirOn },
+  // a section's people, furniture and lights: as 3D draws them
+  occGroup: () => occView.group,
   slices,
   busy: () => !!tools.tool || !!placing,
   norths: () => view.cube.norths || null,
@@ -5758,8 +6079,10 @@ $('show-levels').addEventListener('change', () => { levelMarks.on = $('show-leve
 const vbar = viewsBar($('view-make'), {
   views: namedViews, levels: () => levelsNow(), changeViews: viewsChange, onOpen: (id) => ws.open(id),
   planes: () => view.sections.planes.filter((p) => !p.forChecks).map((p) => ({ id: p.id, kind: p.kind, name: p.name })),
-  fromPlane: (id) => { const p = planeById(id); if (p) viewFromPlane(p, planeViewName(p)); },
+  fromPlane: (id, show = true) => { const p = planeById(id); return p ? viewFromPlane(p, planeViewName(p), show) : null; },
+  relink: (vid, pid) => { const p = planeById(pid); if (p) viewsChange((x) => { const v = x.views.find((q) => q.id === vid); if (v) { v.plane = p.id; v.frame = frameRecord(p); } }, 'section view turned to another plane'); },
   onCreated: (id) => ws.swapIn(id),
+  onNewPlane: () => { if (model) view.sections.startPlacing('section', false); },
 });
 vbar.render();
 // the modelling tools' buttons on a plan view's bar: as the 3D view's
@@ -5836,7 +6159,7 @@ document.addEventListener('pointerdown', () => { if (tools.tool) queueMicrotask(
 // Wall's settings filled from the model while it is on: a massing's wall its assembly, levels, location
 // line and chaining; an imported model's (a wall cutting rooms in two, up their whole height) its
 // assembly alone
-const MASSING_ONLY = ['wall-line'].map((id) => $(id)?.closest('.barsel')).concat([$('wall-chain')?.closest('label')]).filter(Boolean);
+const MASSING_ONLY = ['wall-line'].map((id) => $(id)?.closest('.barsel')).filter(Boolean); // (Chain: both)
 function wallTab(on) {
   wallGroup.hidden = !on;
   for (const el of MASSING_ONLY) el.hidden = on !== 'massing';
@@ -5920,6 +6243,50 @@ function roofList() {
 const roofById = (id) => roofList().find((r) => r.id === id) || null;
 // An imported model's Draw wall: the rooms it runs right across on each level from its Base up to (not
 // including) its Top (the plan's storey unless set otherwise), each once
+function importedPathOpenings(curve, L) {
+  const lv = levelsNow() || [], z = lv[L]?.z;
+  if (z === undefined) return;
+  const hits = [];
+  for (const [name, s] of Object.entries(model.surfaces)) {
+    if (s.surfaceType !== 'Wall' || !s.zone || !['Surface', 'Outdoors'].includes(s.boundary)) continue;
+    const zs = s.vertices.map((p) => p[2]);
+    if (!(Math.min(...zs) <= z + 0.1 && Math.max(...zs) > z + 0.1)) continue;
+    // the wall's line in plan: its corners' extent along it
+    const ext = wallExtent(model, name), f = ext?.frame;
+    if (!f) continue;
+    const A = [f.right[0] * ext.s0 + f.out[0] * f.plane, f.right[1] * ext.s0 + f.out[1] * f.plane], B = [f.right[0] * ext.s1 + f.out[0] * f.plane, f.right[1] * ext.s1 + f.out[1] * f.plane];
+    let at = 0;
+    for (let k = 0; k + 1 < curve.length; k++) {
+      const p = curve[k], q = curve[k + 1], d = [q[0] - p[0], q[1] - p[1]], e = [B[0] - A[0], B[1] - A[1]], den = d[0] * e[1] - d[1] * e[0], len = Math.hypot(...d);
+      if (Math.abs(den) > 1e-12) {
+        const w = [A[0] - p[0], A[1] - p[1]], t = (w[0] * e[1] - w[1] * e[0]) / den, r = (w[0] * d[1] - w[1] * d[0]) / den;
+        if (t >= 0 && t <= 1 && r >= 0 && r <= 1) hits.push({ wall: name, s, along: at + t * len, p: [p[0] + d[0] * t, p[1] + d[1] * t, z] });
+      }
+      at += len;
+    }
+  }
+  hits.sort((a, b) => a.along - b.along);
+  // the two faces of a wall between rooms crossed at one place: one door
+  const one = hits.filter((h, i) => !hits.slice(0, i).some((x) => Math.abs(x.along - h.along) < 0.3 && (x.s.adjacentSurface === h.wall || h.s.adjacentSurface === x.wall)));
+  if (!one.length) { popMessage('The path crosses no wall on this level: draw it through the walls, from room to room or out.'); return; }
+  const start = undoStack.length, before = openingNames();
+  let n = 0;
+  const why = [];
+  for (const h of one) {
+    const kind = h.s.boundary === 'Surface' ? 'door' : 'window', o = offerAt(h.wall, h.p, kind);
+    if (!o || o.problem) { why.push(`${h.wall}: ${o?.problem || 'no room for it'}`); continue; }
+    try { placeOffer(o); n++; } catch (err) { why.push(`${h.wall}: ${err.message}`); }
+  }
+  groupUndo(start, 'airflow path');
+  const added = [...openingNames()].filter((x) => !before.has(x)).length;
+  popMessage(`${added ? `${n} opening${n === 1 ? '' : 's'} placed where the path crosses the walls` : 'No openings placed'}${why.length ? `; not placed: ${why.slice(0, 3).join('; ')}${why.length > 3 ? '…' : ''}` : ''}.`);
+}
+function cutCrossedAlong(pts, L) {
+  const lv = levelsNow() || [], base = Number($('wall-base').value), top = Number($('wall-top').value);
+  const from = Number.isInteger(base) && lv[base] ? base : L, to = Number.isInteger(top) && top > from ? top : from + 1, out = [], seen = new Set();
+  for (let i = from; i < to && i < lv.length; i++) for (const x of zonesCrossedAlong(model, pts, lv[i].z + 0.1)) if (!seen.has(x.zone)) { seen.add(x.zone); out.push(x); }
+  return out;
+}
 function cutCrossed(a, b, L) {
   const lv = levelsNow() || [], base = Number($('wall-base').value), top = Number($('wall-top').value);
   const from = Number.isInteger(base) && lv[base] ? base : L, to = Number.isInteger(top) && top > from ? top : from + 1, out = [], seen = new Set();
@@ -6377,19 +6744,24 @@ $('new-blank').addEventListener('click', () => newBlank(true));
 const landAir = landFluid($('landing'), null);
 setTimeout(() => { if (!model) newBlank(false); $('landing').hidden = false; landAir.start(); }, 0);
 {
-  const land = $('landing'), done = () => { land.hidden = true; landAir.stop(); }, drop = $('land-drop');
+  const land = $('landing'), drop = $('land-drop');
+  let back = false; // (opened again from the masthead: Esc returns to the model)
+  const done = () => { land.hidden = true; landAir.stop(); back = false; };
+  // SEEP in the masthead: the start page again, over the model, Esc back to it
+  document.querySelector('.masthead h1').addEventListener('click', () => { land.hidden = false; back = true; landAir.start(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && back && !land.hidden && $('land-helppop').hidden) { e.stopImmediatePropagation(); done(); } }, true);
   $('land-file').addEventListener('change', (e) => { if (e.target.files[0]) { done(); load(e.target.files[0]); } });
   for (const t of [land, drop]) t.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   land.addEventListener('dragleave', (e) => { if (!land.contains(e.relatedTarget)) drop.classList.remove('over'); });
   land.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) { done(); load(f); } });
-  $('land-new').addEventListener('click', () => { done(); newBlankNow(true); });
+  $('land-new').addEventListener('click', () => { done(); newBlank(true); }); // (asked first if the model open was changed)
   const help = importHelp($('land-helppop'));
   $('land-help').addEventListener('click', () => help.open());
   $('land-examples').addEventListener('click', (e) => {
     const b = e.target.closest('[data-land]');
     if (!b) return;
     done();
-    if (b.dataset.land === 'massing') newMassing(massing0());
+    if (b.dataset.land === 'massing') $('new-massing').click();
     else if (b.dataset.land === 'rhino') $('rhino-example').click();
     else $('examples').querySelector(`[data-i="${b.dataset.land}"]`)?.click();
   });
@@ -6417,7 +6789,7 @@ $('mass-open').addEventListener('click', () => { $('massing').hidden = !$('massi
 // The model's materials, each with the figures that define it, typed over, renamed, duplicated, added
 // or (when no assembly uses it) removed. The assemblies are in the library at the left (Assemblies).
 function renderLibrary() {
-  if (occLibOpen && occLib.tab === 'assemblies' && !$('objlib').contains(document.activeElement)) occLib.refresh();
+  if (occLibOpen && (occLib.tab === 'assemblies' || occLib.tab === 'materials') && !$('objlib').contains(document.activeElement)) occLib.refresh();
   const box = $('library');
   if (box.hidden || !model) return;
   if (box.contains(document.activeElement) && document.activeElement.matches('input, select')) return;
@@ -6450,16 +6822,21 @@ function renderLibrary() {
     + `<div class="libbody">${body}</div>`;
   box.querySelector('.libbody').scrollTop = scroll;
 }
-$('lib-open').addEventListener('click', () => { const box = $('library'); box.hidden = !box.hidden; renderLibrary(); });
-// A material opened in the Materials window: in view, its name ready to type over, lit a moment.
+// Settings ▸ Materials: the library's Materials tab (again, while it is open: folded)
+$('lib-open').addEventListener('click', () => {
+  if (!occLib.folded && occLib.tab === 'materials' && occLibOpen) { occLib.setFolded(true); occLibShow(); return; }
+  occLibReveal('materials'); occLibShow();
+});
+// A material opened in the library's Materials tab: its row in view and lit a moment, its settings below.
 function editMaterial(name) {
-  const box = $('library');
-  box.hidden = false;
-  if (box.contains(document.activeElement)) document.activeElement.blur();
-  renderLibrary();
-  const row = box.querySelector(`[data-m="${CSS.escape(name)}"]`);
+  if ($('objlib').contains(document.activeElement)) document.activeElement.blur();
+  occLibReveal('materials');
+  occLib.focus = { cat: 'mat', id: name };
+  occLibShow();
+  const row = $('objlib').querySelector(`.olmatrow[data-m="${CSS.escape(name)}"]`);
   if (!row) return;
   row.scrollIntoView({ block: 'center' });
+  row.querySelector('input')?.focus();
   row.classList.add('flash');
   setTimeout(() => row.classList.remove('flash'), 1200);
 }
@@ -6989,16 +7366,16 @@ function openGiveAsm(names, c) {
   }, what);
 }
 // A type's Glazing (window) or Assembly (door): a search box as the library's own (tplSearch), listing
-// "As each is", the model's ("In this model"), then the library's by set (lib|name: brought into the
+// "Zone's" (each as its zone gives), the model's ("In this model"), then the library's by set (lib|name: brought into the
 // model when picked; a door's, the library's walls); it shows the one the type has
 function openAsmSelect(q) {
   const now = q.asm && model?.epjson.Construction?.[q.asm] ? q.asm : null;
   const word = q.cat === 'window' ? 'glazing' : 'assembly';
-  return tplSearch(`type-${q.cat}`, `The ${word} every ${q.cat} of this type takes: type any part of a name, its set${q.cat === 'window' ? ', its U' : ''}; the model's are listed first, the library's are brought in when picked. As each is: each keeps its own`, { placeholder: now || 'As each is', data: `data-type="${esc(q.id || `new-${q.cat}`)}"` });
+  return tplSearch(`type-${q.cat}`, `The ${word} every ${q.cat} of this type takes: type any part of a name, its set${q.cat === 'window' ? ', its U' : ''}; the model's are listed first, the library's are brought in when picked. Zone's: each takes its zone's (Zone ▸ Assemblies), as it has now`, { placeholder: now || (q.cat === 'door' ? 'Zone’s door' : 'Zone’s glazing'), data: `data-type="${esc(q.id || `new-${q.cat}`)}"` });
 }
 // the list it searches (made each time: the model's change)
 function typeAsmItems(cat) {
-  const have = new Set(Object.keys(model?.epjson.Construction || {})), out = [{ v: '', name: cat === 'door' ? 'As each is (a door: its own)' : "As each is (the model's)", note: '', group: '' }];
+  const have = new Set(Object.keys(model?.epjson.Construction || {})), out = [{ v: '', name: cat === 'door' ? "Zone's door (its Doors class)" : "Zone's glazing (its Glazing class)", note: '', group: '' }];
   if (cat === 'window') {
     for (const x of asmItems().filter((y) => y.cat === 'asm-glazing')) out.push({ v: x.id, name: x.id, note: x.fig, group: 'In this model' });
     for (const [n, set, u] of CS_GLAZING) if (!have.has(n)) out.push({ v: `lib|${n}`, name: n, note: `U ${fmt(u, 2)}`, group: `Library | ${CS_SETS[set][0]}`, set });
@@ -7024,7 +7401,7 @@ function dropOnto(x, y, cat) {
   const fits = (kind, name) => {
     if (cat === 'space' || cat === 'zset') return kind === 'zone' && !!model?.zones[name];
     if (cat === 'window' || cat === 'asm-glazing') return kind === 'window' && !!model?.windows[name];
-    if (cat === 'door') return kind === 'door';
+    if (cat === 'door' || cat === 'asm-door') return kind === 'door';
     if (cat.startsWith('asm-')) return (kind === 'surface' && !!model?.surfaces[name]?.zone) || (kind === 'wall' && !!massing);
     if (!['crowd', 'furn', 'light'].includes(kind)) return false;
     const it = occFind(name), k = it && occKind(it);
@@ -7064,6 +7441,7 @@ function dropGive(t, cat, id) {
   if (cat === 'space' || cat === 'zset') { zoneTemplateGive(cat, id, name); occLibShow(); return; }
   if (cat === 'window' || cat === 'door') { openActive[cat] = id; occLib.focus = { cat, id }; openSetType([name], id); return; }
   if (cat === 'asm-glazing') { openGiveAsm([name], id); occLibShow(); return; }
+  if (cat === 'asm-door') { applyEdit((tx) => ZT.setDoorConstruction(tx, name, id), `assembly of ${name}`); occLibShow(); return; }
   if (cat.startsWith('asm-')) {
     if (kind === 'wall') { const wid = Number(String(name).slice(5)); massingChange((m) => { const w = m.walls.find((y) => y.id === wid); if (w) w.asm = id; }, `wall given ${id}`); }
     else applyEdit((tx, m) => setSurfaceConstruction(tx, m, name, id), `assembly of ${name}`);
@@ -7194,7 +7572,7 @@ const kfWhen = (h) => `${dateOf(Math.floor(h / 24) + 1).label} ${pad2(h % 24)}:0
 const kfZones = (wins = false) => [...new Set((occ.keys || []).filter((k) => wins || !k.wins).map((k) => k.zone))].filter((z) => model?.zones[z]);
 function kfHolds(zone) { const it = zoneItems(occ, zone, cfgZoneOf); return it.crowds.length + it.furniture.length + it.lights.length > 0; }
 const kfNowKey = (zone) => itemsKey(zoneItems(occ, zone, cfgZoneOf));
-const kfName = (k) => (k.wins ? `windows (${Object.entries(k.wins).map(([n, a]) => `${n} ${Math.round(a * 100)}%`).join(', ')})` : k.cfg != null ? cfgFind(k.cfg)?.name ?? '?' : 'as keyframed');
+const kfName = (k) => (k.wins ? `${k.doors ? 'doors' : 'windows'} (${Object.entries(k.wins).map(([n, a]) => `${n} ${Math.round(a * 100)}%`).join(', ')})` : k.cfg != null ? cfgFind(k.cfg)?.name ?? '?' : 'as keyframed');
 // the keyframes each zone is at now taken as shown (after an undo, or one made here: nothing to open)
 function kfSync(h = nowH()) { kfShown = {}; for (const z of kfZones()) kfShown[z] = keyAt(occ, z, h)?.id; }
 // The zones put to the keyframes they are at, hour h. inCommit: within an undo step being made (put
@@ -7241,8 +7619,9 @@ const kfKeyedNow = (zone, H = nowH()) => { const k = keyAt(occ, zone, H), it = k
 // Zones keyframed at the hour shown to what they hold: one undo step
 function kfKeyZones(zones, what = '') {
   const H = nowH();
-  if (kfLay.win) { const wins = wkLinks().filter((l) => zones.includes(l.from)).map((l) => l.name); if (wins.length) wkKey(wins, `${zones.length === 1 ? zones[0] : `${zones.length} zones`}' windows`); }
-  if (!kfLay.obj) { if (!kfLay.win) popMessage('Tick Objects or Windows under Keyframe first.', true); return; }
+  const which = kfLay.win && kfLay.door ? 'both' : kfLay.win ? 'win' : kfLay.door ? 'door' : null;
+  if (which) { const ns = [...(which !== 'door' ? wkLinks() : []), ...(which !== 'win' ? dkLinks() : [])].filter((l) => zones.includes(l.from)).map((l) => l.name); if (ns.length) wkKey(ns, `${zones.length === 1 ? zones[0] : `${zones.length} zones`}' ${which === 'both' ? 'windows and doors' : which === 'door' ? 'doors' : 'windows'}`, which); }
+  if (!kfLay.obj) { if (!which) popMessage('Tick Objects, Windows or Doors under Keyframe first.', true); return; }
   zones = zones.filter((z) => !kfKeyedNow(z, H));
   if (!zones.length) { popMessage(what ? `${what} already keyframed at ${kfWhen(H)} to what ${what === 'Every zone in this view' ? 'each holds' : 'they hold'}.` : 'Nothing to keyframe here.'); return; }
   occCommit(`${zones.length === 1 ? zones[0] : `${zones.length} zones`} keyframed at ${kfWhen(H)}`, () => { for (const z of zones) kfSetZone(z, H); });
@@ -7262,10 +7641,10 @@ function kfMake(id) {
 }
 // the zones in the view to keyframe: those holding anything, or keyframed before, not keyframed here to what they hold
 const kfKeyable = (H = nowH()) => cfgViewZones().filter((z) => (kfHolds(z) || keysOf(occ, z).length) && !kfKeyedNow(z, H));
-const kfAll = () => kfKeyZones(kfLay.win ? cfgViewZones() : kfKeyable(), 'Every zone in this view');
+const kfAll = () => kfKeyZones(kfLay.win || kfLay.door ? cfgViewZones() : kfKeyable(), 'Every zone in this view');
 // the windows selected (the calendar's Keyframe keeps those alone)
-const kfSelWindows = () => [...(selection.size ? selection : selected ? [selected] : [])].filter((n) => !isDoor(n) && model?.windows[n]);
-const kfSelected = () => { const w = kfSelWindows(); if (w.length) { wkKey(w); return; } kfKeyZones(cfgFocusZones().filter((z) => model?.zones[z]), 'The zones selected are'); };
+const kfSelWindows = () => [...(selection.size ? selection : selected ? [selected] : [])].filter((n) => isDoor(n) || model?.windows[n]);
+const kfSelected = () => { const w = kfSelWindows(); if (w.length) { wkKey(w, '', 'both'); return; } kfKeyZones(cfgFocusZones().filter((z) => model?.zones[z]), 'The zones selected are'); };
 // to hour h of the year (its day and hour, as the sliders would)
 function kfGo(h) {
   if (play) setPlaying(false);
@@ -7276,8 +7655,8 @@ function kfGo(h) {
   $('hour').dispatchEvent(new Event('input', { bubbles: true }));
 }
 // the zones whose keyframes show (in the calendar, and for the jumps): those selected, else every one keyframed
-const kfShownZones = () => { const f = cfgFocusZones(); return f.length ? f : kfZones(kcalOpt.windows); };
-const kfShownKeys = () => { const zs = kfShownZones(); return (occ.keys || []).filter((k) => zs.includes(k.zone) && (!k.wins || kcalOpt.windows)); };
+const kfShownZones = () => { const f = cfgFocusZones(); return f.length ? f : kfZones(kcalOpt.windows || kcalOpt.doors); };
+const kfShownKeys = () => { const zs = kfShownZones(); return (occ.keys || []).filter((k) => zs.includes(k.zone) && (!k.wins || (k.doors ? kcalOpt.doors : kcalOpt.windows))); };
 function kfJump(dir) {
   const hs = [...new Set(kfShownKeys().map((k) => k.h))].sort((a, b) => a - b);
   if (!hs.length) return;
@@ -7310,9 +7689,9 @@ function occLightsOf(zone, fits) {
 const kfPlaces = () => Object.fromEntries(kfZones().map((z) => [z, kfSpans(z).map((s) => ({ from: s.from, to: s.to, places: occMeasure(z, s.items).places }))]));
 // ----- beside the keyframes in the calendar: the occupancy schedules' events and the people expected
 // against the places (each a toggle in its header) -----
-const kcalOpt = { events: localStorage.getItem('nvv.kcal.events') !== '0', people: localStorage.getItem('nvv.kcal.people') === '1', windows: localStorage.getItem('nvv.kcal.windows') !== '0' };
+const kcalOpt = { events: localStorage.getItem('nvv.kcal.events') !== '0', people: localStorage.getItem('nvv.kcal.people') === '1', windows: localStorage.getItem('nvv.kcal.windows') !== '0', doors: localStorage.getItem('nvv.kcal.doors') !== '0' };
 // what ◆ Keyframe keeps: the zones' objects (their people, furniture and lights) and their windows
-const kfLay = { obj: localStorage.getItem('nvv.kcal.keyobj') !== '0', win: localStorage.getItem('nvv.kcal.keywin') === '1' };
+const kfLay = { obj: localStorage.getItem('nvv.kcal.keyobj') !== '0', win: localStorage.getItem('nvv.kcal.keywin') === '1', door: localStorage.getItem('nvv.kcal.keydoor') === '1' };
 // the zones they are shown for: those selected, else every zone
 const kcalZones = () => { const f = cfgFocusZones().filter((z) => model?.zones[z]); return f.length ? f : Object.keys(model?.zones || {}); };
 // an event's runs of days now (schedrules.js), or null when it is gone
@@ -7359,7 +7738,7 @@ function kcalRatio(zones) {
 const kcalWorse = (w, r) => (r == null ? w : w == null ? r : r > 1 ? (w <= 1 || r > w ? r : w) : w < 1 && r < w ? r : w);
 // half the places filled: the gradient's cool end; twice as many people as places: its warm end
 const kcalRatioCol = (r) => `#${rampAt('coolwarm', Math.max(0, Math.min(1, 0.5 + Math.log2(r) / 2))).getHexString()}`;
-// ----- the calendar (Environment, beside the date): week, month and year -----
+// ----- the calendar (Time and Weather, beside the date): week, month and year -----
 // The zones shown keyframed at the same hour are one mark: moved, copied (Alt) and deleted together; a
 // zone's alone, with it selected. Marks picked: click (Shift adds, Ctrl takes out), or a box dragged
 // over them (Shift adds, Ctrl takes out). kcal.sel: the hours picked.
@@ -7395,8 +7774,8 @@ function kcalRender() {
   const mark = (hs, x, y, r = 4.5) => {
     kcal.marks.push({ hs, x, y });
     const tip = hs.map((h) => `${kfWhen(h)}: ${byH.get(h).map((k) => `${k.zone} ${kfName(k)}${k.tie ? ` (${k.tie.end ? 'after' : 'for'} an event: follows its dates)` : ''}`).join(', ')}`).join('\n');
-    const sel = hs.some((h) => kcal.sel.has(h)), win = hs.every((h) => byH.get(h).every((k) => k.wins));
-    return `<g class="kmark${sel ? ' sel' : ''}${win ? ' kwin' : ''}" data-hs="${hs.join(',')}"><path class="kdia" d="M${x} ${y - r}L${x + r} ${y}L${x} ${y + r}L${x - r} ${y}Z"/><rect x="${x - r - 3}" y="${y - r - 9}" width="${2 * r + 14}" height="${2 * r + 12}" fill="transparent"/><title>${esc(`${tip}\nDrag to move (Alt: copy); double-click to go there`)}</title></g>`;
+    const sel = hs.some((h) => kcal.sel.has(h)), win = hs.every((h) => byH.get(h).every((k) => k.wins)), door = win && hs.every((h) => byH.get(h).every((k) => k.doors));
+    return `<g class="kmark${sel ? ' sel' : ''}${door ? ' kdoor' : win ? ' kwin' : ''}" data-hs="${hs.join(',')}"><path class="kdia" d="M${x} ${y - r}L${x + r} ${y}L${x} ${y + r}L${x - r} ${y}Z"/><rect x="${x - r - 3}" y="${y - r - 9}" width="${2 * r + 14}" height="${2 * r + 12}" fill="transparent"/><title>${esc(`${tip}\nDrag to move (Alt: copy); double-click to go there`)}</title></g>`;
   };
   let g = '', W = 0, Ht = 0, title = '';
   if (kcal.mode === 'week') {
@@ -7466,7 +7845,7 @@ function kcalRender() {
   const nowZs = [...new Set(keys.filter((k) => (kcal.mode === 'week' ? k.h === H : Math.floor(k.h / 24) + 1 === nowD)).map((k) => k.zone))];
   const legend = nowZs.length ? `<span title="${esc(`Keyframed ${kcal.mode === 'week' ? `at ${kfWhen(H)}` : `on ${dateOf(nowD).label}`}`)}">${nowZs.map(esc).join(', ')}</span>` : '';
   box.innerHTML = `<div class="kchead"><span class="segs">${mode('week', 'Week', 'Each day a column, the hours down it')}${mode('month', 'Month', 'The month\'s days, their keyframes in each')}${mode('year', 'Year', 'Every day of the year, by month')}</span>`
-    + `<span class="segs ktog"><button type="button" class="seg" data-kc="tog" data-t="events" aria-pressed="${kcalOpt.events}" title="The events of the zones' occupancy schedules (the zones selected, else every zone), as bars over their days. Click one to keyframe the zones over it: its layout from its first day, and back at its end">Events</button><button type="button" class="seg" data-kc="tog" data-t="people" aria-pressed="${kcalOpt.people}" title="The people expected (schedule × Typical, to Max) against the places drawn then, the zones' worst: warm where more people are expected than there are places, cool where places are spare (hours with nobody expected left blank)">People</button><button type="button" class="seg" data-kc="tog" data-t="windows" aria-pressed="${kcalOpt.windows}" title="The windows' keyframes (of the zones selected, else of every zone): each window's opening from that hour until its next. Marks of windows alone are blue">Windows</button></span>`
+    + `<span class="segs ktog"><button type="button" class="seg" data-kc="tog" data-t="events" aria-pressed="${kcalOpt.events}" title="The events of the zones' occupancy schedules (the zones selected, else every zone), as bars over their days. Click one to keyframe the zones over it: its layout from its first day, and back at its end">Events</button><button type="button" class="seg" data-kc="tog" data-t="people" aria-pressed="${kcalOpt.people}" title="The people expected (schedule × Typical, to Max) against the places drawn then, the zones' worst: warm where more people are expected than there are places, cool where places are spare (hours with nobody expected left blank)">People</button><button type="button" class="seg" data-kc="tog" data-t="windows" aria-pressed="${kcalOpt.windows}" title="The windows' keyframes (of the zones selected, else of every zone): each window's opening from that hour until its next. Marks of windows alone are blue">Windows</button><button type="button" class="seg" data-kc="tog" data-t="doors" aria-pressed="${kcalOpt.doors}" title="The doors' keyframes (of the zones selected, else of every zone), a layer of their own: each door's opening from that hour until its next. Marks of doors alone are green">Doors</button></span>`
     + `<button type="button" class="pbtnx" data-kc="page" data-dir="-1" title="Back a ${kcal.mode}">‹</button><span class="kctitle">${esc(title)}</span><button type="button" class="pbtnx" data-kc="page" data-dir="1" title="On a ${kcal.mode}">›</button></div>`
     + `<svg class="kcsvg" width="${W}" height="${Ht}" viewBox="0 0 ${W} ${Ht}"><title>Keyframes of ${focus ? 'the zones selected' : 'every zone'} (select one zone to change its own alone). Drag a keyframe to another ${kcal.mode === 'week' ? 'day or hour' : 'day (it keeps its hour)'}, Alt to copy it; click to pick, Shift to add, Ctrl to take out, or drag a box; Delete takes them out; double-click to go there</title>${g}<rect id="kc-hl" class="khl" x="-99" y="-99" width="0" height="0"/><rect id="kc-box" class="kbox" x="-99" y="-99" width="0" height="0"/></svg>`
     + `<div class="kclegend">${legend}${ratio ? `<span class="kcratio" title="People expected against the places drawn (seats and crowds' places): a surplus of places at the cool end (half of them filled), as many people as places in the middle, a deficit at the warm end (twice as many people as places)">Places: surplus <i style="background:${rampCss('coolwarm')}"></i> deficit</span>` : ''}</div><div id="kc-foot"></div>`;
@@ -7480,9 +7859,9 @@ function kcalFoot() {
   const keys = kfShownKeys(), picked = keys.filter((k) => kcal.sel.has(k.h)), hs = [...new Set(picked.map((k) => k.h))].sort((a, b) => a - b);
   const fz = cfgFocusZones().filter((z) => model?.zones[z]), nAll = kfKeyable().length, H = nowH();
   const kb = (act, word, n, tip) => `<button type="button" class="pbtn" data-kc="${act}"${n ? '' : ' disabled'} title="${esc(tip)}">${word}</button>`;
-  const lay = `<details class="kflay"><summary class="pbtn" title="What ◆ Keyframe keeps: the zones' objects (people, furniture and lights), their windows (each one's opening now), or both">${[kfLay.obj ? 'Objects' : '', kfLay.win ? 'Windows' : ''].filter(Boolean).join(' + ') || 'Nothing'} ▾</summary><div class="kflaybox"><label class="chk"><input type="checkbox" data-kf-lay="obj"${kfLay.obj ? ' checked' : ''}> Objects</label><label class="chk"><input type="checkbox" data-kf-lay="win"${kfLay.win ? ' checked' : ''}> Windows</label></div></details>`;
+  const lay = `<details class="kflay"><summary class="pbtn" title="What ◆ Keyframe keeps: the zones' objects (people, furniture and lights), their windows (each one's opening now), or both">${[kfLay.obj ? 'Objects' : '', kfLay.win ? 'Windows' : '', kfLay.door ? 'Doors' : ''].filter(Boolean).join(' + ') || 'Nothing'} ▾</summary><div class="kflaybox"><label class="chk"><input type="checkbox" data-kf-lay="obj"${kfLay.obj ? ' checked' : ''}> Objects</label><label class="chk"><input type="checkbox" data-kf-lay="win"${kfLay.win ? ' checked' : ''}> Windows</label><label class="chk"><input type="checkbox" data-kf-lay="door"${kfLay.door ? ' checked' : ''}> Doors</label></div></details>`;
   const wsel = kfSelWindows();
-  el.innerHTML = `<div class="poprow kfbtns">${wsel.length ? kb('key-sel', `◆ Keyframe ${wsel.length === 1 ? esc(wsel[0]) : `${wsel.length} windows`}`, 1, `The window${wsel.length === 1 ? '' : 's'} selected keyframed at ${kfWhen(H)} to ${wsel.length === 1 ? 'its opening' : 'their openings'} now`) : kb('key-sel', `◆ Keyframe ${fz.length === 1 ? esc(fz[0]) : 'selected'}`, fz.length && (kfLay.win || fz.some((z) => !kfKeyedNow(z, H))), fz.length ? `${fz.join(', ')} keyframed at ${kfWhen(H)} to what ${fz.length === 1 ? 'it holds' : 'they hold'} (saved or not)` : 'Select a zone (or what is in it) to keyframe it')}${kb('key-all', `◆ Keyframe all in view${nAll ? ` (${nAll})` : ''}`, nAll, nAll ? `Every zone in the active view that holds anything, keyframed at ${kfWhen(H)} to what it holds (saved or not): ${nAll}` : 'Every zone in the active view is keyframed here to what it holds')}${lay}</div>`
+  el.innerHTML = `<div class="poprow kfbtns">${wsel.length ? kb('key-sel', `◆ Keyframe ${wsel.length === 1 ? esc(wsel[0]) : `${wsel.length} openings`}`, 1, `The window${wsel.length === 1 ? '' : 's'} selected keyframed at ${kfWhen(H)} to ${wsel.length === 1 ? 'its opening' : 'their openings'} now`) : kb('key-sel', `◆ Keyframe ${fz.length === 1 ? esc(fz[0]) : 'selected'}`, fz.length && (kfLay.win || kfLay.door || fz.some((z) => !kfKeyedNow(z, H))), fz.length ? `${fz.join(', ')} keyframed at ${kfWhen(H)} to what ${fz.length === 1 ? 'it holds' : 'they hold'} (saved or not)` : 'Select a zone (or what is in it) to keyframe it')}${kb('key-all', `◆ Keyframe all in view${nAll ? ` (${nAll})` : ''}`, nAll, nAll ? `Every zone in the active view that holds anything, keyframed at ${kfWhen(H)} to what it holds (saved or not): ${nAll}` : 'Every zone in the active view is keyframed here to what it holds')}${lay}</div>`
     + (hs.length ? `<div class="poprow kfsel"><span>◆ ${picked.length} keyframe${picked.length === 1 ? '' : 's'}: ${esc(hs.slice(0, 3).map(kfWhen).join(', '))}${hs.length > 3 ? '…' : ''}</span><button type="button" class="pbtn danger" data-kc="del" title="Take the keyframes picked out (Delete): each zone holds the one before until its next">Delete</button></div>`
       : `<div class="muted kfhint">${keys.length ? `${keys.length} keyframe${keys.length === 1 ? '' : 's'}${fz.length ? ' of the zones selected' : ''}` : 'No keyframes yet'}</div>`);
 }
@@ -7540,7 +7919,19 @@ const occLib = new ObjLibrary($('objlib'), {
   lib: () => [...occ.lib, ...OPEN_TYPES.filter((t) => t.cat === 'window'), openNew('window'), ...OPEN_TYPES.filter((t) => t.cat === 'door'), openNew('door'), ...asmItems()],
   asmPane: (id) => asmPane(id),
   openAsm: (q) => (model ? openAsmSelect(q) : ''),
-  tabFoot: (tab) => (tab === 'assemblies' && model ? `<div class="poprow"><button type="button" class="pbtn" data-act="asm-new" title="A new assembly of one layer, to build up below and give to surfaces">New assembly</button></div><div class="poprow">${tplSearch('asm-tpl', "An assembly or glazing from the library's templates, brought into the model with its materials and type: ASHRAE 90.1-2019 and NECB 2020 by climate zone, and the US DOE reference buildings' by climate zone. Type any part of a name, its set or its type")}</div>` : ''),
+  // the Materials tab: each kind's table (its columns: the figures that define it), and one opened below
+  materials: () => {
+    if (!model) return null;
+    const ep = model.epjson, COLS = {
+      Material: [{ key: 'conductivity', word: 'k', tip: 'Conductivity, W/m·K' }, { key: 'density', word: 'ρ', tip: 'Density, kg/m³', dp: 0 }, { key: 'specific_heat', word: 'c', tip: 'Specific heat, J/kg·K', dp: 0 }],
+      'Material:NoMass': [{ key: 'thermal_resistance', word: 'R', tip: 'Resistance, m²·K/W' }],
+      'Material:AirGap': [{ key: 'thermal_resistance', word: 'R', tip: 'Resistance, m²·K/W' }],
+      'WindowMaterial:SimpleGlazingSystem': [{ key: 'u_factor', word: 'U', tip: 'U-factor, W/m²·K', dp: 2 }, { key: 'solar_heat_gain_coefficient', word: 'SHGC', tip: 'Solar heat gain coefficient', dp: 2 }],
+    };
+    const kinds = Object.keys(MATERIAL_FIELDS).map((type) => ({ label: MATERIAL_KINDS[type], cols: COLS[type], rows: Object.entries(ep[type] || {}).map(([name, m]) => ({ name, uses: materialUses(ep, name), ...Object.fromEntries(COLS[type].map((c) => [c.key, m[c.key]])) })) })).filter((g) => g.rows.length);
+    return { kinds, empty: 'The model has no materials yet: add one below' };
+  },
+  tabFoot: (tab) => (tab === 'materials' && model ? `<div class="poprow"><select id="lib-kind" class="popsel" title="The kind of material New makes">${Object.entries(MATERIAL_KINDS).filter(([t]) => t !== 'WindowMaterial:SimpleGlazingSystem').map(([t, l]) => `<option value="${t}">${l}</option>`).join('')}</select><button type="button" class="pbtn" data-act="mat-new" title="A new material of this kind, to set below">New material</button></div><div class="poprow">${tplSearch('mat-tpl', "A material from the library's templates (the ASHRAE 90.1, NECB and DOE reference buildings' assemblies' materials), brought in 100 mm thick (set its thickness in each assembly). Type any part of a name, or a property and a figure (k 0.89, p 800 or ρ 800 for density, c 1000): the model's own materials above narrow to it too", { placeholder: 'Search: a name, or k 0.89, p 800' })}</div>` : tab === 'assemblies' && model ? `<div class="poprow"><button type="button" class="pbtn" data-act="asm-new" title="A new assembly of one layer, to build up below and give to surfaces">New assembly</button></div><div class="poprow">${tplSearch('asm-tpl', "An assembly or glazing from the library's templates, brought into the model with its materials and type: ASHRAE 90.1-2019 and NECB 2020 by climate zone, and the US DOE reference buildings' by climate zone. Type any part of a name, its set or its type")}</div>` : ''),
   people: () => OCC_PEOPLE.map((q) => ({ ...q, note: `${fmt(occPeopleSet[q.id].spacing, 2)} m apart` })),
   peopleSet: (id) => { const q = OCC_PEOPLE.find((x) => x.id === id); return q && occPeopleSet[id] ? { ...q, cat: 'people', ...occPeopleSet[id] } : null; },
   onPeopleSet: (id, key, v) => { if (!occPeopleSet[id]) return; occPeopleSet[id][key] = v; occLib.refresh(); if (tools.last) tools.preview(tools.last); },
@@ -7609,7 +8000,7 @@ const occLib = new ObjLibrary($('objlib'), {
       // else opened below (and placed next: while placing, at once)
       openActive[cat] = id;
       occLib.focus = { cat, id };
-      if (placing === cat) setPlacing(cat);
+      if (placing) setPlacing(cat); // (placing either: the one clicked placed instead)
       occLibShow();
       return;
     }
@@ -7636,7 +8027,7 @@ const occLib = new ObjLibrary($('objlib'), {
     // else opened below; while its kind is being drawn, drawn of it instead
     const tool = cat === 'people' ? 'crowd' : cat;
     occLib.focus = { cat, id };
-    if (tools.tool === tool) libStart(cat, id);
+    if (tools.tool === tool || POP_TOOLS.includes(tools.tool)) libStart(cat, id); // (drawing any of them: this drawn instead, its bar shown)
     occLibShow();
   },
   // a tile dragged over a view: onto a thing it can be given to (lit, as a hover), else, where its
@@ -8738,34 +9129,49 @@ function occRows(kind, name) {
 // A zone's people and lights as drawn, in its info.
 // Each zone's measured loads: what is drawn within its floor (occupancy.js measuredOf).
 const occMeasuredNow = () => measuredOf(occ, occPlacesNow(), (z) => floorsAt(model, z));
-// A zone's people and lights, each a figure in a box. People: its Typical and Max (its settings), the
-// people there now (Typical, Max and the schedule at the hour shown; those beyond the places drawn not
-// placed) and the places drawn (seats and crowds' places; over Max flagged): drawing places people, it
-// does not change how many EnergyPlus is given. Lights: the target, what is drawn (what a rerun gives
-// EnergyPlus; none drawn: the target) and what remains. One block per load, for a pop-up.
+// A zone's people and lights, each a figure in a box. People: those expected now (the schedule's
+// fraction times Typical, towards Max above 1) and the places drawn (seats and crowds' places), coloured
+// by the one against the other as the calendar's places. Lights: those expected now, the fittings drawn
+// (coloured alike) and what EnergyPlus is given. One block per load, for a pop-up.
+// the most a schedule gives on the day of the hour shown (its profile's peak), or v without one
+function dayPeak(sched, v) {
+  const vals = sched ? scheduleValues(sched) : null, d0 = occHour - (occHour % 24);
+  if (!vals) return v;
+  let m = 0;
+  for (let h = d0; h < d0 + 24; h++) m = Math.max(m, vals[h] ?? 0);
+  return m;
+}
 function occBudget(zone, m = occMeasuredNow()[zone]) {
   const out = [], tp = occTargetPeople(zone), tl = occTargetLights(zone);
   const box = (cap, fig, unit = '', sub = '', cls = '', tip = '') => `<span class="bbox${cls}"${tip ? ` title="${esc(tip)}"` : ''}><span class="bcap">${cap}</span><span class="bfig">${fig}${unit ? `<small> ${unit}</small>` : ''}</span>${sub ? `<span class="bsub">${sub}</span>` : ''}</span>`;
+  // a box coloured by expected against drawn (r: their ratio), as the calendar's places
+  const ratioBox = (cap, fig, unit, sub, r, tip) => {
+    const b = box(cap, fig, unit, sub, r == null ? ' bmuted' : ' bratio', tip);
+    return r == null || !(r > 0) ? b : b.replace('<span class="bbox bratio"', `<span class="bbox bratio" style="--bcol:${kcalRatioCol(r)}"`);
+  };
   const line = (word, boxes, tip = '') => `<div class="budget"${tip ? ` title="${esc(tip)}"` : ''}><span class="bword">${word}</span>${boxes}</div>`;
   if (tp != null) {
     const places = m?.people || 0, mx = occMaxPeople(zone), v = occFraction(zone), now = occPeopleAt(zone, v, places) ?? 0;
     const pr = occPresentNow().zones[zone], unplaced = pr?.unplaced || 0, stand = places - (m?.seats || 0), short = places ? Math.max(0, (occPeopleWanted(zone, v) ?? 0) - now) : 0;
-    const chosen = mx ?? tp, over = places > chosen + 1e-9;
+    const chosen = mx ?? tp, over = places - chosen >= 0.5;
+    const want = occPeopleWanted(zone, v) ?? now, typ = Math.min(tp, chosen);
+    // places are drawn for the most the day's calendar (or event) expects, not the hour's: steady through the day
+    const peakV = dayPeak(model.zones[zone]?.people?.schedule, v), peak = occPeopleWanted(zone, peakV) ?? want, empty = Math.max(0, places - now);
+    const warn = short > 0.05 ? `<br><span class="warn">${fmt(short, 1)} more than places</span>` : unplaced ? `<br><span class="warn">${unplaced} not placed</span>` : '';
     out.push(line('People',
-      box('Typical', fmt(Math.min(tp, chosen), 1), '', tp > chosen + 1e-9 ? `<span class="warn">${fmt(tp, 1)} set: held to Max</span>` : '1.0 on the schedule', '', 'A full normal day: the zone settings (held under Max)')
-      + box('Max', fmt(chosen, 0), '', mx == null ? 'not set: Typical' : '2.0 on the schedule', mx == null ? ' bmuted' : '', 'The most it may hold')
-      + box('Now', fmt(now, 1), '', short > 0.05 ? `<span class="warn">${fmt(short, 1)} more expected than places</span>` : unplaced ? `<span class="warn">${unplaced} not placed</span>` : `${fmt(v, 2)} on the schedule`, short > 0.05 || unplaced ? ' bwarn' : '', 'The people at the hour shown: Typical (towards Max above 1) on the schedule, no more than the places drawn: what EnergyPlus is given then. More expected than places: those are left out. No places drawn: all of them counted, none placed.')
-      + box('Places', String(places), '', places ? `${m.seats} seated${stand ? `, ${stand} standing` : ''}${over ? ` | <span class="warn">${fmt(places - chosen, 0)} over Max: never filled</span>` : ''}` : 'none drawn', over ? ' bwarn' : '', 'Seats and crowds\' places drawn in the zone: where its people sit or stand, and the most it holds at any hour. More than Max: the last in fill priority are never filled')));
+      box('Expected now', fmt(want, 1), '', `${fmt(v, 2)} (now) × ${fmt(typ, 1)} (typical)${v > 1 && mx != null ? `, max ${fmt(chosen, 0)}` : ''}${warn}`, short > 0.05 || unplaced ? ' bwarn' : '', `The people expected at the hour shown: the schedule's fraction now times Typical (${fmt(typ, 1)}, 1.0 on the schedule), towards Max (${fmt(chosen, 0)}, 2.0) above 1; ${fmt(now, 1)} of them placed in the places drawn`)
+      + ratioBox('Places', String(places), '', places ? `${m.seats} seated${stand ? `, ${stand} standing` : ''} | ${fmt(peak, 1)} most today${empty >= 0.5 ? ` | ${fmt(empty, 0)} empty now` : ''}${over ? ` | <span class="warn">${fmt(places - chosen, 0)} over Max: never filled</span>` : ''}` : 'none drawn', places ? peak / places : null, 'Seats and crowds\' places drawn in the zone, coloured by the most people the day’s calendar or event expects (its profile’s peak × Typical, towards Max) against them: a surplus of places cool, as many people as places in the middle, a deficit warm')));
   }
   if (tl != null) {
     const r = occLightsRec(zone), drawn = m?.lights || 0, full = occLightsFull(zone, drawn), v = occLightsFraction(zone), over = drawn - tl, mine = r.asDrawn && drawn > 0;
-    const now = mine && !r.dim ? occLightsNow().zones[zone]?.on ?? full * v : full * v;
+    const now = mine && !r.dim ? occLightsNow().zones[zone]?.on ?? full * v : full * v, peakL = tl * dayPeak(model.zones[zone]?.lights?.schedule, v);
     out.push(line('Lights',
-      box('Typical', fmt(tl, 0), 'W', '1.0 on the schedule', '', "The space use's lighting power per square metre x the floor area: the most the zone's lights may give")
-      + box('Drawn', fmt(drawn, 0), 'W', drawn ? `${m.fittings} fitting${m.fittings === 1 ? '' : 's'}${over > 0.5 ? ` | <span class="warn">${fmt(over, 0)} W over: stays off</span>` : ''}` : 'none drawn', over > 0.5 ? ' bwarn' : drawn ? '' : ' bmuted', 'The fittings drawn within the zone. Over Typical: the last in on order stay off.')
-      + box('Now', fmt(now, 0), 'W', `${fmt(v, 2)} on the schedule`, '', 'The lighting at the hour shown: what EnergyPlus is given then; the fittings drawn come on in on order')
-      + box('EnergyPlus', mine ? fmt(full, 0) : 'Typical', mine ? 'W' : '', mine ? `as drawn | ${r.dim ? 'dimming' : 'whole fittings'}` : 'As drawn off', mine ? '' : ' bmuted', 'What EnergyPlus is given as 1.0 on the schedule: Typical, or with As drawn the fittings drawn (no more than Typical)')));
+      box('Expected now', fmt(now, 0), 'W', `${fmt(v, 2)} (now) × ${fmt(mine ? full : tl, 0)} W (typical)`, '', `The lighting at the hour shown: the schedule's fraction now times Typical (${fmt(tl, 0)} W: the space use's lighting power per m² × the floor area${mine ? `; as drawn, ${fmt(full, 0)} W` : ''}), what EnergyPlus is given then; the fittings drawn come on in on order`)
+      + ratioBox('Drawn', fmt(drawn, 0), 'W', drawn ? `${m.fittings} fitting${m.fittings === 1 ? '' : 's'}${over > 0.5 ? ` | <span class="warn">${fmt(over, 0)} W over Typical: stays off</span>` : ''} | ${fmt(peakL, 0)} W most today` : 'none drawn', drawn ? peakL / drawn : null, 'The fittings drawn within the zone, coloured by the most lighting the day\'s calendar expects (its profile\'s peak × Typical) against them (as Places): more fittings than needed cool, as much as they give in the middle, short of it warm. Over Typical: the last in on order stay off')
+      + box('EnergyPlus', mine ? fmt(full, 0) : fmt(tl, 0), 'W', mine ? `as drawn | ${r.dim ? 'dimming' : 'whole fittings'}` : 'typical (As drawn off)', mine ? '' : ' bmuted', 'What EnergyPlus is given as 1.0 on the schedule: Typical, or with As drawn the fittings drawn (no more than Typical)')));
   }
+  // one legend for the boxes coloured
+  if (out.some((x) => x.includes('bratio'))) out.push(`<div class="blegend" title="Places and fittings drawn against the most the day's calendar or event expects: more than needed at the cool end (half of them used), as many as needed in the middle, short at the warm end (twice as many needed)">Drawn against today's most: surplus <i style="background:${rampCss('coolwarm')}"></i> deficit</div>`);
   return out;
 }
 // The zones a light, piece or crowd stands in, with each one's budget (its pop-up).

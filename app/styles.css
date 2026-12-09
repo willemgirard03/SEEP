@@ -58,7 +58,7 @@ code{font-family:var(--mono); font-size:12px; background:var(--panel); border:1p
 
 /* ---------- masthead ---------- */
 .masthead{border-bottom:1px solid var(--rule); background:var(--panel); padding:14px 22px; display:flex; flex-wrap:wrap; gap:14px 26px; align-items:baseline}
-.masthead h1{font-size:27px; line-height:1.05; font-weight:700; text-transform:uppercase; letter-spacing:.14em; color:var(--ink)}
+.masthead h1{cursor:pointer; font-size:27px; line-height:1.05; font-weight:700; text-transform:uppercase; letter-spacing:.14em; color:var(--ink)}
 .masthead .sub{color:var(--ink2); font-size:13.5px; max-width:60ch; margin:4px 0 0}
 .chips{display:flex; gap:8px; flex-wrap:wrap; margin-left:auto}
 .chip{font-family:var(--mono); font-size:11.5px; color:var(--ink2); border:1px solid var(--rule); border-radius:2px; padding:3px 8px; background:var(--paper)}
@@ -349,6 +349,7 @@ svg.asm .side{font:500 9px var(--mono); fill:var(--ink3)}
 .massing .poprow{display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; margin:4px 0}
 .massing .libname.short{width:8em}
 .massing .mstable tr.on td{background:var(--glasssoft)}
+.massing .mstable tr.on.also td{background:none; box-shadow:inset 0 0 0 1px var(--glasssoft)}
 .massing .mstable .popnum{width:4.6em}
 .massing .msub{font-weight:600; color:var(--ink); margin:8px 0 2px; border-top:1px solid var(--rule2); padding-top:6px}
 .massing .pbtn.side{min-width:2.2em}
@@ -923,3 +924,49 @@ svg.zcls .k{stroke:var(--ink); stroke-width:2.6}
 .kflaybox{position:absolute; bottom:100%; left:0; z-index:5; background:var(--panel); border:1px solid var(--rule); padding:4px 8px; display:flex; flex-direction:column; gap:2px; white-space:nowrap}
 .box3d{position:absolute; pointer-events:none; border:1px solid var(--glass); background:color-mix(in srgb, var(--glass) 8%, transparent); z-index:4}
 .box3d.crossing{border-style:dashed}
+
+/* the library's Materials: a table for each kind, its figures typed in the rows, sorted by the titles */
+.olmats{display:flex; flex-direction:column; gap:1px; margin-bottom:10px; overflow-x:auto; scroll-padding-left:90px}
+.olmatrow{display:grid; grid-template-columns:minmax(84px,1fr) repeat(var(--n),minmax(40px,54px)) 36px; gap:4px; align-items:center; border:1px solid transparent; border-radius:2px; padding:1px 3px; font-size:11.5px; color:var(--ink); min-width:calc(84px + var(--n) * 40px + 36px + (var(--n) + 1) * 4px + 8px); box-sizing:border-box}
+.olmatrow:not(.olmathd):hover, .olmatrow:focus-within{background:var(--glasssoft)}
+.olmatrow.olsel{border-color:var(--glass)}
+.olmatrow input{width:100%; box-sizing:border-box; font:inherit; font-size:11.5px; padding:1px 3px; border:1px solid transparent; border-radius:2px; background:transparent; color:var(--ink); min-width:0}
+.olmatrow input.popnum{text-align:right; font-family:var(--mono, monospace); font-size:11px}
+.olmatrow input:hover{border-color:var(--rule)}
+.olmatrow input:focus{outline:none; border-color:var(--glass); background:var(--panel)}
+.olmatname{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+/* narrow: the names stay in view while the figures scroll under them */
+.olmatrow > :first-child{position:sticky; left:0; z-index:1; background:var(--panel)}
+.olmatrow:not(.olmathd):hover > :first-child, .olmatrow:focus-within > :first-child{background:var(--glasssoft)}
+.olmatact{display:flex; gap:2px; justify-content:flex-end; visibility:hidden}
+.olmatrow:hover .olmatact, .olmatrow:focus-within .olmatact, .olmatrow.olsel .olmatact{visibility:visible}
+.olmathd{cursor:default; position:sticky; top:0; background:var(--panel); z-index:1; border-bottom:1px solid var(--rule); border-radius:0}
+.olmath{background:none; border:0; padding:2px 3px; font-size:11px; color:var(--ink2); cursor:pointer; text-align:right; white-space:nowrap}
+.olmath:first-child{text-align:left; font-weight:600; color:var(--ink); padding-left:4px}
+.olmath.on{color:var(--glass)}
+.olmatrow.flash{background:var(--glasssoft); transition:background .4s}
+/* a tab's foot (New, the library search): kept in view at the bottom of the list */
+.objlib .olfoot{position:sticky; bottom:-6px; z-index:2; background:var(--panel); border-top:1px solid var(--rule); padding:6px 0 10px; margin-top:6px}
+
+/* the Views menu: each view on one line, the menu as wide as its rows */
+.vblist{width:max-content; max-width:min(720px, 92vw)}
+.vblist .layrow{display:flex; align-items:center; gap:6px; white-space:nowrap; flex-wrap:nowrap}
+.vblist .layrow .libname{width:150px}
+.vblist .vbcut{display:inline-flex; align-items:center; gap:4px; min-width:150px}
+.vblist .vbcut .popnum{width:3.4em}
+.vblist .vbhd{font:600 10px var(--mono, monospace); color:var(--ink3); text-transform:uppercase; letter-spacing:.06em; margin:8px 0 3px; border-bottom:1px solid var(--rule); padding-bottom:2px}
+.vblist .vbhd:first-child{margin-top:0}
+.ribtabs [data-rib].ribdrag{position:relative; z-index:3; cursor:grabbing; box-shadow:0 2px 8px rgba(0,0,0,.12); background:var(--panel)}
+.olmatrow[hidden]{display:none}
+.bbox.bratio{background:color-mix(in srgb, var(--bcol, transparent) 30%, var(--panel)); border-left:4px solid var(--bcol, var(--rule))}
+.ribbon .ribnote{padding:2px 14px; white-space:nowrap}
+.kcsvg .kmark.kdoor .kdia{fill:var(--ok, #4f8a5b)}
+.blegend{display:flex; align-items:center; gap:5px; justify-content:flex-end; font-size:11px; color:var(--ink3); margin:2px 0 4px}
+.blegend i{display:inline-block; width:60px; height:7px}
+.objlib .olsort{display:flex; align-items:center; gap:8px; margin:4px 0 6px; font-size:12px}
+
+/* File ▸ EnergyPlus: its status, and the downloads */
+#eplus-status[data-ok="0"] { color: var(--warn, #B5562B); }
+.ddmenu.dllist { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; }
+.ddmenu.dllist a { color: var(--ink); text-decoration: none; padding: 3px 4px; border-radius: 3px; }
+.ddmenu.dllist a:hover { background: var(--hover, rgba(0, 0, 0, 0.05)); text-decoration: underline; }

@@ -222,6 +222,17 @@ const NETWORK_OUTPUTS = [
   'AFN Zone Infiltration Air Change Rate', 'AFN Zone Ventilation Air Change Rate',
 ];
 
+// The building's heat balance, as EnergyPlus reports it, each zone's (results.js sums them): what
+// people, lights and equipment give, the sun through the windows, the windows' own heat (all they give
+// less that sun), the outdoor air's (the zone air heat balance's term), and each surface to outdoors or
+// the ground conducting at its outside face (ENVELOPE_OUTPUT, by surface).
+export const BALANCE_OUTPUTS = [
+  'Zone People Sensible Heating Rate', 'Zone Lights Total Heating Rate', 'Zone Electric Equipment Total Heating Rate',
+  'Zone Windows Total Transmitted Solar Radiation Rate', 'Zone Windows Total Heat Gain Rate', 'Zone Windows Total Heat Loss Rate',
+  'Zone Air Heat Balance Outdoor Air Transfer Rate',
+];
+export const ENVELOPE_OUTPUT = 'Surface Inside Face Conduction Heat Transfer Rate';
+
 // options beyond NETWORK_DEFAULTS:
 //   reporting: 'Hourly' (default) or 'Timestep' for the network outputs (and, at timesteps, the zones'
 //              temperatures, humidity and CO2 too, for results finer than hourly)
@@ -339,6 +350,7 @@ export function toAirflowNetwork(model, options = {}) {
     if (Object.keys(exhaustFans).length) ep['AirflowNetwork:MultiZone:Component:ZoneExhaustFan'] = exhaustFans;
   } else if (o.gradual) gradualVenting(ep, model, links, surfaces, setpointOf, kf);
   keyframeVenting(ep, model, links, surfaces, setpointOf, o, kf);
+  doorKeyframes(ep, links, surfaces, o.windowKeys);
   ep['AirflowNetwork:MultiZone:Surface:Crack'] = cracks;
   ep['AirflowNetwork:MultiZone:Component:SimpleOpening'] = openings;
   if (Object.keys(detailed).length) ep['AirflowNetwork:MultiZone:Component:DetailedOpening'] = detailed;
@@ -348,8 +360,16 @@ export function toAirflowNetwork(model, options = {}) {
   const frequency = o.reporting || 'Hourly';
   const outputs = { ...ep['Output:Variable'] };
   const zoneFine = frequency === 'Timestep' ? ['Zone Mean Air Temperature', 'Zone Air Humidity Ratio', 'Zone Air CO2 Concentration'] : [];
-  for (const v of new Set([...NETWORK_OUTPUTS, ...(o.checkOutputs ? CHECK_OUTPUTS : []), ...(o.surfaceTemperatures ? ['Surface Inside Face Temperature', 'Surface Outside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Mean Radiant Temperature'] : []), ...(o.systemLess ? ['Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration'] : []), ...zoneFine])) {
+  for (const v of new Set([...NETWORK_OUTPUTS, ...(o.checkOutputs ? CHECK_OUTPUTS : []), ...(o.surfaceTemperatures ? ['Surface Inside Face Temperature', 'Surface Outside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Zone Mean Radiant Temperature', 'Surface Window Transmitted Beam Solar Radiation Rate'] : []), ...(o.systemLess ? ['Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration'] : []), ...zoneFine])) {
     outputs[`AFN check ${v}`] = { key_value: '*', variable_name: v, reporting_frequency: frequency };
+  }
+  // the heat balance (hourly, whatever the network's reporting): the zones' terms, and the outside face
+  // of each surface (and door) to outdoors or the ground
+  if (o.heatBalance !== false) {
+    for (const v of BALANCE_OUTPUTS) outputs[`AFN balance ${v}`] = { key_value: '*', variable_name: v, reporting_frequency: 'Hourly' };
+    const outer = Object.entries(ep['BuildingSurface:Detailed'] || {}).filter(([, x]) => /^(Outdoors|Ground)/i.test(x.outside_boundary_condition || '')).map(([n]) => n);
+    const doors = Object.entries(ep['FenestrationSurface:Detailed'] || {}).filter(([, x]) => x.surface_type === 'Door' && outer.includes(x.building_surface_name)).map(([n]) => n);
+    for (const n of [...outer, ...doors]) outputs[`AFN envelope ${n}`] = { key_value: n, variable_name: ENVELOPE_OUTPUT, reporting_frequency: 'Hourly' };
   }
   ep['Output:Variable'] = outputs;
   if (o.skipSizing && !o.systemLess) skipSizing(ep);
@@ -399,6 +419,31 @@ function windowKeyframes(ep, links, surfaces, keys) {
   ep['Schedule:Compact'] = { ...ep['Schedule:Compact'], ...scheds };
   ep['EnergyManagementSystem:Sensor'] = { ...ep['EnergyManagementSystem:Sensor'], ...sensors };
   return out;
+}
+// Keyframed doors (options.windowKeys names them too): each opens to its keyframes' opening, a share of
+// fully open, every timestep: its surface Constant, its Venting Opening Factor actuator set to its
+// opening factor x the schedule's value by EMS (EnergyPlus's actuator; the schedule is the keyframes').
+// No venting control: a door holds what it was keyframed to. **own** (the schedule's use)
+function doorKeyframes(ep, links, surfaces, keys) {
+  if (!keys) return;
+  const scheds = {}, sensors = {}, actuators = {}, lines = [];
+  for (const l of links) {
+    const v = keys[l.name], s = surfaces[`AFN Surface ${l.name}`];
+    if (!v || !s || !l.door) continue;
+    const i = Object.keys(actuators).length, name = `AFN Door Keyframes ${l.name}`;
+    scheds[name] = { schedule_type_limits_name: 'AFN Fraction', data: compactHours(v) };
+    sensors[`AFN_DK${i}`] = { output_variable_or_output_meter_index_key_name: name, output_variable_or_output_meter_name: 'Schedule Value' };
+    actuators[`AFN_DA${i}`] = { actuated_component_unique_name: l.name, actuated_component_type: 'AirFlow Network Window/Door Opening', actuated_component_control_type: 'Venting Opening Factor' };
+    s.ventilation_control_mode = 'Constant';
+    lines.push(`SET AFN_DA${i} = ${s.window_door_opening_factor_or_crack_factor} * AFN_DK${i}`);
+  }
+  if (!lines.length) return;
+  ep.ScheduleTypeLimits = { ...ep.ScheduleTypeLimits, 'AFN Fraction': { lower_limit_value: 0, upper_limit_value: 1, numeric_type: 'Continuous' } };
+  ep['Schedule:Compact'] = { ...ep['Schedule:Compact'], ...scheds };
+  ep['EnergyManagementSystem:Sensor'] = { ...ep['EnergyManagementSystem:Sensor'], ...sensors };
+  ep['EnergyManagementSystem:Actuator'] = { ...ep['EnergyManagementSystem:Actuator'], ...actuators };
+  ep['EnergyManagementSystem:Program'] = { ...ep['EnergyManagementSystem:Program'], AFN_DoorKeyframes: { lines: lines.map((program_line) => ({ program_line })) } };
+  ep['EnergyManagementSystem:ProgramCallingManager'] = { ...ep['EnergyManagementSystem:ProgramCallingManager'], 'AFN Door Keyframes': { energyplus_model_calling_point: 'BeginTimestepBeforePredictor', programs: [{ program_name: 'AFN_DoorKeyframes' }] } };
 }
 // a window's opening factor line: f x F, or for a keyframed one f x max(F, its keyframe's)
 function setLine(kf, l, name, f, F) {

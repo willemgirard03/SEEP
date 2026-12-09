@@ -64,6 +64,19 @@ export function solarPosition(doy, t, mode = 'sol') {
   const az = wrap360(Math.atan2(Math.sin(H) * Math.cos(dec), Math.cos(H) * Math.cos(dec) * Math.sin(lat) - Math.sin(dec) * Math.cos(lat)) * R2D + 180);
   return { alt, az };
 }
+/** How much of the sun gets through at altitude alt (degrees) with direct normal radiation dni (W/m2):
+    dni over a clear sky's, 0 to 1 (null below the horizon). The clear sky's: Meinel and Meinel's
+    1353 W/m2 x 0.7^(AM^0.678), the air mass AM by Kasten and Young (1989). **own** use */
+export function sunThrough(alt, dni) {
+  const clear = clearBeam(alt);
+  return clear === null ? null : Math.max(0, Math.min(1, (dni || 0) / clear));
+}
+/** A clear sky's direct normal radiation at altitude alt (degrees), W/m2, as sunThrough has it; null below the horizon. */
+export function clearBeam(alt) {
+  if (!(alt > 0)) return null;
+  const z = 90 - alt, am = 1 / (Math.cos(z * D2R) + 0.50572 * (96.07995 - z) ** -1.6364);
+  return 1353 * 0.7 ** (am ** 0.678);
+}
 /** the sun as a unit vector: x east, y north, z up */
 export const sunVec = (alt, az) => [Math.cos(alt * D2R) * Math.sin(az * D2R), Math.cos(alt * D2R) * Math.cos(az * D2R), Math.sin(alt * D2R)];
 /** sunrise and sunset in solar hours, or null when the sun never rises that day */
@@ -216,6 +229,17 @@ export function pickSun(doyNow, mode, x, y, project, LAM = 0.0004) {
     }
   }
   return { doy, hour: clamp(t, 0, 24) };
+}
+
+/** The hour of day `doy` whose sun is drawn nearest the screen point (x, y), the sun up: its path
+    sampled every 6 minutes, then refined to the minute round the nearest. { doy, hour } or null. */
+export function pickHour(doy, mode, x, y, project) {
+  const score = (h) => { const sp = solarPosition(doy, h, mode); if (sp.alt <= 0) return Infinity; const q = project(sunVec(sp.alt, sp.az)); return q ? (q[0] - x) ** 2 + (q[1] - y) ** 2 : Infinity; };
+  let best = null, bs = Infinity;
+  for (let h = 0; h <= 24; h += 0.1) { const s = score(h); if (s < bs) { bs = s; best = h; } }
+  if (best === null) return null;
+  for (let h = best - 0.1; h <= best + 0.1001; h += 1 / 60) { const s = score(h); if (s < bs) { bs = s; best = h; } }
+  return { doy, hour: clamp(best, 0, 24) };
 }
 
 /* ---------- the north offset ---------- */

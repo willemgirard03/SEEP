@@ -101,13 +101,15 @@ export function setKey(state, zone, h, cfg, items = null) {
 // In state.keys too, apart from the zone's own: { id, zone, h, wins: { window: amount } }, each window's
 // opening at that hour as a share of its fully open (0 shut, 1 fully open). From a keyframe's hour each
 // window it names holds that opening until the next of its zone's keyframes that names it; before its
-// first, its last (the year round). **own**
+// first, its last (the year round). Doors are keyframed alike, in keyframes of their own (a layer:
+// { id, zone, h, wins: { door: amount }, doors: true }). **own**
 export const winKeysOf = (state, zone) => (state.keys || []).filter((k) => k.zone === zone && k.wins).sort((a, b) => a.h - b.h);
-// A zone's windows keyframed at hour h (merged into one there already); its id.
-export function setWinKey(state, zone, h, wins) {
+// A zone's windows (doors: its doors) keyframed at hour h (merged into one of that layer there
+// already); its id.
+export function setWinKey(state, zone, h, wins, doors = false) {
   state.keys ||= [];
-  let k = state.keys.find((x) => x.zone === zone && x.h === h && x.wins);
-  if (!k) { k = { id: state.next++, zone, h, wins: {} }; state.keys.push(k); }
+  let k = state.keys.find((x) => x.zone === zone && x.h === h && x.wins && !x.doors === !doors);
+  if (!k) { k = { id: state.next++, zone, h, wins: {}, ...(doors ? { doors: true } : {}) }; state.keys.push(k); }
   for (const [n, a] of Object.entries(wins)) k.wins[n] = Math.max(0, Math.min(1, Number(a) || 0));
   return k.id;
 }
@@ -143,7 +145,7 @@ export function shiftKeys(state, ids, dh, copy = false) {
   const mv = (state.keys || []).filter((k) => ids.includes(k.id));
   if (!mv.length || (copy && !dh)) return [];
   const to = mv.map((k) => ({ k, h: Math.max(0, Math.min(8759, Math.round(k.h + dh))) }));
-  const slot = (k, h) => `${k.zone}|${h}|${k.wins ? 'w' : 'z'}`, taken = new Set(to.map((t) => slot(t.k, t.h)));
+  const slot = (k, h) => `${k.zone}|${h}|${k.wins ? (k.doors ? 'd' : 'w') : 'z'}`, taken = new Set(to.map((t) => slot(t.k, t.h)));
   state.keys = state.keys.filter((x) => (!copy && mv.includes(x)) || !taken.has(slot(x, x.h)));
   return to.map((t) => {
     if (!copy) { t.k.h = t.h; delete t.k.tie; return t.k.id; } // (moved by hand: no longer tied to an event)
@@ -158,7 +160,7 @@ export function moveKey(state, id, h) {
   const k = state.keys?.find((x) => x.id === id);
   if (!k) return false;
   h = Math.max(0, Math.min(8759, Math.round(h)));
-  state.keys = state.keys.filter((x) => x === k || x.zone !== k.zone || x.h !== h || !x.wins !== !k.wins);
+  state.keys = state.keys.filter((x) => x === k || x.zone !== k.zone || x.h !== h || !x.wins !== !k.wins || !x.doors !== !k.doors);
   k.h = h;
   delete k.tie;
   return true;

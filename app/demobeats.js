@@ -39,6 +39,12 @@ async function dropFile(D, url, name, target) {
   on.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX: D.pos[0], clientY: D.pos[1], dataTransfer: dt }));
 }
 
+// the zone pop-up's places short of the most its calendar (or event) expects today: 0 when enough
+function placesShort() {
+  const b = [...document.querySelectorAll('#info .bbox')].find((x) => x.querySelector('.bcap')?.textContent === 'Places');
+  const most = b && /([\d.]+) most today/.exec(b.querySelector('.bsub')?.textContent || '');
+  return most ? Math.max(0, Number(most[1]) - Number(b.querySelector('.bfig').textContent)) : 0;
+}
 // a toggle of the calendar (aria-pressed) set as wanted, clicked only if it is not (the page remembers them)
 async function setTo(D, sel, on = true) {
   const b = D.el(sel);
@@ -178,7 +184,7 @@ export const BEATS = [
   {
     n: 7, name: 'A layout for the event', caption: 'Desks out, meeting tables and a standing crowd in, until the places meet the people expected',
     async run(D) {
-      const S = D.S, occ = () => D.app.occ, info = () => document.querySelector('#info')?.innerText || '';
+      const S = D.S, occ = () => D.app.occ;
       // the desks taken out
       const desks = occ().furniture.find((f) => f.zone === 'Room A');
       await D.click({ plan: [desks.box.c[0] - 1.8, desks.box.c[1] - 0.9] });
@@ -206,14 +212,14 @@ export const BEATS = [
       await D.click({ plan: [10.5, 2.8] });
       await D.until(() => S.state().undo > n && /^crowd:/.test(S.state().selected || ''), 3000, 'the crowd placed');
       await D.wait(700);
-      // as many as the places still short: its number dragged up
-      const short = Number(/([\d.]+) more expected than places/.exec(info())?.[1] || 0), cnt = '#info [data-occ=count]';
+      // as many as the places still short of the day's most (the Places box: its figure, its "n most today")
+      const short = placesShort(), cnt = '#info [data-occ=count]';
       const want = Number(D.el(cnt).value) + Math.ceil(short - 1e-6);
       const r = D.el(cnt).getBoundingClientRect(), y = r.top + r.height / 2, x = r.left + r.width / 2;
       await D.drag([x, y], [x + (want - Number(D.el(cnt).value)) / Number(D.el(cnt).dataset.per || 0.25), y], { ms: 1400 });
       await D.wait(300);
       if (Number(D.el(cnt).value) !== want) await D.type(cnt, String(want), { enter: true });
-      await D.until(() => !/more expected than places/.test(info()), 3000, 'the places enough');
+      await D.until(() => placesShort() < 0.5, 3000, 'the places enough');
       await D.wait(1400);
       // saved as a new configuration of Room A
       await D.key('Escape');

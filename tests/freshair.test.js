@@ -100,3 +100,22 @@ test('window reveals in the run: the glass set back by its wall\'s thickness, in
   assert.equal(y(toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16], reveals: 0 })), 0);
   assert.equal(y(model.epjson), 0);
 });
+
+test('door keyframes in the rerun: a schedule of their own and the opening set by EMS', { skip: existsSync(POP) ? false : 'no populated example' }, async () => {
+  const { importEpJSON } = await import('../src/model/import-epjson.js');
+  const { toAirflowNetwork } = await import('../src/model/airflow-network.js');
+  const model = importEpJSON(JSON.parse(readFileSync(POP, 'utf8')));
+  const plain = toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16] });
+  const door = Object.values(plain['AirflowNetwork:MultiZone:Surface']).find((s) => s.leakage_component_name === 'AFN Interior Door')?.surface_name;
+  assert.ok(door, 'the example has an interior door');
+  const v = new Float32Array(8760).fill(0.25);
+  const ep = toAirflowNetwork(model, { runPeriod: [7, 10, 7, 16], windowKeys: { [door]: v } });
+  assert.ok(ep['Schedule:Compact'][`AFN Door Keyframes ${door}`]);
+  const s = ep['AirflowNetwork:MultiZone:Surface'][`AFN Surface ${door}`];
+  assert.equal(s.ventilation_control_mode, 'Constant');
+  const act = Object.entries(ep['EnergyManagementSystem:Actuator']).find(([, a]) => a.actuated_component_unique_name === door)[0];
+  const lines = ep['EnergyManagementSystem:Program'].AFN_DoorKeyframes.lines.map((x) => x.program_line);
+  assert.deepEqual(lines.filter((x) => x.startsWith(`SET ${act} `)).length, 1);
+  // not a window's keyframe too
+  assert.ok(!ep['Schedule:Compact'][`AFN Keyframes ${door}`]);
+});

@@ -20,8 +20,7 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/ja
 // outside the repository (see .gitignore); only this local development server reads them.
 const A2 = path.resolve(ROOT, '..');
 const EXAMPLES = [
-  { id: 'example02', label: 'Emmenweid 2226', file: path.join(A2, 'Example 02', 'Results', '2226_Emmenweid.epJSON') },
-  { id: 'example01', label: 'Example 01', file: path.join(A2, 'Example 01', 'CS Results', 'Willem_Girard_CS_V3.epJSON') },
+  { id: 'example02', label: 'Emmenweid 2226 .epJSON import', file: path.join(A2, 'Example 02', 'Results', '2226_Emmenweid.epJSON') },
 ];
 
 // Weather files in A2's Weather Files folder, offered the same way.
@@ -30,20 +29,39 @@ const weatherFiles = () => (existsSync(WEATHER) ? readdirSync(WEATHER).filter((f
 
 // EnergyPlus runs for the page: the network model it built (posted as JSON), run with one of the
 // weather files above, results written under runs/live (ignored by Git). One run at a time.
-// EnergyPlus must be on an internal drive (it crashes on the exFAT project drive); run
-// tools/run_alignment.py once to copy it there.
-const EPLUS = path.join(process.env.EPLUS_DIR || 'C:/EnergyPlus-23.1.0', 'energyplus.exe');
+// EnergyPlus 23.1 (the version the tool writes models for), found where its installer puts it
+// (C:\EnergyPlusV23-1-0, /Applications/EnergyPlus-23-1-0, /usr/local/EnergyPlus-23-1-0), or in
+// C:\EnergyPlus-23.1.0 (tools/run_alignment.py's copy: EnergyPlus crashes on an exFAT drive), or in
+// the folder EPLUS_DIR names. Other versions installed beside it are found too, to say so.
+const WANT = '23.1';
+const EXE = process.platform === 'win32' ? 'energyplus.exe' : 'energyplus';
+function findEnergyPlus() {
+  const roots = process.platform === 'win32' ? ['C:/'] : process.platform === 'darwin' ? ['/Applications'] : ['/usr/local'];
+  const dirs = [process.env.EPLUS_DIR, 'C:/EnergyPlusV23-1-0', '/Applications/EnergyPlus-23-1-0', '/usr/local/EnergyPlus-23-1-0', 'C:/EnergyPlus-23.1.0'].filter(Boolean);
+  // any version installed: EnergyPlusV24-2-0, EnergyPlus-25-1-0 ...
+  for (const r of roots) { try { for (const d of readdirSync(r)) if (/^EnergyPlus-?V?\d+[-.]\d+[-.]\d+$/i.test(d)) dirs.push(path.join(r, d)); } catch { /* none */ } }
+  const found = [...new Set(dirs.map((d) => path.resolve(d)))].filter((d) => existsSync(path.join(d, EXE))).map((d) => {
+    const m = /(\d+)[-.](\d+)[-.]\d+$/.exec(path.basename(d));
+    return { dir: d, version: m ? `${Number(m[1])}.${Number(m[2])}` : null };
+  });
+  // EPLUS_DIR's, whatever its version; else the 23.1 one; the others listed
+  const pick = (process.env.EPLUS_DIR && found.find((f) => f.dir === path.resolve(process.env.EPLUS_DIR))) || found.find((f) => f.version === WANT) || null;
+  return { exe: pick ? path.join(pick.dir, EXE) : null, version: pick?.version ?? null, dir: pick?.dir ?? null, others: [...new Set(found.filter((f) => f.version !== pick?.version).map((f) => f.version).filter(Boolean))] };
+}
+let EPLUS = findEnergyPlus();
 let running = false;
 async function runEnergyPlus(req, res) {
   const json = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
   if (running) return json(409, { error: 'EnergyPlus is already running.' });
-  if (!existsSync(EPLUS)) return json(503, { error: `EnergyPlus not found at ${EPLUS}. Run tools/run_alignment.py once to set it up.` });
+  if (!EPLUS.exe || !existsSync(EPLUS.exe)) EPLUS = findEnergyPlus(); // (installed since the runner started)
+  if (!EPLUS.exe) return json(503, { error: `EnergyPlus ${WANT} not found${EPLUS.others.length ? ` (found ${EPLUS.others.join(', ')}, which the tool's models are not written for)` : ''}: install it from energyplus.net.` });
   let body = '';
   for await (const chunk of req) { body += chunk; if (body.length > 50e6) return json(413, { error: 'Model too large.' }); }
   let input;
   try { input = JSON.parse(body); } catch { return json(400, { error: 'Not JSON.' }); }
   if (!input || typeof input.epjson !== 'object') return json(400, { error: 'No model.' });
-  input.epjson = stripCode(input.epjson).epjson;
+  const { epjson: clean, removed } = stripCode(input.epjson);
+  input.epjson = clean;
   // A weather file the server offers, by name, or one loaded in the page, sent with the model.
   const own = typeof input.weatherText === 'string';
   if (!own && !weatherFiles().includes(input.weather)) return json(400, { error: 'Pick a weather file first.' });
@@ -57,7 +75,7 @@ async function runEnergyPlus(req, res) {
     if (own) await writeFile(epw, input.weatherText);
     const start = Date.now();
     const code = await new Promise((resolve) => {
-      const p = spawn(EPLUS, ['-w', epw, '-d', dir, '-p', 'run', '-s', 'C', path.join(dir, 'run.epJSON')], { stdio: 'ignore' });
+      const p = spawn(EPLUS.exe, ['-w', epw, '-d', dir, '-p', 'run', '-s', 'C', path.join(dir, 'run.epJSON')], { stdio: 'ignore' });
       p.on('error', () => resolve(-1));
       p.on('close', resolve);
     });
@@ -65,7 +83,7 @@ async function runEnergyPlus(req, res) {
     const err = await readFile(path.join(dir, 'run.err'), 'utf8').catch(() => '');
     const summary = err.trim().split(/\r?\n/).pop() || '';
     if (code !== 0) return json(500, { error: `EnergyPlus failed (exit ${code}): ${summary.trim()}` });
-    json(200, { seconds: (Date.now() - start) / 1000, summary: summary.trim(), eso: `/runs/live/${stamp}/run.eso` });
+    json(200, { seconds: (Date.now() - start) / 1000, summary: summary.trim(), eso: `/runs/live/${stamp}/run.eso`, removed });
   } finally {
     running = false;
   }
@@ -78,7 +96,8 @@ const ORIGINS = new Set(['https://willemgirard03.github.io', ...(process.env.RUN
 const RUNNER_PATH = /^\/(status|run|weather\/.*|runs\/live\/.*)$/;
 function status(res) {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify({ runner: 1, energyplus: existsSync(EPLUS) ? '23.1' : null, busy: running, weather: weatherFiles() }));
+  if (!EPLUS.exe) EPLUS = findEnergyPlus(); // (installed since the runner started)
+  res.end(JSON.stringify({ runner: 1, energyplus: EPLUS.exe ? EPLUS.version : null, want: WANT, others: EPLUS.others, busy: running, weather: weatherFiles() }));
 }
 
 createServer(async (req, res) => {

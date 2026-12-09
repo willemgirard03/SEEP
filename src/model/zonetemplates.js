@@ -19,7 +19,8 @@
 // name, that template takes the zone's figures and goes again to every zone of it).
 import { ASSEMBLY_SETS, CLASS_KEY, TYPICAL_ASSEMBLIES, TYPICAL_GLAZING, SET_GLAZING, addTypicalAssembly, addTypicalGlazing } from './assemblies.js';
 import { CS_ZONE_SETS, CS_SPACE_USES, CS_SCHEDULES, CS_SETS, CS_GLAZING, addCsAssembly, addCsGlazing, csGlazing } from './libtemplates.js';
-import { setSurfaceConstruction, baseConstruction, setZoneSetting, zoneSettings } from './edit.js';
+import { setSurfaceConstruction, baseConstruction, setZoneSetting, zoneSettings, setAssemblyType } from './edit.js';
+import { CS_ASSEMBLIES } from './cs-library.js';
 import { addPrototype } from './prototypes.js';
 
 export const ZSET_TYPE = 'NVV:AssemblySet', ZONE_ZSET = 'NVV:ZoneAssemblySet', SPACE_TYPE = 'NVV:SpaceUse', ZONE_SPACE = 'NVV:ZoneSpaceUse';
@@ -27,7 +28,7 @@ export const ZSET_TYPE = 'NVV:AssemblySet', ZONE_ZSET = 'NVV:ZoneAssemblySet', S
 export const ZONE_CLASSES = [
   ['facade', 'Exterior walls', 'Facade'], ['roof', 'Roofs', 'Roof'], ['slab', 'Interior floors', 'Slab'],
   ['ground', 'Ground floors', 'Ground Slab'], ['exposed', 'Exposed floors', 'External Floor'],
-  ['partition', 'Interior walls', 'Partition'], ['groundwall', 'Ground walls', 'Ground Wall'], ['glazing', 'Glazing', 'Window'],
+  ['partition', 'Interior walls', 'Partition'], ['groundwall', 'Ground walls', 'Ground Wall'], ['glazing', 'Glazing', 'Window'], ['door', 'Doors', 'Door'],
 ];
 const KEYS = ZONE_CLASSES.map(([k]) => k);
 const close = (a, b) => Math.abs((a ?? 0) - (b ?? 0)) <= 1e-6 * Math.max(1, Math.abs(a ?? 0), Math.abs(b ?? 0));
@@ -47,12 +48,32 @@ export function csSetGlazing(name, set) {
   if (doe) return pool.find((n) => n === `DOE ${doe[1]} ${/apartment|residential/i.test(doe[2]) ? 'RES OPERABLE' : 'NONRES FIXED'} ASSEMBLY WINDOW`) || null;
   return null;
 }
+// Doors: a set's door, where its library has one (the DOE reference buildings' swinging door, of their
+// climate zone), else the tool's default, a 40 mm wood door ("Door": k 0.15 W/m·K, 600 kg/m³, 1600
+// J/kg·K, softwood's typical figures). **own** (the default and the pairing)
+export const DEFAULT_DOOR = 'Door';
+const CS_NAMES = new Set(CS_ASSEMBLIES.map((a) => a[0]));
+export function csSetDoor(name) {
+  const doe = /^DOE (\S+) /.exec(name), n = doe && `DOE ${doe[1]} SWINGING DOOR NON-RES`;
+  return n && CS_NAMES.has(n) ? n : null;
+}
+// the default door in the model (made if it has none of that name): its name
+export function addDefaultDoor(tx) {
+  if (tx.epjson.Construction?.[DEFAULT_DOOR]) return DEFAULT_DOOR;
+  const mat = 'Door Wood'; // (one of that name already in the model is used)
+  if (!tx.epjson.Material?.[mat]) Object.assign(tx.get('Material', mat, true), { roughness: 'MediumSmooth', thickness: 0.04, conductivity: 0.15, density: 600, specific_heat: 1600, thermal_absorptance: 0.9, solar_absorptance: 0.7, visible_absorptance: 0.7 });
+  Object.assign(tx.get('Construction', DEFAULT_DOOR, true), { outside_layer: mat });
+  setAssemblyType(tx, DEFAULT_DOOR, 'Door');
+  return DEFAULT_DOOR;
+}
+// a door given an assembly (and the door it shares an opening with, on the other side)
+export function setDoorConstruction(tx, name, construction) { setWindowGlazing(tx, name, construction); }
 // a set by its key: { name, kind ('own' | 'typ' | 'cs'), group, cls: { class: assembly } }, or null
 export function zoneSetOf(epjson, key) {
   const [kind, name] = split(key);
   if (kind === 'own') { const r = epjson[ZSET_TYPE]?.[name]; return r ? { name, kind, group: 'This model', cls: { ...r } } : null; }
-  if (kind === 'typ') { const s = ASSEMBLY_SETS[name]; return s ? { name, kind, group: 'Typical', cls: { ...Object.fromEntries(Object.entries(s).map(([k, [n]]) => [k, n])), ...(SET_GLAZING[name] ? { glazing: SET_GLAZING[name] } : {}) } } : null; }
-  if (kind === 'cs') { const s = CS_ZONE_SETS.find((z) => z[0] === name), g = s && csSetGlazing(name, s[1]); return s ? { name, kind, group: CS_SETS[s[1]][0], cls: { ...s[2], ...(g ? { glazing: g } : {}) } } : null; }
+  if (kind === 'typ') { const s = ASSEMBLY_SETS[name]; return s ? { name, kind, group: 'Typical', cls: { ...Object.fromEntries(Object.entries(s).map(([k, [n]]) => [k, n])), ...(SET_GLAZING[name] ? { glazing: SET_GLAZING[name] } : {}), door: DEFAULT_DOOR } } : null; }
+  if (kind === 'cs') { const s = CS_ZONE_SETS.find((z) => z[0] === name), g = s && csSetGlazing(name, s[1]); return s ? { name, kind, group: CS_SETS[s[1]][0], cls: { ...s[2], ...(g ? { glazing: g } : {}), door: csSetDoor(name) || DEFAULT_DOOR } } : null; }
   return null;
 }
 // every set offered: the model's own, the typical ones, the export's (by set)
@@ -66,6 +87,8 @@ export function zoneSets(epjson) {
 // a set's assembly in the model (a library one brought in): its name there
 function bringIn(tx, kind, name) {
   if (tx.epjson.Construction?.[name]) return name;
+  if (name === DEFAULT_DOOR) return addDefaultDoor(tx);
+  if (/ DOOR /.test(name) && CS_NAMES.has(name)) { const made = addCsAssembly(tx, name); setAssemblyType(tx, made, 'Door'); return made; }
   if (kind === 'typ') return TYPICAL_GLAZING[name] ? addTypicalGlazing(tx, name) : addTypicalAssembly(tx, name);
   if (kind === 'cs') return csGlazing(name) ? addCsGlazing(tx, name) : addCsAssembly(tx, name);
   return null;
@@ -88,6 +111,7 @@ export function zoneClasses(model, zone) {
     if (k) add(k, baseConstruction(s.construction || ''));
   }
   for (const w of Object.values(model.windows || {})) if (w.zone === zone) add('glazing', w.construction || '');
+  for (const d of Object.values(model.doors || {})) if (d.zone === zone) add('door', baseConstruction(d.construction || ''));
   return by;
 }
 // what a zone has, with the picks for classes it has none of
@@ -121,6 +145,13 @@ export function applyZoneSet(tx, model, zones, key) {
       if (made.glazing) setWindowGlazing(tx, w.name, made.glazing);
     }
   }
+  if (set.cls.door) {
+    for (const d of Object.values(model.doors || {})) {
+      if (!on.has(d.zone)) continue;
+      made.door ??= bringIn(tx, set.kind, set.cls.door);
+      if (made.door) setDoorConstruction(tx, d.name, made.door);
+    }
+  }
   for (const z of zones) { const r = tx.get(ZONE_ZSET, z, true); r.set = key; delete r.classes; }
 }
 // one class of a zone's picked: its surfaces take it; a class it has none of is kept for it
@@ -128,6 +159,8 @@ export function setZoneClass(tx, model, zone, k, construction) {
   // a library assembly brought in first (the tool's typical ones, or the template library's)
   if (!tx.epjson.Construction?.[construction]) try { construction = bringIn(tx, TYPICAL_ASSEMBLIES[construction] || TYPICAL_GLAZING[construction] ? 'typ' : 'cs', construction) || construction; } catch { /* not a library one */ }
   let n = 0;
+  if (k === 'door') for (const d of Object.values(model.doors || {})) { if (d.zone === zone) { setDoorConstruction(tx, d.name, construction); n++; } }
+  else
   if (k === 'glazing') for (const w of Object.values(model.windows || {})) { if (w.zone === zone) { setWindowGlazing(tx, w.name, construction); n++; } }
   else for (const s of Object.values(model.surfaces)) if (s.zone === zone && CLASS_KEY[s.csType] === k) { setSurfaceConstruction(tx, model, s.name, construction); n++; }
   if (!n) { const r = tx.get(ZONE_ZSET, zone, true); r.classes = { ...(r.classes || {}), [k]: construction }; }

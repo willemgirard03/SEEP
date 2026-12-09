@@ -18,10 +18,11 @@
 
 import * as THREE from 'three';
 import { askNumber } from './sections.js';
+import { weatherIcon } from './weathericon.js';
 import { CLICK_PX, label, line, circle, head, segDist } from './handles.js';
 import {
-  SITE, setSite, clearSky, solarPosition, sunVec, graticule, hourLines, seasonPaths, dayPath,
-  compassPt, ringPts, pickSun, monthDayOf, MONTHS, wrap180, wrap360, D2R, R2D,
+  SITE, setSite, clearSky, solarPosition, sunVec, sunThrough, graticule, hourLines, seasonPaths, dayPath,
+  compassPt, ringPts, pickSun, pickHour, monthDayOf, MONTHS, wrap180, wrap360, D2R, R2D,
 } from './sky.js';
 
 const css = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -85,7 +86,7 @@ export class SkyDome {
   // onTime(dayOfYear, hourEnding, at): the sun was dragged (at: hours since midnight, to the minute). onNorth(degrees): the north axis was set.
   constructor(view, { onTime, onNorth }) {
     Object.assign(this, { view, onTime, onNorth });
-    this.shown = true; this.opacity = 0.5; this.sunShown = true; this.labels = true; this.sunLabels = true; this.shadows = true;
+    this.shown = true; this.opacity = 0.5; this.sunShown = true; this.labels = true; this.sunLabels = true; this.shadows = true; this.weatherShown = true; this.sunAngle = false;
     this.layers = Object.fromEntries(Object.entries(SKY_LAYERS).map(([k, l]) => [k, l.on]));
     this.layerOpacity = {}; this.sunOpacity = 1; // each layer's opacity (times the sky's), and the sun's
     this.labelOpacity = 1; this.sunLabelOpacity = 1; // the sky's labels', and the sun's
@@ -196,7 +197,8 @@ export class SkyDome {
     }
   }
   set(what) { Object.assign(this, what); this.build(); this.castShadows(); this.view.render(); }
-  // The building's shadows from the sun at the hour picked, turned into the model's axes.
+  // The building's shadows from the sun at the hour picked, turned into the model's axes (faded by the
+  // sun getting through, sunVisible: the page's fadeLayers).
   castShadows(north = this.state?.north) {
     if (!this.state) return;
     const sun = this.sunAt();
@@ -223,6 +225,45 @@ export class SkyDome {
   sunAt() {
     const s = this.state, p = solarPosition(s.doy, this.at ?? s.hour - 0.5, 'std');
     return { ...p, v: sunVec(p.alt, p.az) };
+  }
+  // Weather on (Display settings ▸ Sun ▸ Weather icon): how much of the sun shows at the time shown, in
+  // tenths: 1 less the weather file's total sky cover for the hour (tenths); where the file has none, the
+  // hour's direct normal radiation over a clear sky's (sky.js sunThrough), to the tenth. 1 with it off or
+  // no weather file. The shadows fade with it, and a cloud covers the sun's icon by as much.
+  sunVisible() {
+    if (!this.weatherShown) return 1;
+    return this.weatherNow()?.share ?? 1;
+  }
+  // The weather file's hour at the time shown: { dni (W/m2), skyCover (tenths, or null where the file has
+  // none), share (0 to 1: in tenths, or between them with Interpolate on, state.interp) }, or null without
+  // a weather file or with the sun down.
+  weatherNow() {
+    const s = this.state, w = s?.weather?.hours;
+    if (!w) return null;
+    const at = this.at ?? s.hour - 0.5, sun = this.sunAt();
+    if (!(sun.alt > 0)) return null;
+    if (s.interp) {
+      // Interpolate on: as the page's weather, each row the value at its hour's end, in a straight line
+      // between (so the cloud slides and the shadows fade through the hour)
+      const H = (s.doy - 1) * 24 + at, k = Math.floor(H), f = H - k, row = (i) => w[((i % 8760) + 8760) % 8760];
+      const a = row(k - 1), b = row(k);
+      if (!a || !b) return null;
+      const mix = (x, y) => x + (y - x) * f, sc = a.skyCover !== null && b.skyCover !== null ? mix(a.skyCover, b.skyCover) : null, dni = mix(a.dni, b.dni);
+      return { dni, skyCover: sc, share: sc !== null ? 1 - Math.min(10, Math.max(0, sc)) / 10 : sunThrough(sun.alt, dni) };
+    }
+    const h = w[(s.doy - 1) * 24 + Math.min(23, Math.max(0, Math.floor(at)))];
+    if (!h) return null;
+    const sc = h.skyCover ?? null;
+    return { dni: h.dni, skyCover: sc, share: sc !== null ? 1 - Math.min(10, Math.max(0, sc)) / 10 : Math.round(10 * sunThrough(sun.alt, h.dni)) / 10 };
+  }
+  // Pointing at the sun with the weather icon shown: its hour's weather in a tip by the pointer.
+  weatherTip(e) {
+    const w = e && this.weatherShown ? this.weatherNow() : null;
+    if (!this.tip) { this.tip = Object.assign(document.createElement('div'), { className: 'windtip', hidden: true }); document.body.appendChild(this.tip); }
+    this.tip.hidden = !w;
+    if (!w) return;
+    this.tip.textContent = `${w.skyCover !== null ? `Sky cover ${+w.skyCover.toFixed(1)}/10` : `Sun ${+(10 * w.share).toFixed(1)}/10 (the file has no sky cover)`} | ${w.dni.toFixed(1)} W/m² direct`;
+    Object.assign(this.tip.style, { left: `${e.clientX + 14}px`, top: `${e.clientY + 14}px` });
   }
 
   // The labels, the sun and the knob, redrawn with the view.
@@ -262,9 +303,10 @@ export class SkyDome {
         if (q && o) {
           const L = Math.hypot(o[0] - q[0], o[1] - q[1]) || 1, u = [(o[0] - q[0]) / L, (o[1] - q[1]) / L];
           out.push(line(q[0], q[1], o[0] - u[0] * 2, o[1] - u[1] * 2, { stroke: 'var(--sun)', w: 1.1 }), head(o[0], o[1], u[0], u[1], 'var(--sun)', 7, 3));
-          out.push(circle(q[0], q[1], 11, { fill: 'var(--sun)', opacity: 0.18 }), circle(q[0], q[1], 7, { fill: 'var(--sun)', stroke: 'var(--panel)', 'stroke-width': 1.2 }));
+          if (this.weatherShown && s.weather) out.push(weatherIcon(q[0], q[1], 1 - this.sunVisible()));
+          else out.push(circle(q[0], q[1], 11, { fill: 'var(--sun)', opacity: 0.18 }), circle(q[0], q[1], 7, { fill: 'var(--sun)', stroke: 'var(--panel)', 'stroke-width': 1.2 }));
           // Azimuth from due south, east negative, as sun charts give it.
-          if (this.sunLabels) out.push(`<g opacity="${this.sunLabelOpacity}">${label(q[0], q[1] - 14, `β ${sun.alt.toFixed(1)}° | az ${wrap180(sun.az - 180).toFixed(1)}°`, { size: 9, fill: 'var(--ink2)' })}</g>`);
+          if (this.sunLabels && this.sunAngle) out.push(`<g opacity="${this.sunLabelOpacity}">${label(q[0], q[1] - 14, `β ${sun.alt.toFixed(1)}° | az ${wrap180(sun.az - 180).toFixed(1)}°`, { size: 9, fill: 'var(--ink2)' })}</g>`);
           this.marks.sun = q; this.marks.ray = [q, o];
         }
       }
@@ -315,19 +357,23 @@ export class SkyDome {
       if (e.button !== 0 || this.view.sections.placing) return;
       const h = this.handleAt(e);
       if (!h) return;
+      this.weatherTip(null);
       e.stopImmediatePropagation();
       canvas.setPointerCapture(e.pointerId);
       this.drag = { ...h, start: at(e), moved: false, north: this.state.north, doy: this.state.doy, hour: this.state.hour };
     }, true);
+    canvas.addEventListener('pointerleave', () => this.weatherTip(null));
     canvas.addEventListener('pointermove', (e) => {
-      if (!this.drag) { canvas.style.cursor = this.handleAt(e) ? 'grab' : canvas.style.cursor === 'grab' ? '' : canvas.style.cursor; return; }
+      if (!this.drag) { const h = this.handleAt(e); canvas.style.cursor = h ? 'grab' : canvas.style.cursor === 'grab' ? '' : canvas.style.cursor; this.weatherTip(h?.kind === 'sun' && !e.buttons ? e : null); return; }
       const d = this.drag, m = at(e);
       if (!d.moved && Math.hypot(m[0] - d.start[0], m[1] - d.start[1]) < CLICK_PX) return;
       d.moved = true;
       canvas.style.cursor = 'grabbing';
       if (d.kind === 'sun') {
-        // The date and hour whose sun is drawn nearest the pointer, kept on its side of the year.
-        const R = this.state.R, got = pickSun(d.doy, 'std', m[0] - d.off[0], m[1] - d.off[1], (v) => this.P(v.map((x) => x * R)));
+        // Along the day's path: the hour whose sun is drawn nearest the pointer. With Ctrl held, any
+        // time of year: the date and hour nearest, kept on its side of the year.
+        const R = this.state.R, proj = (v) => this.P(v.map((x) => x * R)), x = m[0] - d.off[0], y = m[1] - d.off[1];
+        const got = e.ctrlKey || e.metaKey ? pickSun(d.doy, 'std', x, y, proj) : pickHour(d.doy, 'std', x, y, proj);
         if (!got) return;
         // the sun, and the time picked, to the minute
         const at = Math.min(24 - 1 / 60, Math.max(0, Math.round(got.hour * 60) / 60)), hour = Math.min(24, Math.floor(at) + 1);
