@@ -555,6 +555,37 @@ Running EnergyPlus is central to the tool, not an extra: it is how a design chan
 
 **macOS would need** a menu-bar app (Swift, or the same split: a small native shell around node and the runner) in a signed and notarized `.app`. The `seep` scheme goes in `CFBundleURLTypes` in its Info.plist, and macOS registers it when the app is first opened from `/Applications` (or `~/Applications`, without admin rights). An unsigned app is blocked by Gatekeeper outright, so an Apple Developer ID ($99 a year) and notarization are needed. EnergyPlus's macOS installer puts 23.1 in `/Applications/EnergyPlus-23-1-0`, where `findEnergyPlus` already looks. Updates: Sparkle, or the same "download the new one" offer from the page.
 
+### To do: runs in any EnergyPlus from 23.1 on, without converting (studied 10 Dec, not built)
+
+**Why.** Converting each model with the transition programs (launcher 0.2.0) costs about a minute a run. Running a newer version directly costs nothing per run, and lets the tool favour the newest version installed. It can still pick an older one to match results already made: Emmenweid's are 23.1.
+
+**How different the versions are.** Compared from the versions' own schemas (the `.idd` files in 25.1's `PreProcess/IDFVersionUpdater`). The sample was the object types in Emmenweid, the populated Rhino example and 40 reruns: 74 types, 7 of them the tool's own `NVV:` records.
+- **Inputs, 23.1 to 25.1:** 63 of the 67 EnergyPlus types are unchanged. EnergyPlus would reject two things as written:
+  - Lights and ElectricEquipment: `watts_per_zone_floor_area` became `watts_per_floor_area` (24.1).
+  - People: the mean radiant temperature choice `ZoneAveraged` became `EnclosureAveraged`.
+
+  The other changes are new optional fields whose defaults keep the old behaviour: Sizing:Zone's Type of Space Sum to Use, and ZoneInfiltration:DesignFlowRate's Density Basis (default Outdoor). BuildingSurface:Detailed gained an outside boundary choice, Space.
+- **Outputs:** two renames (`Report Variables … .csv` in the same folder):
+  - Zone Windows Total Transmitted Solar Radiation became Enclosure Windows … (24.2). The results reader takes both since 0.2.0.
+  - Zone Ventilation Air Change Rate became Zone Ventilation Current Density Air Change Rate (25.1). `massing.js` requests it, but nothing reads it.
+- **Results:** the same model for a year, 25.1 against 23.1 (METHODS.md, Runs in a newer EnergyPlus): zone air within 0.14 °C, surfaces within 0.08 °C, hourly airflows apart in places. That is the versions' difference, whichever way the model gets there.
+
+**Plan.**
+1. **Keep the tool's model in 23.1's shape, and translate only at its edges.** Loads, massing, edits and import all read 23.1's field names, and none of them changes.
+2. **Generate the table of differences.** A script (beside `tools/build-idd.mjs`) compares each version's `Energy+.schema.epJSON` with 23.1's: fields and choices renamed, required fields added. It writes `src/model/eplus-versions.js`, with each version marked as checked or not.
+3. **Translate when running.** The runner sets the version, applies the table and runs the chosen EnergyPlus directly. A version not yet checked goes through the transition programs, as now, so a new release works the day it comes out (slowly).
+4. **Choose the version.**
+   - The newest installed by default.
+   - With results loaded, their own version, if installed: an .eso names its version in its header.
+   - An override on File ▸ EnergyPlus.
+   - `/status` lists the versions installed. The page sends the one chosen with each run (runner version 4, `RUNNER_WANT` with it).
+5. **Read newer models.** The table, backwards, when an .epJSON from a newer version is opened. A newer .idf already reads correctly, because its fields go by position.
+6. **Test.** For each version: the model translated directly must equal what the transition programs make of it (a test that checks the table itself), and one comparison run against 23.1.
+
+**Effort and upkeep.**
+- **Effort:** about one to two days. The table script and the translation are half a day; the version choice and the page about half a day; tests and runs the rest. Here only 23.1 and 25.1 are installed to check against.
+- **Upkeep:** each EnergyPlus release (about two a year) needs three things: the table script rerun, its release notes read for changes in behaviour a schema cannot show, and one comparison run. Until then the fallback converts.
+
 ## Modelling and editing (planned 30 Oct)
 
 **Decided 30 Oct.** ClimateStudio is never a dependency: it is a validation reference during development, and compatibility is one way (the tool reads ClimateStudio's `.epJSON`, `.eso` and `.epw`; nothing goes back). The tool must model from scratch and write its own `.epJSON`, and an imported model must be editable the same way. Modelling stays simple: masses and planes, with settings assigned to them (assemblies, zones, occupancy, mechanical ventilation). Complex HVAC is out of scope; heating, cooling and mechanical ventilation are EnergyPlus's ideal loads with outdoor air, as ClimateStudio writes them.
