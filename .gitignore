@@ -70,3 +70,6 @@ desktop.ini
 
 # the Rhino example (a small test model made for the tool, not course material)
 !data/rhino/pancake-slab.3dm
+
+# The launcher build (tools/launcher/build.mjs)
+tools/launcher/dist/

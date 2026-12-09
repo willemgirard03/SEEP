@@ -70,6 +70,7 @@ code{font-family:var(--mono); font-size:12px; background:var(--panel); border:1p
 .minibtn:hover:not(:disabled){border-color:var(--glass); color:var(--ink)}
 .minibtn:disabled{opacity:.4; cursor:default}
 .minibtn[hidden]{display:none}
+a.minibtn{text-decoration:none; margin-left:4px}
 .minibtn[aria-pressed=true]{background:var(--poche); color:#fff; border-color:var(--poche)}
 .minibtn.iconbtn{display:inline-flex; align-items:center; justify-content:center; padding:3px 6px; line-height:0}
 .linkbtn{border:0; background:none; color:var(--glass); text-decoration:underline; padding:0 2px; font-size:11.5px; cursor:pointer}

@@ -54,9 +54,10 @@
       <span id="status" class="cbval"></span></span>
     <span class="ribgrp"><span class="ribttl">Export</span><button type="button" class="minibtn" id="export" disabled title="Save the model as it stands, with the tool's changes, as .epJSON">Export .epJSON</button><button type="button" class="minibtn" id="export-idf" disabled title="Save the model as it stands, with the tool's changes, as an .idf (EnergyPlus's text input)">Export .idf</button></span>
     <span class="ribgrp"><span class="ribttl">EnergyPlus</span><output id="eplus-status" class="cbval"></output>
+      <button type="button" class="minibtn" id="eplus-connect" hidden title="Open the Seep launcher, which links this page to EnergyPlus on this computer (the first time, the browser asks to); Run does the same before running">Connect</button>
       <details class="dd" id="downloads"><summary title="What running EnergyPlus from the tool needs on this computer, and where to get it">Downloads</summary><div class="ddmenu dllist">
         <a href="https://github.com/NREL/EnergyPlus/releases/tag/v23.1.0" target="_blank" rel="noopener" title="EnergyPlus 23.1.0, the version the tool's models are written for: its installer, for Windows, macOS or Linux (NREL's releases on GitHub). Installed where the installer suggests, the tool finds it; other versions can stay beside it">EnergyPlus 23.1.0</a>
-        <a href="https://nodejs.org/en/download" target="_blank" rel="noopener" title="Node.js (its LTS version), which the tool's runner needs to run EnergyPlus for the page">Node.js</a>
+        <a id="launcher-dl" href="#" title="The Seep launcher, for Windows: it links this page to EnergyPlus on this computer. Double-click to install (no administrator rights needed); Run then opens it">Seep launcher (Windows)</a>
         <a href="https://github.com/willemgirard03/natural-ventilation-visualizer" target="_blank" rel="noopener" title="The tool itself, with its runner: Code ▸ Download ZIP, or clone it">The tool</a>
       </div></details></span>
   </div>
@@ -143,7 +144,7 @@
     <output id="room-air-status" class="cbnote ribnote"></output>
   </div>
   <div class="ribbon" data-panel="run" hidden>
-    <span class="ribgrp"><span class="ribttl">EnergyPlus</span><span class="barsel"><button type="button" class="minibtn" id="run-eplus" disabled>Run EnergyPlus</button>
+    <span class="ribgrp"><span class="ribttl">EnergyPlus</span><span class="barsel"><button type="button" class="minibtn" id="run-eplus" disabled>Run EnergyPlus</button><a id="launcher-offer" class="minibtn" href="#" hidden title="No Seep launcher answered: it links this page to EnergyPlus on this computer. Download and double-click it to install, then Run again">Get the launcher</a>
       <select id="run-period" title="The week ending on the date picked, laid over the results loaded; or the whole year, which replaces them (a few minutes)"><option value="week">Week to date</option><option value="year">Whole year</option></select></span>
       <span class="barslide"><span class="tipped" title="How finely the week's results are kept: 10, 20, 30 or 60 min. EnergyPlus always runs at the model's timestep (10 min; EnergyPlus advises no fewer than 6 an hour), so a longer step does not run faster: its zone temperatures, CO₂, surface temperatures and window openings are averaged to steps of this length. Finer steps show the windows opening and shutting as EnergyPlus ran them, rather than an hour's average. A whole year is kept hourly.">Step</span><input type="range" id="run-step" min="0" max="3" step="1" value="0"> <output id="run-step-value" class="opv">10 min</output></span>
       <label class="chk" title="System-less building, as the 2226 buildings: the model's heating, cooling and mechanical outdoor air (ClimateStudio's ideal-loads units) are taken out of the rerun. Fresh air comes through windows, opened by EnergyPlus when a room's CO2 or its area-rate tracer nears its ASHRAE 62.1 limit while occupied (rooms without windows open their doors), and toilets get a small exhaust fan. Off: the model's own systems run."><input type="checkbox" id="run-systemless" checked> System-less</label>

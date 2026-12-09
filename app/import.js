@@ -1557,7 +1557,7 @@ function linkStates() {
 // year: the whole year, replacing the results; otherwise the week ending on the date picked, laid over them.
 async function rerun(year = false) {
   if (rerunning || !weather || !runner || (!year && !results)) return;
-  const file = $('weather-file').value, local = $('weather-file').selectedOptions[0]?.file;
+  const file = $('weather-file').value, opt = $('weather-file').selectedOptions[0];
   const [a, b] = year ? [1, 365] : rerunWeek(), da = dateOf(a), db = dateOf(b);
   const forModel = model, label = year ? 'whole year' : `${da.label}–${db.label}`;
   // Windows open as far as their sashes allow; EnergyPlus's control then opens them up to that.
@@ -1581,8 +1581,9 @@ async function rerun(year = false) {
   const t0 = Date.now();
   const tick = setInterval(() => { $('stale').textContent = `Running EnergyPlus for ${label}… ${Math.round((Date.now() - t0) / 1000)} s`; }, 500);
   try {
-    // A weather file loaded from this computer goes with the model; the server's own go by name.
-    const weatherBody = local ? { weatherText: await local.text() } : { weather: file };
+    // A weather file loaded from this computer, or one the web copy bundles, goes with the model; the
+    // server's own go by name (the launcher's runner has none).
+    const weatherBody = opt?.file ? { weatherText: await opt.file.text() } : opt?.url ? { weatherText: await fetch(opt.url).then((r) => r.text()) } : { weather: file };
     const res = await fetch(`${runnerBase}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ epjson, ...weatherBody }) });
     const out = await res.json();
     if (!res.ok) throw new Error(out.error);
@@ -1631,7 +1632,12 @@ function runStatus(note = runNote) {
   const est = s || (other ? (per === 'year' ? other * 52 : other / 52) : 0), t = (x) => (x >= 90 ? `${Math.round(x / 60)} min` : `${Math.max(1, Math.round(x))} s`);
   $('results-status').textContent = (est ? `Last run: ${s ? t(s) : `about ${t(est)} (from the ${per === 'year' ? "week's" : "year's"})`}` : '') + (est && note ? ' | ' : '') + note;
 }
-$('run-eplus').addEventListener('click', () => rerun($('run-period').value === 'year'));
+// Run: with no runner found, the click opens the Seep launcher (connect) and runs once it answers.
+$('run-eplus').addEventListener('click', async () => {
+  if (runnerBase && runner) await findRunner(); // (still there? a launcher may have been quit)
+  if (!runner && !(await connect())) return;
+  if (runnerStatus?.energyplus) rerun($('run-period').value === 'year');
+});
 // The week's results step: 10, 15, 20, 30 or 60 min.
 const RUN_STEPS = [10, 20, 30, 60]; // all from EnergyPlus's 10-minute timesteps
 const runStep = () => RUN_STEPS[Number($('run-step').value)] ?? 60;
@@ -1905,30 +1911,65 @@ function setWeather(w) {
   applyHour();
 }
 // Running EnergyPlus needs a runner on this computer (tools/serve.mjs): the server this page came
-// from, or, for the web demo, one started at RUNNER. runnerBase: where the runner is; runnerStatus: its answer.
+// from, or one at RUNNER: the Seep launcher's (tools/launcher), which seep://start opens, or a
+// developer's npm run serve. runnerBase: where the runner is; runnerStatus: its answer.
 const RUNNER = 'http://localhost:8000';
+const LAUNCHER = 'https://github.com/willemgirard03/natural-ventilation-visualizer/releases/latest/download/SeepSetup.exe';
 let runner = false, runnerBase = '', runnerStatus = null, yearPicked = false;
+// connecting: the launcher asked for and not yet answered; noLauncher: it did not answer in time.
+let connecting = null, noLauncher = false;
+// Opens the launcher through its seep:// link (browsers allow this only on a click; the first time
+// they ask whether to) and waits for its runner: true once found. A hidden frame opens the link, so
+// that a browser without the launcher shows its error there, not in place of the page. With no
+// answer after a few seconds, the launcher's download is offered; the page waits half a minute in all
+// (the first time, the browser's question is answered in that time).
+function connect() {
+  if (connecting) return connecting;
+  const f = Object.assign(document.createElement('iframe'), { hidden: true, src: 'seep://start' });
+  document.body.append(f);
+  const t0 = Date.now();
+  connecting = (async () => {
+    updateRun();
+    while (!runner && Date.now() - t0 < 30000) {
+      await new Promise((r) => setTimeout(r, 600));
+      await findRunner();
+      if (!runner && !noLauncher && Date.now() - t0 > 6000) { noLauncher = true; updateRun(); }
+    }
+    f.remove();
+    connecting = null;
+    noLauncher = !runner;
+    updateRun();
+    return runner;
+  })();
+  return connecting;
+}
 function updateRun() {
   const b = $('run-eplus'), week = $('run-period').querySelector('option[value=week]');
   // Without results only the whole year can run; the week comes back once there are some, unless a year was picked.
   week.disabled = !results;
   $('run-period').value = results && !yearPicked ? 'week' : 'year';
   $('run-step').disabled = $('run-period').value === 'year'; // a year is kept hourly
-  b.disabled = !runner || !runnerStatus?.energyplus || !model || !weather || rerunning;
+  b.disabled = (runner && !runnerStatus?.energyplus) || !model || !weather || rerunning || !!connecting;
   eplusStatus();
-  b.title = !runner ? `Running EnergyPlus needs the runner on this computer: in the tool's folder, run npm run serve (with Node.js and EnergyPlus 23.1 installed). This page then finds it at ${RUNNER.replace('http://', '')}.`
+  b.title = connecting ? 'Opening the Seep launcher, which runs EnergyPlus on this computer'
+    : !runner ? `Opens the Seep launcher on this computer (the first time, the browser asks to), then runs EnergyPlus${noLauncher ? '. No launcher answered: install it (File ▸ Downloads)' : ''}`
     : !runnerStatus?.energyplus ? `This computer has no EnergyPlus 23.1${runnerStatus?.others?.length ? ` (it has ${runnerStatus.others.join(', ')}: the tool's models are written for 23.1)` : ''}: install it (File ▸ Downloads).`
     : !model ? 'Load a model first' : !weather ? 'Pick a weather file first'
     : 'Run EnergyPlus on this model with the windows, doors and sashes as set now, and read its results in';
 }
+for (const id of ['launcher-dl', 'launcher-offer']) $(id).href = LAUNCHER;
+$('eplus-connect').addEventListener('click', () => connect());
 // File ▸ EnergyPlus: whether runs can be made on this computer, and with what
 function eplusStatus() {
   const o = $('eplus-status');
   if (!o) return;
   const s = runnerStatus, ok = runner && !!s?.energyplus;
-  o.textContent = !runner ? 'not reached' : ok ? `${s.energyplus} found` : s?.others?.length ? `${s.others.join(', ')} found: needs 23.1` : 'not found: needs 23.1';
+  o.textContent = connecting ? (noLauncher ? 'no answer yet…' : 'connecting…') : !runner ? (noLauncher ? 'no launcher' : 'not reached') : ok ? `${s.energyplus} found` : s?.others?.length ? `${s.others.join(', ')} found: needs 23.1` : 'not found: needs 23.1';
   o.dataset.ok = ok ? '1' : '0';
-  o.title = !runner ? `Runs need the tool's runner on this computer (with Node.js and EnergyPlus 23.1 installed: File ▸ Downloads); this page looks for it at ${RUNNER.replace('http://', '')}`
+  $('eplus-connect').hidden = runner;
+  $('eplus-connect').disabled = !!connecting;
+  $('launcher-offer').hidden = runner || !noLauncher;
+  o.title = !runner ? `Runs need the Seep launcher on this computer, with EnergyPlus 23.1 (File ▸ Downloads): Run or Connect opens it; this page finds it at ${RUNNER.replace('http://', '')}`
     : ok ? `EnergyPlus ${s.energyplus}, the version the tool's models are written for: runs are made on this computer`
     : `EnergyPlus 23.1 is not installed where its installer puts it${s?.others?.length ? `; ${s.others.join(', ')} is, but the tool's models are written for 23.1 (a model of one version is not read by another without converting it)` : ''}: install 23.1 (File ▸ Downloads), beside any other`;
 }
