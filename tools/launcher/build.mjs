@@ -29,7 +29,7 @@ const DIST = path.join(HERE, 'dist');
 const CSC = path.join(process.env.WINDIR || 'C:/Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
 if (process.platform !== 'win32' || !existsSync(CSC)) throw new Error(`Needs Windows and its C# compiler (${CSC}).`);
 // The launcher's version: in Settings > Apps, its files' properties and the runner's /status.
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const NODE_LICENSE = path.join(HERE, `node-LICENSE-${process.version}.txt`);
 if (!existsSync(NODE_LICENSE)) throw new Error(`No ${path.basename(NODE_LICENSE)}: save https://github.com/nodejs/node/blob/${process.version}/LICENSE (raw) there.`);
 

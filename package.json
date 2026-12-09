@@ -1,5 +1,5 @@
 {
-  "name": "natural-ventilation-visualizer",
+  "name": "seep",
   "version": "0.1.0",
   "private": true,
   "description": "Real-time natural ventilation visualizer for architecture students, aligned with EnergyPlus and ClimateStudio",

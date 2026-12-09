@@ -1920,7 +1920,7 @@ const RUNNER = 'http://localhost:8000';
 // an old launcher, still runs, and the page offers the new launcher.
 const RUNNER_WANT = 3; // (3: models converted for a newer EnergyPlus)
 const outdated = () => runner && !!runnerBase && (runnerStatus?.runner ?? 0) < RUNNER_WANT;
-const LAUNCHER = 'https://github.com/willemgirard03/natural-ventilation-visualizer/releases/latest/download/SeepSetup.exe';
+const LAUNCHER = 'https://github.com/willemgirard03/SEEP/releases/latest/download/SeepSetup.exe';
 let runner = false, runnerBase = '', runnerStatus = null, yearPicked = false;
 // connecting: the launcher asked for and not yet answered; noLauncher: it did not answer in time.
 let connecting = null, noLauncher = false;

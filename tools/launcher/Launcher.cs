@@ -30,7 +30,7 @@ static class Launcher
 {
     public const int Port = 8000;
     public const string Want = "23.1";
-    public const string WebTool = "https://willemgirard03.github.io/natural-ventilation-visualizer/";
+    public const string WebTool = "https://willemgirard03.github.io/SEEP/";
     public const string EnergyPlusPage = "https://github.com/NREL/EnergyPlus/releases/tag/v23.1.0";
     public const string MutexName = "Local\\SeepLauncher";
     public const string ShowEvent = "Local\\SeepLauncherShow";

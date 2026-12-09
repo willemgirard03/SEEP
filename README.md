@@ -1,77 +1,59 @@
-# Natural Ventilation Visualizer
+# Seep
 
-A browser tool that shows architecture students how air moves through their building — in plan, section and 3D, in real time — using the same model they build for ClimateStudio thermal analysis, or one set up without ClimateStudio.
+Seep shows how air moves through a building. Draw a massing or open your own model, put people, furniture and lights in its rooms, run it through the year in EnergyPlus, and watch the air come in, warm, rise and leave, in plan, section and 3D, with the comfort of the people in each room.
 
-ClimateStudio reports zone temperatures and ventilation rates but shows no airflow pattern. This tool fills that gap: particle flows for whole-building strategies (atria, double-height spaces, stacks, cross ventilation), sash geometry, and the resulting comfort in rooms. EnergyPlus is the reference engine, and the tool's solvers are checked against it.
+It is made for architects and architecture students working on natural ventilation: windows, stacks, atria and cross ventilation, early in a design, when the building can still change.
 
-Not in scope: annual energy simulation, HVAC, or validated quantitative CFD.
+**Open Seep: <https://willemgirard03.github.io/SEEP/>**
 
-## Try it
+It runs in the browser. Nothing is uploaded: your files stay on your computer.
 
-**Web demo: <https://willemgirard03.github.io/natural-ventilation-visualizer/>**
+## What it does
 
-Open a model's `.epJSON`, and optionally its EnergyPlus results (`.eso`) and a weather file (`.epw`); ClimateStudio writes the first two into its results folder. Nothing is uploaded: the files stay in the browser. To try it without files of your own: File ▸ Emmenweid 2226 (an example model with its EnergyPlus results; a Vancouver weather file is picked for you), or File ▸ New massing. Run EnergyPlus needs the tool's helper on your own computer (`npm run serve`, see Development below) and EnergyPlus 23.1 at `C:\EnergyPlus-23.1.0`; with the helper running, the web demo uses it too. Other versions of EnergyPlus are not supported yet.
+- **Opens your model.** EnergyPlus `.epJSON` and `.idf` files (ClimateStudio's among them) and Rhino `.3dm` files. Or draw a massing in Seep.
+- **Models and edits the building.** Walls, zones, windows and doors in plans and 3D: push and pull, merge, align, roofs and cuts. Assemblies and space uses come from a library, dropped onto rooms.
+- **Puts people in it.** People, furniture and lights are drawn into rooms. Each room has its typical and maximum number of people. Schedules say when the rooms fill, and layouts can change through the year: a workday, an open house.
+- **Runs EnergyPlus.** A year or a week, with an airflow network through every window, door and crack. Windows open to bring in fresh air, by CO₂ and by the floor area's share. The results come back into the same model.
+- **Shows the air.** Particles carried by the air inside the rooms, worked out on a 3D grid from EnergyPlus's flows and temperatures. Plans and cuts coloured by temperature or air speed. A wind rose from the weather file. A day played hour by hour.
+- **Shows comfort.** People coloured by how comfortable they are, by the adaptive model or PMV, and moving as they feel: panting and wiping their foreheads when too warm, shivering and warming their hands when too cold.
 
-## Status
+How each of these is worked out, where the method comes from, and how it has been checked against EnergyPlus: [METHODS.md](METHODS.md).
 
-Early development. See [PLAN.md](PLAN.md) for the full plan, requirements, findings and schedule.
+Not in scope: HVAC design, energy compliance, or validated CFD. Seep is for seeing and comparing, early.
 
-How the air is worked out, where each method comes from and how far it has been checked: [METHODS.md](METHODS.md).
+## Run EnergyPlus from the browser
 
-## Contents
+Seep runs EnergyPlus on your own computer through a small launcher.
 
-| Path | What it is |
+1. Install [EnergyPlus](https://github.com/NREL/EnergyPlus/releases/tag/v23.1.0). 23.1 runs models as they are; a newer version also works, with each model converted first, which adds about a minute.
+2. Install the launcher (Windows): [SeepSetup.exe](https://github.com/willemgirard03/SEEP/releases/latest/download/SeepSetup.exe). It installs for you alone, with no administrator rights, and needs nothing else.
+3. Press **Run** in Seep. The launcher starts by itself, and its window says **Live** while it links Seep to EnergyPlus.
+
+The launcher is not code-signed yet, so Windows SmartScreen may warn the first time: **More info ▸ Run anyway**. A macOS launcher is planned.
+
+## Try it without a model
+
+The start page has examples, among them a Rhino model already filled with people, furniture and lights. File ▸ New massing starts from nothing.
+
+## Developing
+
+Needs [Node.js](https://nodejs.org) 22 or later. There is no build step: the page is plain JavaScript modules.
+
+```
+npm test        # the tests
+npm run serve   # serves Seep at http://localhost:8000/app/import.html and runs EnergyPlus for it
+```
+
+| Path | What it holds |
 | --- | --- |
-| `prototype/section-airflow.html` | Phase 1 2D section prototype. Open it in any browser. |
-| `src/model/` | Project model: `.epJSON` importer and exporter, airflow network export, tool-added interior doors, geometry, constructions, schedules. Plain JavaScript modules, no build step. |
-| `src/solver/` | Airflow network solver (zone pressures and flows through every crack, window and door, matching EnergyPlus), flow streams, ideal flow inside rooms, the 3D grid solver (buoyancy, heat gains, flow through doors) and the particle tracer. |
-| `app/import.html` | Model import page: load an `.epJSON`, see it in 3D, see zones, windows, constructions and model checks, export it again. |
-| `app/view3d.js` | 3D view of the model (three.js): surfaces by type or zone, windows, shading, a horizontal cut, selection, model-check problems in red. |
-| `app/particles.js` | Airflow particles in the 3D view, carried by the room flow field. |
-| `app/windrose.js` | Wind rose on the ground around the building, from the weather file. |
-| `tests/` | Automated tests (`npm test`), including checks against EnergyPlus's own reading of the two example models. |
-| `tools/run_alignment.py` | EnergyPlus alignment test: re-runs a ClimateStudio model and compares with ClimateStudio's results. |
-| `tools/run_energyplus.py` | Runs EnergyPlus 23.1 on any `.epJSON` with the examples' weather file. |
-| `tools/check_solver.mjs` | Checks the network solver against an EnergyPlus run, step by step. |
-| `tools/compare_eso.py` | Compares two EnergyPlus `.eso` result files output by output; used by the alignment test. |
-| `tools/cs_desktop_kit/` | ClimateStudio inspection scripts (see its README). |
-| `PLAN.md` | Project plan; read first at the start of every session. |
-| `METHODS.md` | Methods and sources: every method the simulation uses, its source, and its validation status. |
-| `HANDOFF.md` | Notes from the planning chat. |
-
-## Development
-
-Needs [Node.js](https://nodejs.org) 22 or later (development only; the tool itself runs in a browser).
-
-```
-npm test        # run the tests; the example-model tests are skipped if E:\ARCH 540\A2 is not present
-npm run serve   # serve the repository at http://localhost:8000 and open the import page; offers the two course examples when A2 is present, and runs EnergyPlus for Run EnergyPlus
-```
-
-Browsers load JavaScript modules only over http, so open the pages through `npm run serve` rather than by double-clicking them.
-
-## EnergyPlus alignment test
-
-```
-python tools/run_alignment.py example02 [--repeat]
-```
-
-Runs EnergyPlus 23.1.0 (the build ClimateStudio 2.2 uses) on ClimateStudio's own input file and compares every hourly output with ClimateStudio's results; the report goes to `runs/<case>/report.txt`. Requires Python 3 with no extra packages (Rhino 8's Python works: `%USERPROFILE%\.rhinocode\py39-rh8\python.exe`).
-
-EnergyPlus is kept outside this repository, and it must run from an internal drive: it crashes at startup from an exFAT drive. The script uses `C:\EnergyPlus-23.1.0` (or `--energyplus`, or the `EPLUS_DIR` environment variable) and, if it is missing, copies the ~125 MB needed from `E:\ARCH 540\tools\EnergyPlus-23.1.0` in a few seconds.
-
-To check a file written by the tool, export it and pass it with `--input`; the results must be identical to the original's:
-
-```
-node tools/export_epjson.mjs "../Example 02/Results/2226_Emmenweid.epJSON" runs/roundtrip/example02.epJSON
-python tools/run_alignment.py example02 --input runs/roundtrip/example02.epJSON
-```
-
-To compare any two result files directly: `python tools/compare_eso.py reference.eso candidate.eso`.
-
-## Data
-
-Course models and simulation results are not included: they are not ours to publish, and `.eso` and shading files run to hundreds of megabytes. Scripts refer to them by path on the local drive.
+| `app/` | The page: views, modelling tools, people and furniture, schedules, the room air's worker |
+| `src/model/` | The model: reading and writing EnergyPlus files, massings, edits, occupancy, the airflow network, results, comfort |
+| `src/solver/` | The airflow network solver, the 3D room air grid and the particle tracer |
+| `tools/serve.mjs` | The local runner: serves the page and runs EnergyPlus |
+| `tools/launcher/` | The Windows launcher and its installer (`node tools/launcher/build.mjs`) |
+| `tests/` | Automated tests, including checks against EnergyPlus's own results |
+| `METHODS.md` | Every method, its source and how it was tested |
+| `PLAN.md` | Decisions and what was built when |
 
 ## License
 
