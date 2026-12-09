@@ -1611,7 +1611,9 @@ async function rerun(year = false) {
     setResults(merged, year ? `EnergyPlus run, whole year (${Math.round(out.seconds)} s)` : `${results.name.replace(/; rerun .*$/, '')}; rerun ${label} (${Math.round(out.seconds)} s)`);
     // what the runner left out of the model: objects that run code on the computer (Python plugins,
     // external programs), named after the run
-    if (out.removed?.length) runStatus(`${runNote ? `${runNote} | ` : ''}left out: ${out.removed.join(', ')} (they run code on this computer)`);
+    // what the run was converted for, and what the runner left out of the model
+    const notes = [out.converted && `run in EnergyPlus ${out.energyplus}, the model converted from 23.1`, out.removed?.length && `left out: ${out.removed.join(', ')} (they run code on this computer)`].filter(Boolean);
+    if (notes.length) runStatus(`${runNote ? `${runNote} | ` : ''}${notes.join(' | ')}`);
   } catch (err) {
     $('stale').textContent = `The rerun did not finish: ${err.message}`;
   } finally {
@@ -1916,7 +1918,7 @@ function setWeather(w) {
 const RUNNER = 'http://localhost:8000';
 // The runner version this page is written for (RUNNER_VERSION in tools/serve.mjs): an older one, from
 // an old launcher, still runs, and the page offers the new launcher.
-const RUNNER_WANT = 2;
+const RUNNER_WANT = 3; // (3: models converted for a newer EnergyPlus)
 const outdated = () => runner && !!runnerBase && (runnerStatus?.runner ?? 0) < RUNNER_WANT;
 const LAUNCHER = 'https://github.com/willemgirard03/natural-ventilation-visualizer/releases/latest/download/SeepSetup.exe';
 let runner = false, runnerBase = '', runnerStatus = null, yearPicked = false;
@@ -1957,7 +1959,7 @@ function updateRun() {
   eplusStatus();
   b.title = connecting ? 'Opening the Seep launcher, which runs EnergyPlus on this computer'
     : !runner ? `Opens the Seep launcher on this computer (the first time, the browser asks to), then runs EnergyPlus${noLauncher ? '. No launcher answered: install it (File ▸ Downloads)' : ''}`
-    : !runnerStatus?.energyplus ? `This computer has no EnergyPlus 23.1${runnerStatus?.others?.length ? ` (it has ${runnerStatus.others.join(', ')}: the tool's models are written for 23.1)` : ''}: install it (File ▸ Downloads).`
+    : !runnerStatus?.energyplus ? `This computer has no EnergyPlus 23.1 or newer${runnerStatus?.others?.length ? ` (it has ${runnerStatus.others.join(', ')}: the tool's models are written for 23.1, and cannot be converted to an older version)` : ''}: install 23.1 (File ▸ Downloads).`
     : !model ? 'Load a model first' : !weather ? 'Pick a weather file first'
     : 'Run EnergyPlus on this model with the windows, doors and sashes as set now, and read its results in';
 }
@@ -1968,7 +1970,7 @@ function eplusStatus() {
   const o = $('eplus-status');
   if (!o) return;
   const s = runnerStatus, ok = runner && !!s?.energyplus;
-  o.textContent = connecting ? (noLauncher ? 'no answer yet…' : 'connecting…') : !runner ? (noLauncher ? 'no launcher' : 'not reached') : ok ? `${s.energyplus} found` : s?.others?.length ? `${s.others.join(', ')} found: needs 23.1` : 'not found: needs 23.1';
+  o.textContent = connecting ? (noLauncher ? 'no answer yet…' : 'connecting…') : !runner ? (noLauncher ? 'no launcher' : 'not reached') : ok ? `${s.energyplus} found${s.converts ? ', converting' : ''}` : s?.others?.length ? `${s.others.join(', ')} found: needs 23.1` : 'not found: needs 23.1';
   o.dataset.ok = ok ? '1' : '0';
   $('eplus-connect').hidden = runner;
   $('eplus-connect').disabled = !!connecting;
@@ -1978,6 +1980,7 @@ function eplusStatus() {
   offer.title = old ? 'The Seep launcher on this computer is older than this page: download the new one and double-click it to install over the old (runs are kept)'
     : 'No Seep launcher answered: it links this page to EnergyPlus on this computer. Download and double-click it to install, then Run again';
   o.title = !runner ? `Runs need the Seep launcher on this computer, with EnergyPlus 23.1 (File ▸ Downloads): Run or Connect opens it; this page finds it at ${RUNNER.replace('http://', '')}`
+    : ok && s.converts ? `EnergyPlus ${s.energyplus}, newer than the 23.1 the tool's models are written for: each model is converted for it with EnergyPlus's own transition programs (23.1 to the next version, and on to ${s.energyplus}) before it runs. Results come close to 23.1's, not the same: in a test year, zone air within 0.14 °C. With 23.1 installed beside it, 23.1 runs instead${old ? '. The Seep launcher is older than this page: update it (beside Run, or File ▸ Downloads)' : ''}`
     : ok ? `EnergyPlus ${s.energyplus}, the version the tool's models are written for: runs are made on this computer${old ? '. The Seep launcher is older than this page: update it (beside Run, or File ▸ Downloads)' : ''}`
     : `EnergyPlus 23.1 is not installed where its installer puts it${s?.others?.length ? `; ${s.others.join(', ')} is, but the tool's models are written for 23.1 (a model of one version is not read by another without converting it)` : ''}: install 23.1 (File ▸ Downloads), beside any other`;
 }

@@ -15,6 +15,8 @@ const WANTED = [
   'Surface Inside Face Temperature', 'Surface Outside Face Temperature', 'Surface Inside Face Convection Heat Gain Rate', 'Surface Window Transmitted Beam Solar Radiation Rate', 'Surface Inside Face Conduction Heat Transfer Rate',
   'Zone People Sensible Heating Rate', 'Zone Lights Total Heating Rate', 'Zone Electric Equipment Total Heating Rate',
   'Zone Windows Total Transmitted Solar Radiation Rate', 'Zone Windows Total Heat Gain Rate', 'Zone Windows Total Heat Loss Rate',
+  // (EnergyPlus 24.1 on: the sun through the windows by enclosure, a zone's own unless air boundaries join zones)
+  'Enclosure Windows Total Transmitted Solar Radiation Rate',
   'Zone Air Heat Balance Outdoor Air Transfer Rate', 'Zone Air CO2 Concentration', 'Zone Air Generic Air Contaminant Concentration',
 ];
 export const keepZoneResults = (key, variable) => WANTED.includes(variable);
@@ -157,7 +159,7 @@ function buildingBalance(eso, model, hours) {
     for (const d of s.doors || []) outer.add(String(d).toUpperCase());
   }
   const ppl = sum('Zone People Sensible Heating Rate'), lt = sum('Zone Lights Total Heating Rate'), eq = sum('Zone Electric Equipment Total Heating Rate');
-  const sun = sum('Zone Windows Total Transmitted Solar Radiation Rate'), wg = sum('Zone Windows Total Heat Gain Rate'), wl = sum('Zone Windows Total Heat Loss Rate');
+  const sun = sum('Zone Windows Total Transmitted Solar Radiation Rate') || sum('Enclosure Windows Total Transmitted Solar Radiation Rate'), wg = sum('Zone Windows Total Heat Gain Rate'), wl = sum('Zone Windows Total Heat Loss Rate');
   const air = sum('Zone Air Heat Balance Outdoor Air Transfer Rate'), envelope = sum('Surface Inside Face Conduction Heat Transfer Rate', (n) => outer.has(n));
   if (!sun || !wg || !wl || !air || !envelope) return null;
   const internal = new Float64Array(hours), windows = new Float64Array(hours);

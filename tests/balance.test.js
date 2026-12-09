@@ -48,3 +48,13 @@ test('no balance without the outputs; a week laid over a year keeps the year els
   assert.equal(balanceAt(m2, 0), null);
   assert.equal(balanceAt(m2, 1).air, 1000);
 });
+
+test('EnergyPlus 24.1 on: the sun through the windows by enclosure, read the same', () => {
+  const eso = fakeEso();
+  for (const k of [...eso.series.keys()]) {
+    if (!/Zone Windows Total Transmitted Solar/.test(k)) continue;
+    eso.series.set(k.replace('Zone Windows', 'Enclosure Windows'), eso.series.get(k));
+    eso.series.delete(k);
+  }
+  assert.deepEqual(balanceAt(zoneResults(eso, model, { hours: H }), 0), balanceAt(zoneResults(fakeEso(), model, { hours: H }), 0));
+});

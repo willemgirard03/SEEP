@@ -11,6 +11,9 @@ import { createReadStream, existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripCode } from '../src/model/strip-code.js';
+import { compareVersions, transitionChain } from '../src/model/transitions.js';
+import { writeIDF } from '../src/model/idf.js';
+import IDD from '../src/model/idd-fields.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.argv[2]) || 8000;
@@ -33,8 +36,16 @@ const weatherFiles = () => (existsSync(WEATHER) ? readdirSync(WEATHER).filter((f
 // (C:\EnergyPlusV23-1-0, /Applications/EnergyPlus-23-1-0, /usr/local/EnergyPlus-23-1-0), or in
 // C:\EnergyPlus-23.1.0 (tools/run_alignment.py's copy: EnergyPlus crashes on an exFAT drive), or in
 // the folder EPLUS_DIR names. Other versions installed beside it are found too, to say so.
+// Without 23.1, the newest version installed that can be reached from 23.1 by EnergyPlus's own
+// transition programs (in its PreProcess/IDFVersionUpdater) runs the models, each converted first
+// (convert: the programs, in order; src/model/transitions.js).
 const WANT = '23.1';
 const EXE = process.platform === 'win32' ? 'energyplus.exe' : 'energyplus';
+const updater = (dir) => path.join(dir, 'PreProcess', 'IDFVersionUpdater');
+function chainFor(f) {
+  if (!f.version || f.version === WANT) return [];
+  try { return transitionChain(readdirSync(updater(f.dir)), WANT, f.version); } catch { return null; }
+}
 function findEnergyPlus() {
   const roots = process.platform === 'win32' ? ['C:/'] : process.platform === 'darwin' ? ['/Applications'] : ['/usr/local'];
   const dirs = [process.env.EPLUS_DIR, 'C:/EnergyPlusV23-1-0', '/Applications/EnergyPlus-23-1-0', '/usr/local/EnergyPlus-23-1-0', 'C:/EnergyPlus-23.1.0'].filter(Boolean);
@@ -44,9 +55,13 @@ function findEnergyPlus() {
     const m = /(\d+)[-.](\d+)[-.]\d+$/.exec(path.basename(d));
     return { dir: d, version: m ? `${Number(m[1])}.${Number(m[2])}` : null };
   });
-  // EPLUS_DIR's, whatever its version; else the 23.1 one; the others listed
-  const pick = (process.env.EPLUS_DIR && found.find((f) => f.dir === path.resolve(process.env.EPLUS_DIR))) || found.find((f) => f.version === WANT) || null;
-  return { exe: pick ? path.join(pick.dir, EXE) : null, version: pick?.version ?? null, dir: pick?.dir ?? null, others: [...new Set(found.filter((f) => f.version !== pick?.version).map((f) => f.version).filter(Boolean))] };
+  // EPLUS_DIR's, whatever its version (converted to, when it is newer); else the 23.1 one; else the
+  // newest the models can be converted to; the others listed
+  const newer = found.filter((f) => f.version && compareVersions(f.version, WANT) > 0 && chainFor(f)?.length)
+    .sort((a, b) => compareVersions(b.version, a.version));
+  const pick = (process.env.EPLUS_DIR && found.find((f) => f.dir === path.resolve(process.env.EPLUS_DIR))) || found.find((f) => f.version === WANT) || newer[0] || null;
+  return { exe: pick ? path.join(pick.dir, EXE) : null, version: pick?.version ?? null, dir: pick?.dir ?? null, convert: pick ? chainFor(pick) || [] : [],
+    others: [...new Set(found.filter((f) => f.version !== pick?.version).map((f) => f.version).filter(Boolean))] };
 }
 let EPLUS = findEnergyPlus();
 let running = false;
@@ -54,7 +69,7 @@ async function runEnergyPlus(req, res) {
   const json = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
   if (running) return json(409, { error: 'EnergyPlus is already running.' });
   if (!EPLUS.exe || !existsSync(EPLUS.exe)) EPLUS = findEnergyPlus(); // (installed since the runner started)
-  if (!EPLUS.exe) return json(503, { error: `EnergyPlus ${WANT} not found${EPLUS.others.length ? ` (found ${EPLUS.others.join(', ')}, which the tool's models are not written for)` : ''}: install it from energyplus.net.` });
+  if (!EPLUS.exe) return json(503, { error: `EnergyPlus ${WANT} (or a newer version) not found${EPLUS.others.length ? ` (found ${EPLUS.others.join(', ')}, which the tool's models cannot be converted for)` : ''}: install ${WANT} from energyplus.net.` });
   let body = '';
   for await (const chunk of req) { body += chunk; if (body.length > 50e6) return json(413, { error: 'Model too large.' }); }
   let input;
@@ -74,16 +89,32 @@ async function runEnergyPlus(req, res) {
     const epw = own ? path.join(dir, 'weather.epw') : path.join(WEATHER, input.weather);
     if (own) await writeFile(epw, input.weatherText);
     const start = Date.now();
-    const code = await new Promise((resolve) => {
-      const p = spawn(EPLUS.exe, ['-w', epw, '-d', dir, '-p', 'run', '-s', 'C', path.join(dir, 'run.epJSON')], { stdio: 'ignore' });
+    const exec = (exe, args, cwd) => new Promise((resolve) => {
+      const p = spawn(exe, args, { stdio: 'ignore', cwd });
       p.on('error', () => resolve(-1));
       p.on('close', resolve);
     });
+    // A newer EnergyPlus: the model as an IDF (in 23.1's field order), through each transition
+    // program in turn (each rewrites it in place, keeping .idfold; it reads the versions' .idd files
+    // from its own folder), then run.
+    let model = path.join(dir, 'run.epJSON'), converted = null;
+    if (EPLUS.convert.length) {
+      model = path.join(dir, 'run.idf');
+      await writeFile(model, writeIDF(input.epjson, IDD));
+      for (const t of EPLUS.convert) {
+        const c = await exec(path.join(updater(EPLUS.dir), t), [model], updater(EPLUS.dir));
+        const log = await readFile(path.join(dir, 'run.VCpErr'), 'utf8').catch(() => '');
+        if (c !== 0 || !/Completed Successfully/.test(log)) return json(500, { error: `Converting the model to EnergyPlus ${EPLUS.version} failed at ${t}: ${log.trim().split(/\r?\n/).pop() || `exit ${c}`}` });
+      }
+      for (const x of ['run.idfold', 'run.idfnew']) await rm(path.join(dir, x), { force: true });
+      converted = `${WANT} to ${EPLUS.version}`;
+    }
+    const code = await exec(EPLUS.exe, ['-w', epw, '-d', dir, '-p', 'run', '-s', 'C', model]);
     await rm(path.join(dir, 'runShading.csv'), { force: true });
     const err = await readFile(path.join(dir, 'run.err'), 'utf8').catch(() => '');
     const summary = err.trim().split(/\r?\n/).pop() || '';
     if (code !== 0) return json(500, { error: `EnergyPlus failed (exit ${code}): ${summary.trim()}` });
-    json(200, { seconds: (Date.now() - start) / 1000, summary: summary.trim(), eso: `/runs/live/${stamp}/run.eso`, removed });
+    json(200, { seconds: (Date.now() - start) / 1000, summary: summary.trim(), eso: `/runs/live/${stamp}/run.eso`, removed, energyplus: EPLUS.version, converted });
   } finally {
     running = false;
   }
@@ -92,16 +123,19 @@ async function runEnergyPlus(req, res) {
 // The web demo calls the runner from its own address: it may use the runner's paths, nothing else.
 // Other sites get no CORS headers, so their pages cannot read the answers, and a run they post is
 // refused. RUNNER_ORIGINS adds addresses (comma separated), for a copy of the tool hosted elsewhere.
-// The runner's version, in /status: raised when the page needs something of the runner it did not
-// do before, so that a page finding an older one (an old Seep launcher) offers the new launcher.
-// SEEP_LAUNCHER: the launcher's own version, when it started this runner.
-const RUNNER_VERSION = 2;
 const ORIGINS = new Set(['https://willemgirard03.github.io', ...(process.env.RUNNER_ORIGINS || '').split(',').filter(Boolean)]);
 const RUNNER_PATH = /^\/(status|run|weather\/.*|runs\/live\/.*)$/;
+// The runner's version, in /status: raised when the page needs something of the runner it did not
+// do before (3: models converted for a newer EnergyPlus), so that a page finding an older one (an
+// old Seep launcher) offers the new launcher. SEEP_LAUNCHER: the launcher's own version, when it
+// started this runner. energyplus: the version that runs the models; converts: whether they are
+// converted for it first.
+const RUNNER_VERSION = 3;
 function status(res) {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-  if (!EPLUS.exe) EPLUS = findEnergyPlus(); // (installed since the runner started)
-  res.end(JSON.stringify({ runner: RUNNER_VERSION, launcher: process.env.SEEP_LAUNCHER || null, energyplus: EPLUS.exe ? EPLUS.version : null, want: WANT, others: EPLUS.others, busy: running, weather: weatherFiles() }));
+  if (!EPLUS.exe || EPLUS.convert.length) EPLUS = findEnergyPlus(); // (installed since the runner started: 23.1 is preferred)
+  res.end(JSON.stringify({ runner: RUNNER_VERSION, launcher: process.env.SEEP_LAUNCHER || null, energyplus: EPLUS.exe ? EPLUS.version : null, converts: EPLUS.convert.length > 0,
+    want: WANT, others: EPLUS.others, busy: running, weather: weatherFiles() }));
 }
 
 createServer(async (req, res) => {

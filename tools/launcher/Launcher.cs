@@ -150,7 +150,7 @@ static class Job
 // What /status on the port says: a Seep runner or not, and its EnergyPlus version.
 sealed class Status
 {
-    public bool Answered, Seep;
+    public bool Answered, Seep, Converts;
     public string EnergyPlus;
 
     public static Status Ask()
@@ -168,6 +168,7 @@ sealed class Status
                 s.Seep = Regex.IsMatch(body, "\"runner\"\\s*:\\s*\\d");
                 var m = Regex.Match(body, "\"energyplus\"\\s*:\\s*\"([^\"]*)\"");
                 s.EnergyPlus = m.Success ? m.Groups[1].Value : null;
+                s.Converts = Regex.IsMatch(body, "\"converts\"\\s*:\\s*true");
             }
         }
         catch (WebException e) { s.Answered = e.Response != null; } // an answer, but not a runner's
@@ -191,6 +192,7 @@ sealed class StatusForm : Form
     readonly System.Threading.Timer poll;
     readonly Icon[] icons = new Icon[3];
     State state = State.Starting;
+    string version; // the EnergyPlus version that runs, when the models are converted for it
     bool own, quitting;
     int checking;
     string failure;
@@ -283,7 +285,8 @@ sealed class StatusForm : Form
                 own = failure == null;
                 next = own ? State.Starting : State.Failed;
             }
-            if (next != state && !quitting) { state = next; try { BeginInvoke((Action)Render); } catch { } }
+            string v = s.Converts ? s.EnergyPlus : null;
+            if ((next != state || v != version) && !quitting) { state = next; version = v; try { BeginInvoke((Action)Render); } catch { } }
         }
         finally { Interlocked.Exchange(ref checking, 0); }
     }
@@ -298,6 +301,11 @@ sealed class StatusForm : Form
             case State.Live:
                 line = "Live"; c = Green;
                 tipText = "The Seep page can run EnergyPlus " + Launcher.Want + " on this computer. Close this window to keep the link; Quit (right-click) ends it.";
+                if (version != null)
+                {
+                    note2 = "(EnergyPlus " + version + ")";
+                    tipText = "The Seep page can run EnergyPlus " + version + " on this computer: each model, written for " + Launcher.Want + ", is converted for it first with EnergyPlus's own transition programs. Close this window to keep the link; Quit (right-click) ends it.";
+                }
                 break;
             case State.Other:
                 line = "Live"; note2 = "(another runner)"; c = Green;
