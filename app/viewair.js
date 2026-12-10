@@ -10,6 +10,9 @@
 // new ViewAir(drawing, { slices, plane, origin, busy }) ; .draw() ; .frame() ; .dispose()
 // drawing: the workspace's Drawing (host, frame(), toPx, fromPx); plane(): the clipping plane linked
 // to the view, or null; busy(e): whether the pointer is at other work (a tool, a drag).
+// On a touch device (viewonly.js), which has no pointing without pressing, a tap on the air does it.
+
+import { VIEW_ONLY } from './viewonly.js';
 
 export class ViewAir {
   constructor(d, { slices, plane, origin = () => [0, 0, 0], busy = () => false }) {
@@ -23,12 +26,21 @@ export class ViewAir {
     this.tag.className = 'probetag viewtag'; this.tag.hidden = true;
     d.host.append(this.fill, this.parts, this.probe, this.tag);
     this.cache = null; // the slice as an image, kept while its stamp holds
-    this.onMove = (e) => this.probeAt(e);
-    this.onLeave = () => this.hideProbe();
-    d.host.addEventListener('pointermove', this.onMove);
-    d.host.addEventListener('pointerleave', this.onLeave);
+    // (on a touch device a drag pans, and the reading goes; a tap reads the air there)
+    this.onMove = VIEW_ONLY ? (e) => { if (e.buttons) this.hideProbe(); } : (e) => this.probeAt(e);
+    this.onLeave = VIEW_ONLY ? null : () => this.hideProbe();
+    if (VIEW_ONLY) {
+      let down = null;
+      this.onDown = (e) => { down = [e.clientX, e.clientY]; this.hideProbe(); };
+      this.onUp = (e) => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) <= 8) this.probeAt({ clientX: e.clientX, clientY: e.clientY, buttons: 0, target: e.target }); down = null; };
+    }
+    for (const [k, f] of this.listeners()) d.host.addEventListener(k, f);
   }
-  dispose() { for (const el of [this.fill, this.parts, this.probe, this.tag]) el.remove(); this.d.host.removeEventListener('pointermove', this.onMove); this.d.host.removeEventListener('pointerleave', this.onLeave); }
+  listeners() { return [['pointermove', this.onMove], ['pointerleave', this.onLeave], ['pointerdown', this.onDown], ['pointerup', this.onUp]].filter(([, f]) => f); }
+  dispose() {
+    for (const el of [this.fill, this.parts, this.probe, this.tag]) el.remove();
+    for (const [k, f] of this.listeners()) this.d.host.removeEventListener(k, f);
+  }
 
   // the canvases sized to the view and kept under the drawing (it is drawn again on every change)
   place() {
@@ -64,7 +76,9 @@ export class ViewAir {
     const s = p && !p.dataOff && p.air.field ? p.slice : null;
     if (!s) return;
     if (!this.cache || this.cache.stamp !== s.stamp) {
-      const img = new OffscreenCanvas(s.W, s.H);
+      // (a canvas of the page's: OffscreenCanvas is not in Safari before 16.4)
+      const img = document.createElement('canvas');
+      img.width = s.W; img.height = s.H;
       img.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(s.data), s.W, s.H), 0, 0);
       this.cache = { stamp: s.stamp, img };
     }

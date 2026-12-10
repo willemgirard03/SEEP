@@ -21,11 +21,14 @@
        pop                the gumball's centre: a click opens the object's settings
        low                the parent's grips, ranked last (a window's, under its device's) } */
 
+import { VIEW_ONLY } from './viewonly.js';
+
 // Edit handles shown or not (the geometry pop-ups' Show edit handles): off, grips, gumballs and typed
 // figures are neither drawn nor taken, so a selection is only looked at.
+// (never on a touch device: it only looks, viewonly.js)
 let handlesShown = false; // off at first: a selection is looked at until its pop-up turns them on
 export const handlesOn = () => handlesShown;
-export function setHandlesOn(on) { handlesShown = !!on; }
+export function setHandlesOn(on) { handlesShown = !!on && !VIEW_ONLY; }
 
 export const AXIS = { x: '#c2412d', y: '#2f8a4e', z: '#2f6fd1' };
 export const CLICK_PX = 3;     // under this much travel a press is a click

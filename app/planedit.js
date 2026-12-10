@@ -1043,6 +1043,9 @@ export class PlanEdit {
     }
     this.press = { x: e.clientX, y: e.clientY };
   }
+  // A touch device's press (viewonly.js, workspace.js): taken whole when it lands on a grip of the
+  // people, furniture or lights selected, or on one of their members, to drag them; else false (it pans).
+  touchDown(e) { return !this.api.tools.tool && !!this.api.occupancyDown?.(this, e, true); }
   up(e) {
     const r = this.drag;
     if (r) {

@@ -81,6 +81,7 @@ import { viewsBar } from './viewsbar.js';
 import { MassingEditor } from './massedit.js';
 import { ModelTools } from './modeltools.js';
 import { installDevHooks } from './devhooks.js';
+import { VIEW_ONLY, PHONE } from './viewonly.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -512,8 +513,9 @@ function occFeelLabel(key) {
 view.pickFirst = (e) => (occZonePick ? null : occPickAt(e)); // (not while a zone is being picked for one)
 // ----- a box dragged in 3D: what it holds (drawn to the right) or touches (to the left), as in plans -----
 // Zones (their faces), windows and people, furniture and lights, by where they fall on screen; Shift
-// adds. A press that a grip, gumball or handle takes (they stop it first) does not begin one.
-{
+// adds. A press that a grip, gumball or handle takes (they stop it first) does not begin one. Not on
+// a touch device (viewonly.js): there a one-finger drag orbits.
+if (!VIEW_ONLY) {
   const el = view.renderer.domElement;
   let bx = null;
   const rect = document.createElement('div');
@@ -572,23 +574,35 @@ function box3dPick(a, b) {
 }
 const hover = new HoverPick(view, { candidatesAt, edgesOf });
 // Pointing at a cut: its room-air cell outlined and the air's values, read from the room air as it is now.
+// On a touch device (viewonly.js), which has no pointing without pressing, a tap on the cut does it.
 {
   const el = view.renderer.domElement;
-  let pending = false, last = null;
+  let pending = false, last = null, tap = false;
+  const probe = () => {
+    pending = false;
+    const still = tap || !last.buttons;
+    const h = slices.visible && still ? view.hitAt(last) : null;
+    const behind = h ? h.distance : Infinity; // along the same ray as the probe's (the parallel view's starts at its near plane)
+    // a person pointed at (their comfort offered instead): no reading of the air
+    const who = h || slices.visible ? occView.hitAt(last) : null, person = who && who.distance < behind;
+    slices.showProbe(slices.visible && still && !person ? slices.probeAt(last, behind) : null, last);
+  };
   el.addEventListener('pointermove', (e) => {
-    last = e;
+    last = e; tap = false;
     if (pending) return;
     pending = true;
-    requestAnimationFrame(() => {
-      pending = false;
-      const h = slices.visible && !e.buttons ? view.hitAt(last) : null;
-      const behind = h ? h.distance : Infinity; // along the same ray as the probe's (the parallel view's starts at its near plane)
-      // a person pointed at (their comfort offered instead): no reading of the air
-      const who = h || slices.visible ? occView.hitAt(last) : null, person = who && who.distance < behind;
-      slices.showProbe(slices.visible && !last.buttons && !person ? slices.probeAt(last, behind) : null, last);
-    });
+    requestAnimationFrame(probe);
   });
-  el.addEventListener('pointerleave', () => slices.showProbe(null));
+  el.addEventListener('pointerleave', () => { if (!VIEW_ONLY) slices.showProbe(null); });
+  if (VIEW_ONLY) {
+    let down = null;
+    el.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; slices.showProbe(null); });
+    el.addEventListener('pointerup', (e) => {
+      if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 8) return;
+      last = e; tap = true; pending = true;
+      requestAnimationFrame(probe);
+    });
+  }
 }
 view.offered = (e) => hover.pickFor(e);
 // While a plane's or a window's handle is under the pointer, nothing else is offered.
@@ -633,6 +647,9 @@ const massEdit = new MassingEditor(view, {
   onPick: (name) => { if (selected !== name) view.select(name); },
   brokenWindows: () => (massing && model ? brokenNames().filter((n) => n !== selected).map((n) => model.windows[n]?.vertices).filter(Boolean) : []),
 });
+// A touch device only looks (viewonly.js): a window or a massing's zone selected is not taken up to
+// be dragged, nor a window of an array slid along its wall.
+if (VIEW_ONLY) { winEdit.start = () => false; massEdit.start = () => {}; massEdit.windowAt = () => null; }
 // The massing's windows broken out of their arrays, worked out again only when the massing changes.
 let brokenKey = '', brokenList = [];
 function brokenNames() {
@@ -832,6 +849,9 @@ const tools = new ModelTools(view, {
     if (tool) { winEdit.stop(); view.select(null); hover.clear(); cmdLine?.remember(TOOL_COMMAND[asked] || TOOL_COMMAND[tool]); }
   },
 });
+// On a touch device (viewonly.js) the modelling tools would make a change wanting a rerun: only
+// Populate's (people, furniture, lights) start.
+if (VIEW_ONLY) { const start = tools.start.bind(tools); tools.start = (t, ...a) => (['crowd', 'furniture', 'light'].includes(t) ? start(t, ...a) : rerunRefused()); }
 for (const b of document.querySelectorAll('#model-tools [data-tool], #create-tools [data-tool], #opening-tools [data-tool], #populate-tools [data-tool]')) {
   // Add zone is dragged in, or clicked and then placed; Split zone stays on until Esc or a second click
   b.addEventListener('pointerdown', (e) => {
@@ -1111,6 +1131,16 @@ function startGrid(m) {
   if ($('room-air').value !== 'grid') return;
   grid = new GridFlow(rooms, rooms.model);
   worker = new Worker(new URL('./grid-worker.js', import.meta.url), { type: 'module' });
+  // the worker not loaded or failing (a browser without module workers, or out of memory, as a phone
+  // may be): the room air as ideal flow, so the cuts still have air to show, and said
+  const own = worker;
+  worker.onerror = (e) => {
+    if (worker !== own) return;
+    console.warn('Room air worker failed:', e.message || e);
+    $('room-air').value = 'ideal';
+    restartAir();
+    popMessage('The simulated room air could not run in this browser: the room air is ideal flow.', true);
+  };
   worker.onmessage = ({ data }) => {
     if (data.type !== 'state' || !grid) return;
     gridAirTime = data.time;
@@ -1724,8 +1754,10 @@ const airTarget = () => airPanel || airRecord() || view.sections.selected;
 // Section planes: added from the bar (dragged in, or a click on the button and then on the view), and
 // picked, moved and turned in the view (sections.js). The air on them follows every change.
 // Planes drawn while there is no EnergyPlus run, or the model has been edited since it (a rerun due):
-// no fill and no particles, until one is chosen.
-view.sections.airDefault = () => (!results || modelEdited ? { ...AIR_DEFAULT, field: '', particles: false, color: 'none' } : null);
+// no fill and no particles, until one is chosen. On a touch device (viewonly.js) always the air: there a
+// cut is likely placed while the results are still coming (a year of them is tens of MB), and its
+// pop-up, to choose them, may be out of reach.
+view.sections.airDefault = () => (!VIEW_ONLY && (!results || modelEdited) ? { ...AIR_DEFAULT, field: '', particles: false, color: 'none' } : null);
 view.sections.onChange = () => { drawSlices(true); planesMoved(); queueMicrotask(() => { try { ws.selection?.(); } catch { /* before the workspace */ } }); }; // the plans' section lines too
 view.sections.onSelect = (p) => {
   if (p) { const c = view.sections.screen(view.sections.centre(p)); view.lastPick = [c.x, c.y]; view.select(null); showInfo({ kind: 'plane', item: p }); }
@@ -1754,6 +1786,7 @@ for (const b of document.querySelectorAll('[data-add]')) {
 $('info').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-act]');
   if (!b || !airflow || !['window', 'room', 'wall'].includes(b.dataset.act)) return;
+  if (VIEW_ONLY && results && !(b.dataset.act === 'window' && isDoor(b.dataset.name))) { rerunRefused(); return; } // (doors only: viewonly.js)
   if (b.dataset.act === 'wall') for (const n of model.surfaces[b.dataset.surface].windows) windowSet.set(n, b.dataset.open === '1');
   if (b.dataset.act === 'window') windowSet.set(b.dataset.name, b.dataset.open === '1');
   if (b.dataset.act === 'room') {
@@ -2122,6 +2155,8 @@ function setResults(r, name = '') {
     else if ($(id).value === 'results') $(id).value = 'open';
   }
   $('t-in').disabled = !!r;
+  // a touch device only looks (viewonly.js): the windows stay as in the results (set otherwise, the
+  // results would want a rerun); without results they are only the tool's own, and may be changed
   runStatus(r?.missing.length ? `no temperatures for ${r.missing.length} zones: ${r.missing.slice(0, 3).join(', ')}${r.missing.length > 3 ? '…' : ''}` : '');
   applyHour();
 }
@@ -2284,7 +2319,7 @@ async function loadText(name, read) {
   $('export').disabled = false;
   $('export-idf').disabled = false;
   render(model);
-  ribbon('env'); // (a model read: Time and Weather open, to pick the hour)
+  ribbon('env', true); // (a model read: Time and Weather open, to pick the hour)
   if (readNote) popMessage(readNote);
 }
 
@@ -2354,6 +2389,7 @@ function syncHandles(kind) {
 }
 $('info').addEventListener('change', (e) => {
   if (!e.target.matches?.('[data-pop-handles]')) return;
+  if (VIEW_ONLY && e.target.checked) { e.target.checked = false; rerunRefused(); return; } // (people's grips are on anyway)
   handlesFor.set(selected, e.target.checked);
   setHandlesOn(e.target.checked);
   redrawHandles();
@@ -4508,6 +4544,7 @@ const wkNow = (l) => { const mx = maxFactorOf(l), f = airflow?.conditions?.open?
 // Windows (which: 'win'), doors ('door') or both ('both') keyframed at the hour shown to their openings
 // now, the doors in keyframes of their own: one undo step. Returns how many.
 function wkKey(names, what = '', which = 'win') {
+  if (VIEW_ONLY && which !== 'door') return rerunRefused() || 0; // (windows keyframed: EnergyPlus's; doors are live)
   const H = nowH(), ls = [...(which !== 'door' ? wkLinks(names) : []), ...(which !== 'win' ? dkLinks(names) : [])];
   const word0 = which === 'door' ? 'doors' : which === 'both' ? 'windows or doors' : 'windows';
   if (!ls.length) { popMessage(`No ${word0} to keyframe here.`, true); return 0; }
@@ -4573,11 +4610,14 @@ playSpan();
 
 // The settings bar folds to one line; the view takes the height left under it.
 // The top menu's tabs: one panel at a time; the one last used comes back.
-function ribbon(k) {
+// (on a phone, viewonly.js: the settings folded to one line as a model is read, for the view to have
+// the screen)
+function ribbon(k, auto = false) {
   for (const b of document.querySelectorAll('.ribtabs [data-rib]')) b.setAttribute('aria-selected', String(b.dataset.rib === k));
   for (const p of document.querySelectorAll('.calcbar .ribbon')) p.hidden = p.dataset.panel !== k;
   document.body.classList.remove('bartucked');
   try { localStorage.setItem('natvent-ribbon', k); } catch { /* not kept */ }
+  if (PHONE && auto) tuck(true);
 }
 for (const b of document.querySelectorAll('.ribtabs [data-rib]')) b.addEventListener('click', () => ribbon(b.dataset.rib));
 // The tabs put in another order by sliding one along the row (it follows the pointer, the others
@@ -4624,12 +4664,13 @@ for (const b of document.querySelectorAll('.ribtabs [data-rib]')) b.addEventList
   addEventListener('pointercancel', drop);
 }
 try { const k = localStorage.getItem('natvent-ribbon'); if (k && document.querySelector(`.ribtabs [data-rib="${k}"]`)) ribbon(k); } catch { /* not kept */ }
-$('tuck').addEventListener('click', () => {
-  const on = document.body.classList.toggle('bartucked');
+function tuck(on = !document.body.classList.contains('bartucked')) {
+  document.body.classList.toggle('bartucked', on);
   $('tuck').textContent = on ? '▾' : '▴';
   $('tuck').title = on ? 'Show all the settings' : 'Fold the settings to one line';
   dispatchEvent(new Event('resize')); // the views take the height it frees or needs (workspace.js sizes their rows)
-});
+}
+$('tuck').addEventListener('click', () => tuck());
 new ResizeObserver(() => document.documentElement.style.setProperty('--cbh', `${$('drop').offsetHeight}px`)).observe($('drop'));
 // A menu in a view's bar closes on a click anywhere outside it.
 document.addEventListener('pointerdown', (e) => {
@@ -4779,6 +4820,7 @@ function modelPrint() {
 // second for Example_02); settings and assemblies keep them.
 function applyEdit(change, what, { geometry = false } = {}) {
   if (!model) return false;
+  if (VIEW_ONLY) return rerunRefused();
   let e;
   try { e = edit(model.epjson, (tx) => change(tx, model)); } catch (err) { popMessage(err.message); return false; }
   if (!e.changed) return false;
@@ -4880,6 +4922,7 @@ function openingEdit(name, r) {
   return massingChange((x) => { setOpening(x, at.id, at.zone, at.face, u, { w: r.s1 - r.s0, h: r.z1 - r.z0, sill: r.z0 - at.z0 }); }, 'window moved or resized');
 }
 function setPlacing(kind) {
+  if (VIEW_ONLY && kind) { rerunRefused(); kind = null; }
   placing = kind;
   if (occLibOpen) try { occLib.refresh(); } catch { /* the library not made yet */ }
   $('place-window').setAttribute('aria-pressed', String(kind === 'window'));
@@ -5205,6 +5248,9 @@ function popCommit() {
   popBefore = null;
   if (!b || !model) return;
   const win = windowState();
+  // a touch device (viewonly.js): windows set apart from the results would want a rerun (doors are live)
+  const apart = (w) => results && (w.windows !== 'results' || w.windowSet.some(([n]) => !isDoor(n)) || w.roomSet.length);
+  if (VIEW_ONLY && !sameState(b.win, win) && apart(win)) { setWindowState(b.win); rerunRefused(); return; }
   // nothing changed yet (a list opened by a click, its choice to come): the state before is kept for it
   const planesSame = !b.planes || JSON.stringify(b.planes.map((p) => p.air)) === JSON.stringify(view.sections.planes.map((p) => p.air));
   if (sameState(b.win, win) && planesSame && (!b.viewAir || JSON.stringify(b.viewAir.air) === JSON.stringify(b.viewAir.rec.air))) { popBefore = b; return; }
@@ -5240,6 +5286,12 @@ view.sections.onCommit = (before, after, what) => {
 };
 // A message: at the head of the selection's pop-up when it is open, else a notice over the view for a
 // few seconds.
+// On a touch device (viewonly.js) a change that would want EnergyPlus run again is not made, and said so.
+function rerunRefused() {
+  popMessage('Requires a rerun: unavailable on mobile.', true);
+  setTimeout(() => { if (model) showInfo(current()); if (!$('massing').hidden) massingUI.render(); }); // (settings back as they were)
+  return false;
+}
 function popMessage(text, float = false) {
   const body = !float && !$('info').hidden && $('info').querySelector('.popbody');
   if (body) { body.insertAdjacentHTML('afterbegin', `<div class="error-text popmsg">${esc(text)}</div>`); return; }
@@ -6147,7 +6199,7 @@ const ws = workspace({
     drawnPick = { el: d.host, x: e.clientX - r.left, y: e.clientY - r.top, cx: e.clientX, cy: e.clientY, time: performance.now() };
   }, true), new PlanEdit(d, {
     view, tools, massing: () => massing, selected: () => selected, openPlane: (p) => openPlaneView(p),
-    occupancyAt: (pe, e) => occAt(pe, e), occupancyAll: (pe, e) => occAllAt(pe, e), occupancyHover: (pe, name) => { const it = occFind(name); return it ? occItemDrawn(pe, it, 'hover') : ''; }, occupancyDrawn: (pe, sel) => occDrawnIn(pe, sel), occupancyDown: (pe, e) => occDown(pe, e), occDragging: () => !!occDrag, libDragging: () => !!libDrag,
+    occupancyAt: (pe, e) => occAt(pe, e), occupancyAll: (pe, e) => occAllAt(pe, e), occupancyHover: (pe, name) => { const it = occFind(name); return it ? occItemDrawn(pe, it, 'hover') : ''; }, occupancyDrawn: (pe, sel) => occDrawnIn(pe, sel), occupancyDown: (pe, e, selectedOnly) => occDown(pe, e, selectedOnly), occDragging: () => !!occDrag, libDragging: () => !!libDrag,
     roofs: () => roofList(), levelZ: (L) => levelsNow()?.[L]?.z,
     roofMove: (id, which, k, p) => roofMovePoint(id, which, k, p),
     roofMoveEdge: (id, which, k, v) => roofMoveEdge(id, which, k, v),
@@ -6775,6 +6827,7 @@ function viewFromPlane(p, name, show = true) {
 }
 // An upright clipping plane drawn: its section view made with it (not shown: double-click its line in
 // a plan, or pick it from the plane's View, to show it).
+view.sections.dataAtFirst = VIEW_ONLY; // (a touch device: a cut placed shows its air at once, its pop-up maybe out of reach)
 view.sections.onDrawn = (p) => { if (p.kind === 'section') viewFromPlane(p, planeViewName(p), false); };
 // A section line double-clicked in a plan: its view shown in that plan's place (made first where it has
 // none).
@@ -6788,6 +6841,7 @@ function showPaths() {
 }
 function massingChange(mutate, what) {
   if (!massing) return false;
+  if (VIEW_ONLY) return rerunRefused();
   const before = structuredClone(massing), clash = new Set(roofConflicts(massing));
   mutate(massing);
   // a zone left partly under a roof (its walls would run through the roof's edge): refused
@@ -6886,7 +6940,7 @@ function askConfirm(text, ok, then) {
   addEventListener('keydown', key, true);
   el.querySelector('[data-ok]').focus();
 }
-function newBlank(draw = true) { replaceOK(() => newBlankNow(draw)); }
+function newBlank(draw = true) { if (VIEW_ONLY) { rerunRefused(); return; } replaceOK(() => newBlankNow(draw)); }
 function newBlankNow(draw) {
   const m = massingBlank();
   m.views = [{ id: 0, kind: 'plan', name: `${m.levels[0].name} plan`, level: 0, cut: 1.2 }];
@@ -6938,7 +6992,7 @@ function newMassing(m) {
   massingUI.reset(); massingUI.render();
   vbar.render();
   ws.listChanged();
-  ribbon('model');
+  ribbon('model', true);
   return true;
 }
 $('mass-open').addEventListener('click', () => { $('massing').hidden = !$('massing').hidden; massingUI.render(); });
@@ -8292,6 +8346,8 @@ const occLib = new ObjLibrary($('objlib'), {
     if (o) { if (!o.own || openUses(id)) return; OPEN_TYPES.splice(OPEN_TYPES.indexOf(o), 1); if (openActive[o.cat] === id) openActive[o.cat] = OPEN_TYPES.find((t) => t.cat === o.cat).id; occLibShow(); return; }
     const p = presetOf(occ, id); if (!p?.own) return; occCommit(`${p.name} deleted`, () => { occ.lib = occ.lib.filter((x) => x !== p); }); if (occActive[p.cat] === id) occActive[p.cat] = occ.lib.find((x) => x.cat === p.cat).id; occBarNames(); occLibShow(); },
 });
+// on a phone (viewonly.js) the library starts folded to the side, the views taking the screen
+if (PHONE) occLib.setFolded(true);
 // the bars name the preset placed next
 function occBarNames() { $('light-pick').textContent = presetOf(occ, occActive.light)?.name || ''; $('furn-pick').textContent = presetOf(occ, occActive.furniture)?.name || ''; }
 // The library shown while it is open (the item being drawn lit, the selection's outlined); the ribbon's
@@ -8621,7 +8677,7 @@ function occDrawnIn(pe, sel) {
   if (occDrag?.clash && occDrag.it.level === L) for (const P of occClashRects(occDrag.it, occDrag.copy ? [occDrag.start] : [])) g += `<path d="M${P.map((q) => occPx(pe, q).map((v) => v.toFixed(1)).join(',')).join('L')}Z" fill="${PEOPLE_COLOR}" fill-opacity="0.35" stroke="${PEOPLE_COLOR}" stroke-width="1.4"/>`;
   pe.occGrips = null;
   if (occDims && occDims !== sel) occDims = null;
-  if (selIt && selIt.level === L && occShownIn(pe, selIt) && !tools.tool && !occPaste && handlesOn()) { const r = occGrips(pe, selIt); pe.occGrips = r.grips; g += r.g; }
+  if (selIt && selIt.level === L && occShownIn(pe, selIt) && !tools.tool && !occPaste && (handlesOn() || VIEW_ONLY)) { const r = occGrips(pe, selIt); pe.occGrips = r.grips; g += r.g; }
   return g;
 }
 // A light, piece of furniture or crowd as the plan draws it: its outline's corners on the sheet (an
@@ -8722,7 +8778,9 @@ const occShowing = (c) => (occPresent ? peopleOf(c).people.some((_, i) => occPre
 // A press in a plan: placing a paste, a grip of the one selected, or a light's fitting (selected, and
 // dragged: the array's spacing, as a window of an array sets its pitch). True when taken, so the plan
 // does not begin a box selection.
-function occDown(pe, e) {
+// selectedOnly (a touch device's press, viewonly.js): a grip, or a member of what is selected, and
+// nothing else (a press elsewhere pans the plan)
+function occDown(pe, e, selectedOnly = false) {
   if (occPaste) { if (Number.isInteger(pe.ctx.level())) occPasteAt(pe, e); return true; }
   if (tools.tool) return false;
   const [x, y] = pe.px(e), L = pe.ctx.level();
@@ -8739,6 +8797,7 @@ function occDown(pe, e) {
   }
   if (!gp && Number.isInteger(L)) {
     member = occMemberAt(L, occAtPx(pe, x, y), pe);
+    if (member && selectedOnly && occNameOf(member.it) !== selected) member = null;
     if (member) { it = member.it; if (selected !== occNameOf(it)) selectNames([occNameOf(it)]); }
   }
   if (!gp && !member) return false;

@@ -623,6 +623,35 @@ For the tool's own model: split shared faces by what they touch, classify by til
    - **2b. Next:** storeys split into several zones (partitions, interior doors from the tool's own), zones over several storeys (double height, atria), window-to-wall ratio windows (ClimateStudio's "Uniform"), ground and adiabatic boundaries set by hand, plates turned one by one, the massing saved with the model, and the figures typed on the drawings rather than in the table.
 3. **Openings and doors placed directly**, replacing the tool-added interior doors where the model has its own.
 
+## Touch and phones (built 9 Dec)
+
+**Why.** At an internal presentation, guests open the GitHub Pages copy on their phones and iPads and look round an example while it is shown. On an iPhone, orbit, pan and zoom worked. A one-finger drag also started a box selection, and a clipping plane's data did not show.
+
+**View only on touch devices (`app/viewonly.js`).** On a device with a coarse pointer and no fine one: a phone, or an iPad without a trackpad. A laptop with a touchscreen and a mouse is unaffected. `?viewonly` in the address turns it on anywhere, to see what a phone gets; `?edit` turns it off on a tablet. Every control stays (the user, 9 Dec: hiding them took too much away); a change that would want EnergyPlus run again is not made, and a notice says "Requires a rerun: unavailable on mobile." (`rerunRefused` in import.js), the setting going back as it was:
+- the model's edits, at their two choke points `applyEdit` and `massingChange`: zone settings, assemblies, materials, schedules, the library's templates, the massing panel;
+- the modelling tools other than Populate's, as they start; placing a window; Draw from scratch; Show edit handles;
+- windows set apart from the results (the Windows setting, a window's or a room's opening, the sliders: checked in `popCommit`) and windows keyframed. Doors are worked out live and stay.
+
+What is worked out live is changed as anywhere: views, Colour by, cuts, date, hour and Play, comfort, doors, and people, furniture and lights (Populate and its library: their heat and CO2 are the tool's own and do not make the results stale). Not taken on touch: dragging a window or a massing face in 3D (a drag there orbits), and the mouse's hints in the header.
+
+**Navigation.** 3D is unchanged except that a drag never boxes. In plans and sections (no touch navigation before), one finger pans, two pinch to zoom about the point between them, and a tap is a click. While Populate draws, one finger draws instead (dragged, a box; two taps, its corners) and two still pinch. One finger on the people, furniture or lights selected, or on their grips, drags them. Checked in Chromium's phone emulation: a pan moved the plan and a section exactly with the finger, a pinch held its midpoint, desks drawn by a drag and people by two taps, an array's grip dragged.
+
+**The cut's data.** Found in Chromium's phone emulation, then fixed for touch devices:
+- a new plane starts with Show data off, and on a phone its pop-up, where it is ticked, is cut off by the screen's edge. It now starts with data on;
+- a plane placed before the results have loaded gets no fill and no particles, and keeps that. On a phone the results take long: the populated example's .eso is 62 MB, Emmenweid's 41 MB. It now gets the air at once;
+- the values were shown only by pointing, which a touch screen cannot do. A tap on the cut shows them, in 3D and in the plane's view;
+- for every device: the plane's view drew its fill through `OffscreenCanvas`, which iOS lacks before Safari 16.4. It now uses an ordinary canvas. If the room air's worker fails to load or run (no module workers, or out of memory), the room air falls back to ideal flow, with a notice.
+
+Checked against the code, not on Safari: the slices are 8-bit RGBA textures (no float or half-float), which every WebGL2 has. The worker's modules use nothing past iOS 15.4 (`structuredClone`, `||=`) and nothing from the import map.
+
+**Phones.** On a screen under 600 px on its short side, the settings fold to one line when a model opens, and the library starts folded to its edge (all its tabs there).
+
+**Later (not built).**
+- A phone layout: the 3D view's bar (its title, Display mode, Display settings) takes three lines, and the ribbon's tab "Time and Weather" wraps over three.
+- A pop-up as a sheet from the bottom of a phone's screen, not one floating by the selection and cut off at its edge.
+- The results' download: on GitHub Pages a 41 to 62 MB .eso per guest, read whole. A thinned year (the hourly series the tool reads) or a compressed copy for the web would load in seconds.
+- A cut's default range (19 to 23 °C) saturates on a warm day; Sync in its pop-up fits it. On a touch device it could be fitted to the data at first.
+
 ## Workflow and constraints
 
 No ClimateStudio license is available, so validation works only from the two runs already provided, and the project moves between computers on a removable drive with GitHub as the shared copy.

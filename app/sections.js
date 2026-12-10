@@ -208,7 +208,7 @@ for (int i = 0; i < ${MAX}; i++) {
     if (this.planes.length >= MAX) return null;
     const before = this.state(), p = this.make(kind, at, along);
     p.flip = flip;
-    p.dataOff = true; // (its air not shown until Show data is ticked)
+    p.dataOff = !this.dataAtFirst; // (its air not shown until Show data is ticked; dataAtFirst: shown at once)
     p.id = ++this.count;
     p.name = `Clipping plane ${p.id}`;
     this.planes.push(p);
@@ -230,7 +230,7 @@ for (int i = 0; i < ${MAX}; i++) {
     p.q = frameQuaternion(u, new THREE.Vector3(0, 0, 1));
     const full = this.fullBounds(p);
     p.b = [-len / 2, len / 2, full[2], full[3]];
-    p.dataOff = true; // (its air not shown until Show data is ticked, as one placed in 3D)
+    p.dataOff = !this.dataAtFirst; // (its air not shown until Show data is ticked, as one placed in 3D)
     p.id = ++this.count;
     p.name = `Clipping plane ${p.id}`;
     this.planes.push(p);

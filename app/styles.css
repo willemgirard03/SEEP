@@ -979,3 +979,8 @@ svg.zcls .k{stroke:var(--ink); stroke-width:2.6}
 .dd.floated .ddgrip{justify-content:space-between; cursor:move; margin:-7px -11px 6px; padding:4px 8px 4px 11px; border-bottom:1px solid var(--rule2); background:var(--paper); color:var(--ink); font-size:12px; letter-spacing:0; font-weight:600}
 .dd.floated .ddgrip-x{display:inline-block; border:0; background:none; cursor:pointer; color:var(--ink2); font-size:15px; line-height:1; padding:0 2px}
 .dd.floated .ddgrip-x:hover{color:var(--sun)}
+
+/* View only (app/viewonly.js): on a touch device everything is there (a change that would want a rerun
+   is refused with a notice); only the mouse's hints are not. */
+html.viewonly .chips > .chip{display:none}
+html.viewonly .tipped{border-bottom:0; text-decoration:none}

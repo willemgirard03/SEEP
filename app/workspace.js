@@ -35,6 +35,7 @@ import { createLayout, viewShell, settle, RECENTRE, FS_IN, FS_OUT } from './view
 import { cutGeometry, drawSVG, seenRuns } from './drawings.js';
 import { ViewAir } from './viewair.js';
 import { askNumber } from './sections.js';
+import { VIEW_ONLY } from './viewonly.js';
 
 const KIND_LABEL = { '3d': 'Building in 3D', plan: 'Plan', section: 'Section', details: 'Model details' };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -565,6 +566,8 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
         this.paint();
       }, { passive: false });
       h.addEventListener('contextmenu', (e) => e.preventDefault());
+      h.addEventListener('dblclick', (e) => { if (!this.editor?.pickAt(e) && !this.editor?.sectionAt(e) && !tools()?.tool) { this.cam = null; this.paint(); } });
+      if (VIEW_ONLY) { this.wireTouch(); return; }
       h.addEventListener('pointerdown', (e) => {
         if (!this.cam || e.target.closest('.vfloat, .vtoolset, input, select, button')) return;
         if (e.button === 0) { this.editor?.down(e); return; }
@@ -582,7 +585,73 @@ export function workspace({ host, view3dEl, detailsEl = null, onFull = () => {},
       h.addEventListener('pointermove', (e) => { if (!h.classList.contains('panning')) this.editor?.move(e); });
       h.addEventListener('pointerup', (e) => { if (e.button === 0) this.editor?.up(e); });
       h.addEventListener('pointerleave', () => this.editor?.leave());
-      h.addEventListener('dblclick', (e) => { if (!this.editor?.pickAt(e) && !this.editor?.sectionAt(e) && !tools()?.tool) { this.cam = null; this.paint(); } });
+    }
+    // On a touch device (viewonly.js): one finger pans, two pinch to zoom (about the point between
+    // them, which they carry), and a tap is a click. Nothing is boxed. One finger on the people,
+    // furniture or lights selected (or their grips) drags them (the editor's touchDown). While a tool
+    // draws (Populate), one finger draws: dragged, a box from where it was pressed; tapped, a click.
+    wireTouch() {
+      const h = this.host, pts = new Map(), taken = new Set();
+      let tap = null, pan = null, pinch = null, drawing = false;
+      const rel = (x, y) => { const r = h.getBoundingClientRect(); return [x - r.left, y - r.top]; };
+      const startPan = ([x, y]) => { pan = { c0: { ...this.cam }, p0: this.fromPx(...rel(x, y)) }; pinch = null; };
+      const mid = () => { const [a, b] = [...pts.values()]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(a[0] - b[0], a[1] - b[1])]; };
+      // a press handed on (a tap's, once the finger has lifted): what it starts may not take the
+      // pointer, which is gone, and goes on without it
+      const late = (f) => {
+        const E = Element.prototype, cap = E.setPointerCapture, rel = E.releasePointerCapture;
+        E.setPointerCapture = function (id) { try { cap.call(this, id); } catch { /* (the finger lifted) */ } };
+        E.releasePointerCapture = function (id) { try { rel.call(this, id); } catch { /* (the finger lifted) */ } };
+        try { return f(); } catch (err) { console.warn(err); return false; } finally { E.setPointerCapture = cap; E.releasePointerCapture = rel; }
+      };
+      h.addEventListener('pointerdown', (e) => {
+        if (!this.cam || e.target.closest('.vfloat, .vtoolset, input, select, button')) return;
+        e.preventDefault();
+        if (!pts.size && late(() => this.editor?.touchDown?.(e))) { taken.add(e.pointerId); return; }
+        try { h.setPointerCapture(e.pointerId); } catch { /* (no such pointer) */ }
+        pts.set(e.pointerId, [e.clientX, e.clientY]);
+        if (pts.size === 1) { tap = e; drawing = !!tools()?.tool; if (drawing) pan = null; else startPan([e.clientX, e.clientY]); }
+        else if (pts.size === 2) { tap = null; pan = null; drawing = false; const [mx, my, d] = mid(); pinch = { c0: { ...this.cam }, d0: Math.max(d, 1), m0: this.fromPx(...rel(mx, my)) }; }
+      });
+      h.addEventListener('pointermove', (e) => {
+        if (!pts.has(e.pointerId) || !this.cam) return;
+        pts.set(e.pointerId, [e.clientX, e.clientY]);
+        if (tap && Math.hypot(e.clientX - tap.clientX, e.clientY - tap.clientY) < 6) return;
+        // a tool's drag: the tool takes the press where it was made, and the finger from then on
+        if (tap && drawing) { const d = tap; tap = null; pts.delete(e.pointerId); taken.add(e.pointerId); late(() => this.editor?.down(d)); return; }
+        tap = null;
+        if (pan) {
+          // the plan point pressed kept under the finger (as the plan is turned)
+          this.cam = pan.c0;
+          const p1 = this.fromPx(...rel(e.clientX, e.clientY));
+          this.cam = { ...pan.c0, cx: pan.c0.cx - (p1[0] - pan.p0[0]), cy: pan.c0.cy - (p1[1] - pan.p0[1]) };
+        } else if (pinch && pts.size >= 2) {
+          const [mx, my, d] = mid();
+          this.cam = { ...pinch.c0, s: Math.max(0.5, Math.min(2000, pinch.c0.s * (d / pinch.d0))) };
+          const m1 = this.fromPx(...rel(mx, my));
+          this.cam = { ...this.cam, cx: this.cam.cx + pinch.m0[0] - m1[0], cy: this.cam.cy + pinch.m0[1] - m1[1] };
+        } else return;
+        this.paint();
+      });
+      const end = (e) => {
+        taken.delete(e.pointerId);
+        if (!pts.delete(e.pointerId)) return;
+        // a tap: the press and its release, as a click brings them (those waiting for the release on
+        // the window, as the tools and the people's grips do, given one there too)
+        if (tap && e.type === 'pointerup' && this.editor) {
+          const t = tap;
+          late(() => {
+            this.editor.down(t);
+            this.editor.up(e);
+            window.dispatchEvent(new PointerEvent('pointerup', { clientX: e.clientX, clientY: e.clientY, pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: true, button: 0, buttons: 0 }));
+          });
+        }
+        tap = null; drawing = false;
+        if (pts.size === 1) startPan([...pts.values()][0]); // one finger left after a pinch pans on from where it is
+        else if (!pts.size) pan = pinch = null;
+      };
+      h.addEventListener('pointerup', end);
+      h.addEventListener('pointercancel', end);
     }
   }
 
