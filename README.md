@@ -1,8 +1,14 @@
 # Seep
 
-Seep shows how a building works by itself: how air moves through it, how heat comes in, is stored in its walls and floors and leaves, and how the people, lights and furniture in its rooms change both. Draw a massing or open your own model, fill its rooms, run it through the year in EnergyPlus, and see the result in plan, section and 3D.
+[![Seep: people in a room and the air's temperature around them, in 3D. Click to watch the demo (8 min)](docs/demo.jpg)](https://drive.google.com/file/d/1rfyTRNhR3f0fmI-ol5vShm4N_eEqA-js/view?usp=sharing)
 
-It favours buildings that work without dedicated heating or cooling: ventilated through their windows, stacks and atria, tempered by their own mass and shade. It is made for architects and architecture students early in a design, when the building can still change.
+*[Watch the demo (8 min)](https://drive.google.com/file/d/1rfyTRNhR3f0fmI-ol5vShm4N_eEqA-js/view?usp=sharing)*
+
+Seep is a tool for analysing how air and heat move through a building, inspired by Baumschlager Eberle's Haus 2226 in Lustenau, which keeps its rooms between 22 and 26 °C with no heating, cooling or mechanical ventilation. You design the space use, how the rooms are set up through the day and the year, and the natural ventilation strategy, and Seep shows the air and temperature flowing through them, in plan, section and 3D, from an EnergyPlus model.
+
+Building without conventional mechanical systems means fewer moving parts: fewer points of failure and less maintenance. It also lets the construction and its materials do the work, used more efficiently and with intent.
+
+Seep is designed for architecture students early in a design, when the building can still change, and can be used by professionals.
 
 **Open Seep: <https://willemgirard03.github.io/SEEP/>**
 
@@ -33,6 +39,14 @@ Seep runs EnergyPlus on your own computer through a small launcher.
 
 The launcher is not code-signed yet, so Windows SmartScreen may warn the first time: **More info ▸ Run anyway**. A macOS launcher is planned.
 
+## Look around on a phone or tablet
+
+The examples open on phones and tablets too: orbit, pan and zoom with your fingers, move cuts and clipping planes, read a cut's data with a tap, change the date and hour, and play the day. Changes that would need EnergyPlus to run again are turned off there. A tablet in landscape gives the most room.
+
+## Computers and browsers
+
+Seep is built and tested in Chrome and Edge; current Firefox and Safari should work. Running EnergyPlus needs the launcher, which is for Windows only for now: macOS and Linux may not yet be supported. There, opening models, editing them and looking at results works in the browser, and runs need the local runner from the Developing section below.
+
 ## Try it without a model
 
 The start page has examples, among them a Rhino model already filled with people, furniture and lights. File ▸ New massing starts from nothing.
@@ -56,6 +70,15 @@ npm run serve   # serves Seep at http://localhost:8000/app/import.html and runs 
 | `tests/` | Automated tests, including checks against EnergyPlus's own results |
 | `METHODS.md` | Every method, its source and how it was tested |
 | `PLAN.md` | Decisions and what was built when |
+
+## Credits
+
+- [EnergyPlus](https://energyplus.net), the U.S. Department of Energy's building energy simulation program (NREL, LBNL, ORNL and others): Seep writes its models for it and reads its results back. Its object and field definitions are included under its licence ([src/model/ENERGYPLUS-LICENSE.txt](src/model/ENERGYPLUS-LICENSE.txt)).
+- [three.js](https://threejs.org) for the 3D views, [rhino3dm](https://github.com/mcneel/rhino3dm) (Robert McNeel & Associates) for reading Rhino files, and [polygon-clipping](https://github.com/mfogel/polygon-clipping) for plan geometry, all MIT licensed.
+- The schedules in the library: the ASHRAE 90.1-2019 prototype buildings (PNNL) and the DOE commercial reference buildings (NREL, PNNL and LBNL), from the example files EnergyPlus ships with.
+- Assemblies, materials and space uses by standard (ASHRAE 90.1-2019, NECB 2020, the DOE reference buildings), read from a ClimateStudio library export: names and values only.
+- Weather: Vancouver's CWEC 2020 typical year (Environment and Climate Change Canada), and typical years at 1 °C and 2 °C of global warming (National Research Council Canada, 2022).
+- The 2226 idea: Baumschlager Eberle Architekten, Haus 2226 (Lustenau, 2013).
 
 ## License
 

@@ -2,7 +2,7 @@
   "name": "seep",
   "version": "0.1.0",
   "private": true,
-  "description": "Real-time natural ventilation visualizer for architecture students, aligned with EnergyPlus and ClimateStudio",
+  "description": "Analyse how air and heat move through a building designed without mechanical systems, from an EnergyPlus model. Designed for architecture students, and usable by professionals.",
   "license": "MIT",
   "type": "module",
   "scripts": {
