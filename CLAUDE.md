@@ -104,7 +104,8 @@ Open:
 - The imported-model merges have unit tests but no EnergyPlus run yet (the per-zone schedule copies
   for Max ran on 7 Dec).
 - Asked, not answered: keep the source days (e.g. "(Weekdays)") as a hint in the profile list?
-- Not built: the project file and autosave, design options, snapshots.
+- Not built: the project file and autosave, design options, snapshots. Agreed for later (PLAN.md, Future plan):
+  humidity, ceiling fans, the project file, and mechanical layouts, sizing and airflows.
 - Zone configurations and keyframes (built 7–8 Dec; PLAN.md, Zone configurations and keyframes):
   EnergyPlus gets each keyframe span's people and lights (own objects per span; a week ran, 0 severe).
   Windows as keyframes in the same calendar: to come.

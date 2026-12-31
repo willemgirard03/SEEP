@@ -11,7 +11,7 @@ It fills the gap ClimateStudio leaves: ClimateStudio reports zone temperatures a
 - **Audience:** architecture students anywhere. A course that teaches ClimateStudio (starting January) prompted the idea and is a likely first audience, but the tool is not designed for one class.
 - **Primary job:** show how whole-building strategies (atria, double-height spaces, stacks and shafts, cross ventilation) move air through a building, and how those big moves are felt as comfort in the rooms. Particle flows are shown where the big moves happen; window type, position and opening size refine them. Not code compliance.
 - **Not in scope:** annual energy simulation, HVAC, solar gains (for now), validated quantitative CFD. ClimateStudio and OpenFOAM remain the tools for those.
-- **System-less buildings (26 Nov):** the tool is aimed at buildings without mechanical systems, like the 2226 buildings, heated and cooled by people, equipment, lights, the sun and window operation (and ceiling fans). HVAC stays out of scope but is not ruled out. See Designing with people, furniture and loads.
+- **System-less buildings (26 Nov):** the tool is aimed at buildings without mechanical systems, like the 2226 buildings, heated and cooled by people, equipment, lights, the sun and window operation (and ceiling fans). HVAC stays out of scope for now; layouts, sizing and airflows for it are in the Future plan (31 Dec).
 - **Licen****s****e stance:** works with a ClimateStudio model when one exists, and works fully without ClimateStudio.
 
 ## Requirements
@@ -758,7 +758,15 @@ User feedback (26 Nov): the tool shows air moving through empty rooms. To design
 - **EnergyPlus counterpart:** EnergyPlus computes zone PMV (Fanger) and SET (Pierce two-node) from the People object's met, clo and an air speed. The tool's local figures should be checkable against EnergyPlus's zone figures with the same inputs: a switch, by the EnergyPlus-versus-own rule.
 - **Sources to read before building:** ASHRAE 55 (its normative PMV and SET code) and ISO 7730.
 
-### 7. Ceiling fans
+### 6a. Humidity (to do; asked 11 Dec, not built; in the Future plan)
+
+Every run reads each zone's humidity ratio and relative humidity (results.js), but only PMV uses them (the humidity ratio as vapour pressure). The adaptive model has no humidity term by design, and ASHRAE 55 has had no upper humidity limit since 2013, so humidity needs views of its own. Three, in this order:
+
+1. **Humidity and condensation.** Relative humidity as a Colour by mode (data along a gradient, with palette, range and Sync as the other modes), in the zone pop-up, and in a cut's Data. Each surface's margin above the room's dew point: its inside face temperature (EnergyPlus) less the dew point of the zone air's humidity ratio. A window or cold wall corner below the dew point is where condensation and mould start. The runs already have the data. A METHODS.md row for the dew point (its formula and source).
+2. **A psychrometric chart.** Each zone's state this hour, or over the year as a cloud, with outdoor air and the comfort zone (PMV's for the met and clo in use; the adaptive range as a temperature band). It shows when opening the windows helps and when outdoor air is too humid to cool by, as Givoni's bioclimatic chart does for natural ventilation. A probe or a separate panel; more work.
+3. **Humidity in the window control.** Windows kept shut when the outdoor air is much more humid than the indoor (an outdoor dew point limit, beside the outdoor temperature limits), in the tool's EMS fresh-air control. It changes the simulation: EnergyPlus runs to check it, and a METHODS.md row.
+
+### 7. Ceiling fans (to do, not built; in the Future plan)
 
 - **Placing:** fans placed and arrayed like lights, each with a diameter, a mounting height and a speed setting (air delivered, and motor watts, from the fan's rating).
 - **In the room air:** realistic as a momentum source, not as blades. CFD practice for fans and diffusers that are too small to model is a disc of cells that pushes the air (an actuator disc), sized so the air through it matches the fan's rated flow. At 0.5 m cells a 1.3 m fan is 2–3 cells across, enough for:
@@ -1032,3 +1040,39 @@ Drawing tools only, for showing the idea; nothing here is written to EnergyPlus 
 **Sections and the net balance (10 Dec):** a section draws the people, furniture and lights behind its cut as 3D draws them: each part of each object (head, torso, hands, feet, seat, legs, table top, fitting) projected onto the cut as its outline, in its 3D colour (comfort tints included), the farthest first; an object hidden from the cut by a wall or floor is left out. The Temperature bar's gains and net ("net gain" or "net loss", its parts in the tooltip) are EnergyPlus's, from the last run: every run now asks for the heat balance outputs; results without them show the tool's own gains and no net (no estimate).
 
 **The runner (10 Dec):** tools/serve.mjs no longer removes EMS objects (Erl only reads and sets the simulation's values; the tool's own keyframes and controls are EMS, and had been lost in every run from the page since they were added); it still removes Python plugins and external interfaces, and the page names what it removed after the run. It finds EnergyPlus 23.1 where the installer puts it (C:\EnergyPlusV23-1-0, /Applications/EnergyPlus-23-1-0, /usr/local/EnergyPlus-23-1-0), or run_alignment.py's copy, or EPLUS_DIR, and lists other versions installed; File ▸ EnergyPlus shows what was found, and Downloads links EnergyPlus 23.1.0, Node.js and the tool. The populated example's year was run again with the EMS (fresh-air control, the door keyframe) and the heat balance outputs. Still to come: a runner the user never has to start (PLAN: packaging).
+
+## Future plan (31 Dec)
+
+Four pieces of work agreed for later. None is built, and their order is not decided.
+
+### 1. Humidity
+
+As set out in Designing with people, furniture and loads, 6a: relative humidity and condensation shown first, then a psychrometric chart, then humidity in the window control.
+
+### 2. Ceiling fans
+
+As set out in the same part, 7: fans placed and arrayed like lights, pushing the room air as a momentum source, with their air speed felt in comfort. The studies the method rests on are still to be found and read.
+
+### 3. Seep's own project file
+
+Exporting `.epJSON` saves the EnergyPlus model only. What is drawn in Seep and never written to EnergyPlus as objects is lost when the page closes or another model is opened. A project file would open a project exactly as it was left.
+
+- **What it should hold:**
+  - the model as edited, with its levels, grids and roofs;
+  - people, furniture and lights, with their arrays and boundaries;
+  - zone configurations and keyframes, calendars and profiles, window keyframes and airflow paths;
+  - copies of the library presets, assemblies and types in use, so it opens complete on another computer;
+  - views, cuts, clipping planes and display settings.
+- **Weather and results:** a results file is 40 to 150 MB, so the project should open without one, naming the weather file and run it was made with. Whether to pack them in as an option is to be decided.
+- **Format:** a version number from the first release, so that later versions of Seep can open older files. The file extension is to be decided.
+- **With it:** Save and Save as, autosave, and a warning before unsaved work is closed. Design options and snapshots (agreed 27 Nov) build on the same format.
+
+### 4. Mechanical layouts, sizing and airflows
+
+This widens the scope: Seep has been for buildings without mechanical systems. That stays the starting point, with systems as something added where a building needs them, and a system-less model must go on working as it does.
+
+- **Layouts:** air handling or heat-recovery units, ducts, and supply, return and exhaust openings, placed and drawn in plan, section and 3D as furniture and lights are.
+- **Sizing:** each zone's supply and exhaust air from its ventilation rate (section 8's ASHRAE 62.1 rates) and, where air heats or cools, from its loads; then ducts and units from those flows. EnergyPlus can size zones and systems from design days, so its figures come first, with any method of Seep's own switchable against them and flagged, as elsewhere.
+- **Airflows:** supply and exhaust as fixed flows in the airflow network, so they change room pressures and the flow through windows and doors; and as jets and extracts in the room air, where 0.5 m cells are coarse for a diffuser (the same limit as ceiling fans).
+- **First step:** balanced supply and exhaust with heat recovery (section 8, item 4), on EnergyPlus's ideal-loads units. It needs no duct layout and gives the flows the rest builds on.
+- **To decide:** how far to go (ventilation only, or heating and cooling too), and whether duct sizing is a guide for early design or a calculation to rely on. Sources for duct and diffuser sizing are to be found and read before building, with METHODS.md rows.
