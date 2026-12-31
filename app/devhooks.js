@@ -175,6 +175,6 @@ export function installDevHooks(app) {
     undo: async () => { app.undo(); return after(300); },
     redo: async () => { app.redo(); return after(300); },
   };
-  // ?demo: the storyboard's beats played with a drawn cursor (demo.js)
-  if (/[?&]demo(=|&|$)/.test(location.search)) import('./demo.js').then((m) => m.startDemo(window.__seep));
+  // ?demo: a scripted demo played with a drawn cursor (demo.js, kept on the author's computer, not in the repository)
+  if (/[?&]demo(=|&|$)/.test(location.search)) import('./demo.js').then((m) => m.startDemo(window.__seep)).catch((err) => console.warn('[demo] not played:', err));
 }

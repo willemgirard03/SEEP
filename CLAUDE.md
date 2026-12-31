@@ -113,4 +113,4 @@ Open:
   src/model/comfort.js): people tinted by it (Layers ▸ Comfort: Adaptive by default, or PMV with
   Addendum h's clothing or EnergyPlus's dynamic model), in 3D and plans, moving by how uncomfortable
   they are (panting, wiping, shivering, warming hands), and a cut's Data, Comfort: adaptive or PMV.
-  Then presenting the tool: STORYBOARD.md (a draft, 8 Dec; its open questions at the end).
+  Then presenting the tool: STORYBOARD.md (a draft, 8 Dec; its open questions at the end; kept locally with the scripted demo, not in the repository).
